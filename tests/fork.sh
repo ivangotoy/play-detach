@@ -96,3 +96,15 @@ if command -v python3 >/dev/null 2>&1 && command -v git >/dev/null 2>&1; then
 else
   skipped "workflow dispatched-commit check (needs python3 and git)"
 fi
+
+# One release at a time: the workflow's top-level concurrency group, with a
+# running release never cancelled (whether the forge honours the key is not
+# testable here). Read with awk, so every shell leg runs it.
+wf_concurrency() {
+    awk '/^concurrency:/ { c = 1; next }
+        c && /^[^ #]/ { c = 0 }
+        c && /^  group: *[^ ]/ { g = 1 }
+        c && /^  cancel-in-progress: *false *$/ { k = 1 }
+        END { exit !(g && k) }' "$ROOT/.forgejo/workflows/module-release.yml"
+}
+check "workflow: concurrency group set, a running release not cancelled" wf_concurrency
