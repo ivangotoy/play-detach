@@ -14,6 +14,10 @@
 - The backup folder, the backup files and the Termux command get the right SELinux label again (they lost the categories of their folder because the root manager's busybox cannot read labels); an existing Play-Detach folder is fixed on install
 - Thanks to Ivan Angelov (ivangotoy) for finding and fixing all of the above
 
+### Fork fixes
+
+- When the installer fixes the label of an existing Play-Detach folder, it relabels the backup files from inside that folder, so a link put at the folder's name in the meantime is never followed to other files
+
 ## v1.5.0
 
 - New: Simplified Chinese, translated by gander2388. It covers the WebUI, the help page, the installer, the notifications and the module description
