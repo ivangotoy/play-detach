@@ -367,6 +367,21 @@ check "takeover folders of an earlier lock: removed by the next holder" [ ! -e "
 check "takeover folder of the lock held: kept" [ -d "$own" ]
 check "takeover folders: the holder stopped in its change" [ -e "$C/o.reached" ]
 "$REAL_RM" -rf "$own"
+# A waiter whose takeover folder is removed (with the stale lock) by the
+# holder's cleanup right after it made it: it finds the lock gone, takes a
+# new one quietly (no rmdir error). The mkdir wrapper does that removal.
+fresh
+mkdir "$PD_DATA_DIR/list.lock"
+touch -t 200001010000 "$PD_DATA_DIR/list.lock"
+mkdir -p "$WORK/gonestub"
+printf '%s\n' '#!/bin/sh' "$REAL_MKDIR \"\$@\" || exit" \
+    "case \"\$1\" in */list.lock.takeover.*) $REAL_RM -rf \"\${1%%.takeover.*}\" \"\$1\"; : >\"$C/gone.reached\" ;; esac" \
+    >"$WORK/gonestub/mkdir"
+chmod 755 "$WORK/gonestub/mkdir"
+PATH="$WORK/gonestub:$STUBS:$PATH" PD_BB=1 "$SH" "$ROOT/module/play-detach" add com.example.a >"$C/out" 2>"$C/err"
+check "takeover folder removed under the waiter: add works" sh -c '[ "$1" = 0 ] && [ "$(cat "$2")" = com.example.a ]' sh $? "$PD_DATA_DIR/detach.list"
+check "takeover folder removed under the waiter: no error printed" [ ! -s "$C/err" ]
+check "takeover folder removed under the waiter: removal done" [ -e "$C/gone.reached" ]
 
 # A command killed while taking a stale lock over leaves its takeover
 # behind. Two waiters then: B stops right before it would remove that old
