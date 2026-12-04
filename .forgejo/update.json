@@ -1,6 +1,6 @@
 {
-  "version": "v1.5.0-ci9",
-  "versionCode": 18,
-  "zipUrl": "https://git.digtvbg.com/ivangotoy/play-detach/releases/download/v1.5.0-ci9/play-detach-v1.5.0-ci9.zip",
-  "changelog": "https://git.digtvbg.com/ivangotoy/play-detach/raw/commit/a50addeec334cf4067c1b431ffd7a62b822e1381/CHANGELOG.md"
+  "version": "v1.5.1-ci10",
+  "versionCode": 19,
+  "zipUrl": "https://git.digtvbg.com/ivangotoy/play-detach/releases/download/v1.5.1-ci10/play-detach-v1.5.1-ci10.zip",
+  "changelog": "https://git.digtvbg.com/ivangotoy/play-detach/raw/commit/9dd4f7521aa2f079d1e65f284819d339fef8a711/CHANGELOG.md"
 }
