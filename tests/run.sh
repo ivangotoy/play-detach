@@ -1354,7 +1354,7 @@ printf 'x\n' >"$PD_STORAGE/Play-Detach/play-detach-b.txt"
 mkdir -p "$WORK/racestub"
 printf '%s\n' '#!/bin/sh' 'for p; do :; done' \
     'echo "$(cd -P "$(dirname "$p")" && pwd -P)/${p##*/}" >>"$PD_TEST_CHCON_LOG"' \
-    "[ \"\$(wc -l <\"\$PD_TEST_CHCON_LOG\")\" -eq 2 ] || exit 0" \
+    "[ \"\$(wc -l <\"\$PD_TEST_CHCON_LOG\")\" -eq \"\${PD_TEST_SWAP_AT:-2}\" ] || exit 0" \
     "$(command -v mv) \"\$PD_STORAGE/Play-Detach\" \"\$PD_STORAGE/Play-Detach.real\" && $(command -v ln) -s \"\$PD_TEST_VICTIM\" \"\$PD_STORAGE/Play-Detach\"" \
     >"$WORK/racestub/chcon"
 chmod 755 "$WORK/racestub/chcon"
@@ -1367,6 +1367,21 @@ chmod 755 "$WORK/racestub/chcon"
 check "label: Play-Detach swapped for a link during relabelling (swap done)" [ -L "$PD_STORAGE/Play-Detach" ]
 check "label: swapped Play-Detach: nothing behind the link relabelled" sh -c '! grep -q victimdir "$1"' sh "$C/chcon.log"
 check "label: swapped Play-Detach: its other backup relabelled in the folder checked" grep -q "/Play-Detach.real/play-detach-b.txt\$" "$C/chcon.log"
+# The same swap right after the folder's own relabel (first call), before
+# its backups are looked at: the name is no longer the folder checked, so
+# no backup is relabelled
+fresh
+mkdir "$C/victimdir"
+printf 'x\n' >"$C/victimdir/play-detach-b.txt"
+printf 'x\n' >"$PD_STORAGE/Play-Detach/play-detach-b.txt"
+: >"$C/chcon.log"
+(
+    PATH="$WORK/racestub:$SEL:$PATH" PD_TEST_CTX=u:object_r:media_rw_data_file:s0:c1,c2 PD_TEST_CHCON_LOG=$C/chcon.log PD_TEST_VICTIM=$C/victimdir PD_TEST_SWAP_AT=1
+    export PATH PD_TEST_CTX PD_TEST_CHCON_LOG PD_TEST_VICTIM PD_TEST_SWAP_AT
+    install_module
+)
+check "label: Play-Detach swapped before its backups are looked at (swap done)" [ -L "$PD_STORAGE/Play-Detach" ]
+check "label: swapped before its backups: only the folder itself relabelled" sh -c '[ "$(cat "$1")" = "$2" ]' sh "$C/chcon.log" "$(cd -P "$PD_STORAGE" && pwd -P)/Play-Detach"
 fresh
 install_module x86_64
 check "install: abort on non-arm64" grep -q '^ABORT: ! Only arm64' "$C/install.log"
