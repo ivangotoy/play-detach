@@ -1326,7 +1326,32 @@ printf 'x\n' >"$PD_STORAGE/Play-Detach/play-detach-auto.txt"
     install_module
 )
 check "label: existing Play-Detach relabelled" grep -q "^-h u:object_r:media_rw_data_file:s0:c1,c2 $PD_STORAGE/Play-Detach\$" "$C/chcon.log"
-check "label: its backup files relabelled" grep -q "Play-Detach/play-detach-auto.txt\$" "$C/chcon.log"
+check "label: its backup files relabelled" grep -q "^-h u:object_r:media_rw_data_file:s0:c1,c2 play-detach-auto.txt\$" "$C/chcon.log"
+# Play-Detach replaced by a link while its backups are relabelled (after
+# the first one): the rest are relabelled in the folder checked, nothing
+# behind the link (the chcon stub logs each path with its folder resolved,
+# and swaps at its second call)
+fresh
+mkdir "$C/victimdir"
+printf 'x\n' >"$C/victimdir/play-detach-b.txt"
+printf 'x\n' >"$PD_STORAGE/Play-Detach/play-detach-a.txt"
+printf 'x\n' >"$PD_STORAGE/Play-Detach/play-detach-b.txt"
+mkdir -p "$WORK/racestub"
+printf '%s\n' '#!/bin/sh' 'for p; do :; done' \
+    'echo "$(cd -P "$(dirname "$p")" && pwd -P)/${p##*/}" >>"$PD_TEST_CHCON_LOG"' \
+    "[ \"\$(wc -l <\"\$PD_TEST_CHCON_LOG\")\" -eq 2 ] || exit 0" \
+    "$(command -v mv) \"\$PD_STORAGE/Play-Detach\" \"\$PD_STORAGE/Play-Detach.real\" && $(command -v ln) -s \"\$PD_TEST_VICTIM\" \"\$PD_STORAGE/Play-Detach\"" \
+    >"$WORK/racestub/chcon"
+chmod 755 "$WORK/racestub/chcon"
+: >"$C/chcon.log"
+(
+    PATH="$WORK/racestub:$SEL:$PATH" PD_TEST_CTX=u:object_r:media_rw_data_file:s0:c1,c2 PD_TEST_CHCON_LOG=$C/chcon.log PD_TEST_VICTIM=$C/victimdir
+    export PATH PD_TEST_CTX PD_TEST_CHCON_LOG PD_TEST_VICTIM
+    install_module
+)
+check "label: Play-Detach swapped for a link during relabelling (swap done)" [ -L "$PD_STORAGE/Play-Detach" ]
+check "label: swapped Play-Detach: nothing behind the link relabelled" sh -c '! grep -q victimdir "$1"' sh "$C/chcon.log"
+check "label: swapped Play-Detach: its other backup relabelled in the folder checked" grep -q "/Play-Detach.real/play-detach-b.txt\$" "$C/chcon.log"
 fresh
 install_module x86_64
 check "install: abort on non-arm64" grep -q '^ABORT: ! Only arm64' "$C/install.log"
