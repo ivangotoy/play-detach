@@ -4,7 +4,7 @@
 # Runs the declared syntax checks and drives the real module scripts (the
 # play-detach command, service.sh, customize.sh) with stub Android commands
 # on PATH and a fake data folder (PD_DATA_DIR, PD_STORAGE, PD_TERMUX_BIN).
-# Checks that need bash, node, python3, git, unzip or c++ are skipped when the tool
+# Checks that need bash, node, python3 or c++ are skipped when the tool
 # is missing. Not part of the module zip (build.sh packs module/ only).
 #
 #   TMPDIR         where the scratch folder is made (default /tmp)
@@ -52,24 +52,14 @@ for f in module/play-detach module/customize.sh module/post-fs-data.sh module/se
     module/uninstall.sh module/META-INF/com/google/android/update-binary; do
     check "sh -n $f" "$SH" -n "$ROOT/$f"
 done
-for f in build.sh .forgejo/module-ci.sh tests/release.sh; do
-    if have bash; then check "bash -n $f" bash -n "$ROOT/$f"; else skipped "bash -n $f (no bash)"; fi
-done
+if have bash; then check "bash -n build.sh" bash -n "$ROOT/build.sh"; else skipped "bash -n build.sh (no bash)"; fi
 for f in "$ROOT"/module/webroot/*.js; do
     if have node; then check "node --check ${f#"$ROOT"/}" node --check "$f"; else skipped "node --check ${f#"$ROOT"/} (no node)"; fi
 done
 if have python3; then
-    for f in update.json .forgejo/update.json; do
-        check "json $f" python3 -I -c 'import json,sys;json.load(open(sys.argv[1]))' "$ROOT/$f"
-    done
-    if python3 -I -c 'import yaml' 2>/dev/null; then
-        check "yaml .forgejo/workflows/module-release.yml" python3 -I -c 'import sys,yaml;yaml.safe_load(open(sys.argv[1]))' \
-            "$ROOT/.forgejo/workflows/module-release.yml"
-    else
-        skipped "yaml .forgejo/workflows/module-release.yml (no python3 yaml)"
-    fi
+    check "json update.json" python3 -I -c 'import json,sys;json.load(open(sys.argv[1]))' "$ROOT/update.json"
 else
-    skipped "json and yaml checks (no python3)"
+    skipped "json check (no python3)"
 fi
 
 # ---------------------------------------------------------------------------
@@ -1042,8 +1032,15 @@ while [ $i -lt 20 ] && ! grep -qx scan "$C/cli.log" 2>/dev/null; do
     sleep 1
     i=$((i + 1))
 done
-check "service: event starts a scan" grep -qx scan "$C/cli.log"
-check "service: event pipe made" [ -p "$PD_DATA_DIR/events.fifo" ]
+# service.sh needs read -t (busybox ash and mksh run it on the phone; dash
+# has no read -t, so the watcher cannot work there)
+"$SH" -c 'read -t 1 x </dev/null' 2>/dev/null
+if [ $? -le 1 ]; then
+    check "service: event starts a scan" grep -qx scan "$C/cli.log"
+    check "service: event pipe made" [ -p "$PD_DATA_DIR/events.fifo" ]
+else
+    skipped "service: event starts a scan ($SH has no read -t)"
+fi
 rm -rf "$MOD"
 if have pgrep; then
     i=0
@@ -1288,6 +1285,48 @@ ln -s "$C/victimdir" "$PD_STORAGE/.play-detach-folder.$$"
 install_module
 check "install: link at the staging folder name: nothing made behind it" [ -z "$(ls -A "$C/victimdir")" ]
 check "install: link at the staging folder name: link left alone" [ -L "$PD_STORAGE/.play-detach-folder.$$" ]
+# SELinux labels: the root manager's busybox stat prints a plain "C" for
+# %C, which must never reach chcon; a real label is copied with chcon -h
+# (Play-Detach and its backups from Download, the Termux command from the
+# Termux folder). Stubs: stat answers %C with $PD_TEST_CTX, chcon logs.
+SEL=$WORK/selstub
+mkdir -p "$SEL"
+printf '#!/bin/sh\ncase " $* " in *%%C*) echo "$PD_TEST_CTX"; exit 0 ;; esac\nexec %s "$@"\n' "$(command -v stat)" >"$SEL/stat"
+printf '#!/bin/sh\necho "$*" >>"$PD_TEST_CHCON_LOG"\n' >"$SEL/chcon"
+chmod 755 "$SEL/stat" "$SEL/chcon"
+for ctx in C u:object_r:media_rw_data_file:s0:c1,c2; do
+    fresh
+    "$REAL_RM" -rf "$PD_STORAGE/Play-Detach"
+    mkdir -p "$C/termux/bin"
+    : >"$C/chcon.log"
+    (
+        PATH="$SEL:$PATH" PD_TEST_CTX=$ctx PD_TEST_CHCON_LOG=$C/chcon.log
+        export PATH PD_TEST_CTX PD_TEST_CHCON_LOG
+        install_module
+        pd add com.example.sel
+        pd backup "$PD_STORAGE/Download/sel.txt"
+    )
+    if [ "$ctx" = C ]; then
+        check "label: busybox stat answer 'C' never reaches chcon" [ ! -s "$C/chcon.log" ]
+    else
+        check "label: new Play-Detach gets the label of Download" grep -q "^-h $ctx .*Play-Detach\$" "$C/chcon.log"
+        check "label: Termux command gets the label of its folder" grep -q "^-h $ctx play-detach\$" "$C/chcon.log"
+        check "label: backup file gets the label of its folder" grep -q "^-h $ctx backup\$" "$C/chcon.log"
+        check "label: backup written" grep -qx com.example.sel "$PD_STORAGE/Download/sel.txt"
+    fi
+done
+# A Play-Detach made by an older version (wrong label) is relabelled, with
+# its own backup files, by the next install
+fresh
+printf 'x\n' >"$PD_STORAGE/Play-Detach/play-detach-auto.txt"
+: >"$C/chcon.log"
+(
+    PATH="$SEL:$PATH" PD_TEST_CTX=u:object_r:media_rw_data_file:s0:c1,c2 PD_TEST_CHCON_LOG=$C/chcon.log
+    export PATH PD_TEST_CTX PD_TEST_CHCON_LOG
+    install_module
+)
+check "label: existing Play-Detach relabelled" grep -q "^-h u:object_r:media_rw_data_file:s0:c1,c2 $PD_STORAGE/Play-Detach\$" "$C/chcon.log"
+check "label: its backup files relabelled" grep -q "Play-Detach/play-detach-auto.txt\$" "$C/chcon.log"
 fresh
 install_module x86_64
 check "install: abort on non-arm64" grep -q '^ABORT: ! Only arm64' "$C/install.log"
@@ -1345,80 +1384,8 @@ else
     skipped "native status file (no c++)"
 fi
 
-# ---------------------------------------------------------------------------
-# .forgejo/module-ci.sh release step, offline (local bare repo, curl stub)
-# ---------------------------------------------------------------------------
-
-# The fork releases above the upstream build it replaces, so root managers
-# offer it as an update: released versionCode = module.prop's + offset, and
-# module-ci.sh raises it above the update.json on main and the newest
-# published release when it is not (tests/release.sh)
-off=$(sed -n 's/^VERSION_CODE_OFFSET=//p' "$ROOT/.forgejo/module-ci.conf")
-# 5: the fork already released versionCode 17 (module.prop 13 + 4), so the
-# next release of the same upstream version must be above that
-check "module-ci.conf: release versionCode above the last fork release" [ "${off:-0}" -ge 5 ]
-
-if have bash && have git && have python3 && have unzip && have sha256sum; then
-    mkdir -p "$WORK/release" "$STUBS/release"
-    bash "$ROOT/tests/release.sh" "$ROOT" "$WORK/release" "$STUBS/release"
-    rc=$?
-    n=$(grep -c "^ok " "$WORK/release/results" 2>/dev/null)
-    pass=$((pass + ${n:-0}))
-    n=$(grep -c "^FAIL " "$WORK/release/results" 2>/dev/null)
-    fail=$((fail + ${n:-0}))
-    [ $rc = 0 ] || [ -s "$WORK/release/results" ] || no "module-ci release harness (exit $rc)"
-else
-    skipped "module-ci release (needs bash, git, python3, unzip, sha256sum)"
-fi
-
-# the job builds the dispatched commit even when main has moved since: the steps whose run text
-# clones or calls `module-ci.sh build` run against a local bare repo whose main has a commit after
-# BASE_SHA. The fixture's .forgejo/module-ci.sh is a marker script that records which commit's copy
-# ran; the real pipeline is never reachable from here. Run blocks are read without PyYAML.
-wf_dispatched() {
-  _wf=$WORK/workflow
-  mkdir -p "$_wf/job" "$_wf/forge/owner" "$_wf/seed/.forgejo" || return 1
-  git init -q --bare "$_wf/forge/owner/repo.git" && git init -q "$_wf/seed" || return 1
-  for _c in dispatched later-on-main; do
-    printf '#!/bin/sh\necho "%s $*" >> "$MARKER_LOG"\n' "$_c" > "$_wf/seed/.forgejo/module-ci.sh"
-    (cd "$_wf/seed" && git add -A && git -c user.name=t -c user.email=t@example.invalid commit -qm "$_c") || return 1
-    [ "$_c" = dispatched ] && _base=$(git -C "$_wf/seed" rev-parse HEAD)
-  done
-  git -C "$_wf/seed" push -q "$_wf/forge/owner/repo.git" HEAD:refs/heads/main || return 1
-  python3 -I - "$ROOT/.forgejo/workflows/module-release.yml" > "$_wf/steps.sh" <<'PY'
-import re, sys
-steps, cur = [], None
-for l in open(sys.argv[1]).read().split("\n"):
-    if re.match(r"^      - name:", l):
-        cur = {"run": [], "in": False}; steps.append(cur); continue
-    if cur is None:
-        continue
-    if re.match(r"^        run: \|\s*$", l):
-        cur["in"] = True; continue
-    m = re.match(r"^        run: (.+)$", l)
-    if m:
-        cur["run"].append(m.group(1)); continue
-    if cur["in"]:
-        if l.startswith("          ") or not l.strip():
-            cur["run"].append(l[10:])
-        else:
-            cur["in"] = False
-for st in steps:
-    text = "\n".join(st["run"])
-    if "git clone" in text or "module-ci.sh build" in text:
-        print("(\n" + text + "\n)")
-PY
-  : > "$_wf/marker.log"
-  (cd "$_wf/job" && env SERVER_URL="file://$_wf/forge" REPOSITORY=owner/repo BASE_SHA="$_base" \
-    MARKER_LOG="$_wf/marker.log" sh "$_wf/steps.sh") > "$_wf/out.log" 2>&1 || { tail -n 2 "$_wf/out.log"; return 1; }
-  [ "$(git -C "$_wf/job/src" rev-parse HEAD)" = "$_base" ] && [ "$(cat "$_wf/marker.log")" = "dispatched build src" ] \
-    || { echo "     ran: $(tr '\n' ';' < "$_wf/marker.log")"; return 1; }
-}
-if command -v python3 >/dev/null 2>&1 && command -v git >/dev/null 2>&1; then
-  check "workflow: checkout and build use the dispatched commit after main moved" wf_dispatched
-else
-  skipped "workflow dispatched-commit check (needs python3 and git)"
-fi
+# Fork-only checks (release pipeline): tests/fork.sh
+. "$ROOT/tests/fork.sh"
 
 echo "passed $pass, failed $fail, skipped $skip"
 [ "$fail" = 0 ]
