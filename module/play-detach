@@ -539,6 +539,7 @@ hook_reverted() {
         hihex=
         found=
         readable=
+        short=
         while read -r kind a b; do
             if [ "$kind" = lib ]; then
                 lohex=$a
@@ -551,13 +552,14 @@ hook_reverted() {
                 od -A n -v -t x8 2>/dev/null | awk -v lo="x$lohex" -v hi="x$hihex" '
                     { n++; for (i = 1; i <= NF; i++) if ("x" $i >= lo && "x" $i < hi) { print "found"; exit } }
                     END { if (n) print "read" }')
-            case "$r" in *read*) readable=1 ;; esac
+            case "$r" in *read*) readable=1 ;; *) short=1 ;; esac
             case "$r" in found*) readable=1; found=1; break ;; esac
         done <<EOF
 $plan
 EOF
-        [ -n "$readable" ] || continue
         [ -n "$found" ] && return 0
+        # a mapping that gave no bytes (the process ended mid-read): cannot tell
+        [ -n "$readable" ] && [ -z "$short" ] || continue
         seen=1
     done
     [ -z "$seen" ] || echo reverted

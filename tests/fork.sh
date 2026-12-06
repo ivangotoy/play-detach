@@ -138,3 +138,24 @@ rm -rf "$C/proc"
 mkdir -p "$C/proc"
 PD_PROC=$C/proc pd status
 check "late undo: Play Store closed, stays reverted" out_has "hook=reverted"
+
+# A Play Store process that ends while its memory is read: the first
+# libbinder mapping gives bytes, the page with the hook pointer does not.
+# That is a doubt, never "reverted": on the first read of a start and on a
+# read with ok stored.
+for base in 0 7fd0600000; do
+    fresh
+    pd add com.example.app
+    now=$(date +%s)
+    echo "loaded=$now packages=1" >"$PD_DATA_DIR/status"
+    echo "$now.100 1234 1234 I PlayDetach: active in Play Store, 1 package(s) detached, API 36" >"$LOGSTUB"
+    rm -rf "$C/proc"
+    fake_proc "$C/proc" hooked "$base"
+    : >"$C/proc/1234/mem"
+    dd if=/dev/zero of="$C/proc/1234/mem" bs=1 count=1 seek="$(fp_sum 0x11fff dec)" conv=notrunc 2>/dev/null
+    PD_PROC=$C/proc pd status
+    check "ended mid-read: first read of the start = ok (base $base)" out_has "hook=ok"
+    rm -f "$LOGSTUB"
+    PD_PROC=$C/proc pd status
+    check "ended mid-read: read with ok stored = ok (base $base)" out_has "hook=ok"
+done
