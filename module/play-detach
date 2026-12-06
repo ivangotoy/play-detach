@@ -609,6 +609,12 @@ read_status() {
         [ "$h" != ok ] || [ "$(hook_reverted)" != reverted ] || h=reverted
         echo "hook=$h api=$a at=$loaded" >"$HOOK_FILE.tmp.$$" && mv -f "$HOOK_FILE.tmp.$$" "$HOOK_FILE" ||
             rm -f "$HOOK_FILE.tmp.$$"
+    elif [ "$h" = ok ] && [ "$(hook_reverted)" = reverted ]; then
+        # ok was stored for this start, but the hook can be undone later:
+        # check it again on each read (the slow log read stays cached)
+        h=reverted
+        echo "hook=$h api=$a at=$loaded" >"$HOOK_FILE.tmp.$$" && mv -f "$HOOK_FILE.tmp.$$" "$HOOK_FILE" ||
+            rm -f "$HOOK_FILE.tmp.$$"
     fi
     hook=$h
     api=$a

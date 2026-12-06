@@ -108,3 +108,33 @@ wf_concurrency() {
         END { exit !(g && k) }' "$ROOT/.forgejo/workflows/module-release.yml"
 }
 check "workflow: concurrency group set, a running release not cancelled" wf_concurrency
+
+# ---------------------------------------------------------------------------
+# Hook undone after the self-check stored ok for this Play Store start
+# (fake_proc, fp_sum, LOGSTUB and the logcat stub come from tests/run.sh)
+# ---------------------------------------------------------------------------
+
+fresh
+pd add com.example.app
+now=$(date +%s)
+echo "loaded=$now packages=1" >"$PD_DATA_DIR/status"
+echo "$now.100 1234 1234 I PlayDetach: active in Play Store, 1 package(s) detached, API 36" >"$LOGSTUB"
+rm -rf "$C/proc"
+fake_proc "$C/proc" hooked 7fd0600000
+PD_PROC=$C/proc pd status
+check "late undo: first read with the hook in place = ok" out_has "hook=ok"
+rm -f "$LOGSTUB"
+PD_PROC=$C/proc pd status
+check "late undo: next read, hook still in place = ok (log not read again)" out_has "hook=ok"
+rm -rf "$C/proc"
+fake_proc "$C/proc" reverted 7fd0600000
+PD_PROC=$C/proc pd status
+check "late undo: hook undone later in the same start = reverted" out_has "hook=reverted"
+check "late undo: reverted stored for this start" grep -q "^hook=reverted api=36 at=$now\$" "$PD_DATA_DIR/hook"
+PD_PROC=$C/proc pd check
+PD_PROC=$C/proc pd check
+check "late undo: one Zygisk notification" [ "$(grep -c 'your Zygisk undid its hook' "$WORK/calls.log")" = 1 ]
+rm -rf "$C/proc"
+mkdir -p "$C/proc"
+PD_PROC=$C/proc pd status
+check "late undo: Play Store closed, stays reverted" out_has "hook=reverted"
