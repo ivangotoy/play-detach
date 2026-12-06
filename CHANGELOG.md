@@ -9,6 +9,10 @@
 - Opening the WebUI no longer rewrites the language file and the module description each time
 - The help page and the README warn about detaching apps that check Play Integrity (banking apps, Discord)
 
+### Fork fixes
+
+- When your Zygisk undoes the hook after the status was first read as "Active" for this Play Store start, the status line now turns red too and you get the notification; the hook is checked again on each status read
+
 ## v1.5.1
 
 - Safer list changes: when a step fails (for example a full storage), the list of detached apps, the auto-skip list and the remembered app list are kept and the command reports the error instead of success
