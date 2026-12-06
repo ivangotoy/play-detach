@@ -12,6 +12,7 @@
 ### Fork fixes
 
 - When your Zygisk undoes the hook after the status was first read as "Active" for this Play Store start, the status line now turns red too and you get the notification; the hook is checked again on each status read
+- A Play Store process that closes while the self-check reads it no longer turns the status line red with "your Zygisk undid the hook"
 
 ## v1.5.1
 
