@@ -753,7 +753,10 @@ $what "*) echo "$ts $what" ;; esac ;;
     if cmp -s "$SEEN.tmp.$$" "$SEEN"; then
         rm -f "$SEEN.tmp.$$"
     else
-        mv -f "$SEEN.tmp.$$" "$SEEN"
+        mv -f "$SEEN.tmp.$$" "$SEEN" || {
+            rm -f "$SEEN.tmp.$$"
+            return 1
+        }
         chmod 600 "$SEEN" 2>/dev/null
     fi
 

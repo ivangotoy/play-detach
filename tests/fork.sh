@@ -200,6 +200,23 @@ pd autodetach on
 ad_apps com.example.old com.example.new com.example.newer
 (PD_TEST_PM_FAIL=1; export PD_TEST_PM_FAIL; pd autodetach on)
 check "autodetach on again, installed apps unreadable: exit 1, stays on" sh -c '[ "$1" = 1 ] && [ -e "$2" ]' sh $? "$PD_DATA_DIR/auto-detach"
+# pm lists no user app (the package manager is not ready): no snapshot
+fresh
+"$REAL_RM" -f "$PD_TEST_PM"
+pd autodetach on
+check "autodetach on, no installed app listed: exit 1, not on" sh -c '[ "$1" = 1 ] && [ ! -e "$2" ]' sh $? "$PD_DATA_DIR/auto-detach"
+# the remembered apps cannot be renamed into place: no snapshot either, and
+# the old one is kept
+failing fail-mv mv
+fresh
+ad_apps com.example.old
+pd scan
+ad_apps com.example.old com.example.new
+# (ahead of $STUBS, whose mv would come first through pd)
+PATH="$STUBS/fail-mv:$STUBS:$PATH" PD_BB=1 "$SH" "$ROOT/module/play-detach" autodetach on >"$C/out" 2>"$C/err"
+check "autodetach on, remembered apps not saved: exit 1, not on" sh -c '[ "$1" = 1 ] && [ ! -e "$2" ]' sh $? "$PD_DATA_DIR/auto-detach"
+check "autodetach on, remembered apps not saved: old ones kept, no temporary file" \
+    sh -c '[ "$(cat "$1/seen.list")" = com.example.old ] && [ -z "$(ls "$1" | grep "\.tmp\.")" ]' sh "$PD_DATA_DIR"
 
 # A scan that does not end: autodetach on gives up, turns nothing on and
 # leaves the scan's lock alone
