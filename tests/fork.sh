@@ -228,3 +228,19 @@ check "autodetach on, scan lock held: exit 1, not on" sh -c '[ "$1" = 1 ] && [ !
 check "autodetach on, scan lock held: the error says why" err_has "a scan is running, try again"
 check "autodetach on, scan lock held: the lock left alone" [ -d "$PD_DATA_DIR/scan.lock" ]
 rmdir "$PD_DATA_DIR/scan.lock"
+
+# play-detach scan: a scan that stopped (the installed apps or seen.list
+# cannot be read; the watcher tries again) exits 1 and never says done; a
+# normal scan still says done
+fresh
+ad_apps com.example.old
+pd autodetach on
+PATH="$STUBS/fail-grepq:$PATH" pd scan
+check "scan, seen.list unreadable: exit 1, not done" sh -c '[ "$1" = 1 ] && ! grep -q "Scan done" "$2"' sh $? "$C/out"
+(PD_TEST_PM_FAIL=1; export PD_TEST_PM_FAIL; pd scan)
+check "scan, installed apps unreadable: exit 1, not done" sh -c '[ "$1" = 1 ] && ! grep -q "Scan done" "$2"' sh $? "$C/out"
+pd scan
+check "scan after the stopped ones: exit 0, done" sh -c '[ "$1" = 0 ] && grep -q "Scan done" "$2"' sh $? "$C/out"
+"$REAL_RM" -f "$PD_TEST_PM"
+pd scan
+check "scan, no installed app listed: exit 1, not done" sh -c '[ "$1" = 1 ] && ! grep -q "Scan done" "$2"' sh $? "$C/out"

@@ -673,12 +673,9 @@ user_apps() {
 # new sideloaded apps are detached. "scan_apps snapshot" only remembers the
 # current apps (used when auto-detach is turned on, so nothing old is touched).
 scan_apps() {
-    # pm failed or the package manager is not ready: try next time (a
-    # snapshot fails instead, it has no next time)
-    cur=$(user_apps) && [ -n "$cur" ] || {
-        [ "$1" != snapshot ]
-        return
-    }
+    # pm failed or the package manager is not ready: nothing is done, the
+    # next scan tries again
+    cur=$(user_apps) && [ -n "$cur" ] || return 1
     # mksh keeps a here-document (lines_of) in a temporary file: when that
     # cannot be written (full /data) it prints nothing, so every app would
     # look new or removed. Nothing is done then.
@@ -1036,7 +1033,7 @@ case "$cmd" in
                 # them for new; when they cannot be remembered nothing is
                 # turned on.
                 take_lock "$DATA_DIR/scan.lock" 100 120 || die "a scan is running, try again"
-                scan_apps snapshot || die "cannot read the installed apps, try again"
+                scan_apps snapshot || die "cannot remember the installed apps, try again"
                 touch "$AUTO_FLAG" || die "cannot write $AUTO_FLAG"
                 ;;
             off) rm -f "$AUTO_FLAG" ;;
@@ -1103,7 +1100,11 @@ case "$cmd" in
         scan_lock || die "a scan is already running"
         scan_store
         scan_apps
+        scan_rc=$?
         trim_history
+        # a scan that stopped (the background watcher tries again) is
+        # reported, never as done
+        [ "$scan_rc" = 0 ] || die "the scan could not finish, try again"
         echo "Scan done, auto-detach is $([ -f "$AUTO_FLAG" ] && echo on || echo off)"
         ;;
     check)
