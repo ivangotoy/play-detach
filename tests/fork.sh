@@ -160,3 +160,54 @@ for base in 0 7fd0600000; do
     PD_PROC=$C/proc pd status
     check "ended mid-read: read with ok stored = ok (base $base)" out_has "hook=ok"
 done
+
+# ---------------------------------------------------------------------------
+# autodetach on: only apps installed from then on are detached automatically.
+# The apps installed now are remembered under the scan lock before the flag
+# is set (a scan running meanwhile would take them for new ones); when they
+# cannot be remembered, nothing is turned on.
+# ---------------------------------------------------------------------------
+
+ad_apps() { # ad_apps <package...>: the user apps pm lists, sideloaded
+    for p; do echo "package:$p  installer=com.google.android.packageinstaller"; done >"$PD_TEST_PM"
+}
+fresh
+ad_apps com.example.old
+pd scan
+ad_apps com.example.old com.example.new
+mkdir "$PD_DATA_DIR/scan.lock"
+PATH="$STUBS:$PATH" PD_BB=1 "$SH" "$ROOT/module/play-detach" autodetach on >"$C/ad.out" 2>&1 &
+adpid=$!
+sleep 1
+check "autodetach on while a scan runs: not on before the scan ends" [ ! -e "$PD_DATA_DIR/auto-detach" ]
+rmdir "$PD_DATA_DIR/scan.lock"
+wait "$adpid"
+check "autodetach on while a scan runs: on once the scan ended" \
+    sh -c '[ "$1" = 0 ] && grep -qx "Auto-detach: on" "$2" && [ -e "$3" ]' sh $? "$C/ad.out" "$PD_DATA_DIR/auto-detach"
+pd scan
+check "autodetach on while a scan runs: an app installed before is not detached" list_is ""
+check "autodetach on while a scan runs: no scan lock left" [ ! -e "$PD_DATA_DIR/scan.lock" ]
+
+fresh
+ad_apps com.example.old
+pd scan
+ad_apps com.example.old com.example.new
+(PD_TEST_PM_FAIL=1; export PD_TEST_PM_FAIL; pd autodetach on)
+check "autodetach on, installed apps unreadable: exit 1, not on" sh -c '[ "$1" = 1 ] && [ ! -e "$2" ]' sh $? "$PD_DATA_DIR/auto-detach"
+pd scan
+check "autodetach on, installed apps unreadable: an app installed before is not detached" list_is ""
+pd autodetach on
+ad_apps com.example.old com.example.new com.example.newer
+(PD_TEST_PM_FAIL=1; export PD_TEST_PM_FAIL; pd autodetach on)
+check "autodetach on again, installed apps unreadable: exit 1, stays on" sh -c '[ "$1" = 1 ] && [ -e "$2" ]' sh $? "$PD_DATA_DIR/auto-detach"
+
+# A scan that does not end: autodetach on gives up, turns nothing on and
+# leaves the scan's lock alone
+fresh
+ad_apps com.example.old
+mkdir "$PD_DATA_DIR/scan.lock"
+pd autodetach on
+check "autodetach on, scan lock held: exit 1, not on" sh -c '[ "$1" = 1 ] && [ ! -e "$2" ]' sh $? "$PD_DATA_DIR/auto-detach"
+check "autodetach on, scan lock held: the error says why" err_has "a scan is running, try again"
+check "autodetach on, scan lock held: the lock left alone" [ -d "$PD_DATA_DIR/scan.lock" ]
+rmdir "$PD_DATA_DIR/scan.lock"

@@ -673,8 +673,12 @@ user_apps() {
 # new sideloaded apps are detached. "scan_apps snapshot" only remembers the
 # current apps (used when auto-detach is turned on, so nothing old is touched).
 scan_apps() {
-    cur=$(user_apps) || return 0 # pm failed, try next time
-    [ -n "$cur" ] || return 0 # package manager not ready, try next time
+    # pm failed or the package manager is not ready: try next time (a
+    # snapshot fails instead, it has no next time)
+    cur=$(user_apps) && [ -n "$cur" ] || {
+        [ "$1" != snapshot ]
+        return
+    }
     # mksh keeps a here-document (lines_of) in a temporary file: when that
     # cannot be written (full /data) it prints nothing, so every app would
     # look new or removed. Nothing is done then.
@@ -1023,10 +1027,14 @@ case "$cmd" in
     autodetach)
         case "$1" in
             on)
-                mkdir -p "$DATA_DIR" && touch "$AUTO_FLAG"
                 # Remember the apps installed now: only apps installed from
-                # here on are detached automatically.
-                scan_lock && scan_apps snapshot
+                # here on are detached automatically. Under the scan lock and
+                # before the flag is set, so a scan running now never takes
+                # them for new; when they cannot be remembered nothing is
+                # turned on.
+                take_lock "$DATA_DIR/scan.lock" 100 120 || die "a scan is running, try again"
+                scan_apps snapshot || die "cannot read the installed apps, try again"
+                touch "$AUTO_FLAG" || die "cannot write $AUTO_FLAG"
                 ;;
             off) rm -f "$AUTO_FLAG" ;;
             '') ;;
