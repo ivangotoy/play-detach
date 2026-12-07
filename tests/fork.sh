@@ -43,7 +43,8 @@ if have bash && have git && have python3 && have unzip && have sha256sum; then
     pass=$((pass + ${n:-0}))
     n=$(grep -c "^FAIL " "$WORK/release/results" 2>/dev/null)
     fail=$((fail + ${n:-0}))
-    [ $rc = 0 ] || [ -s "$WORK/release/results" ] || no "module-ci release harness (exit $rc)"
+    # a run that ended early (status not 0 and no FAIL line) has lost checks
+    [ $rc = 0 ] || grep -q '^FAIL ' "$WORK/release/results" 2>/dev/null || no "module-ci release harness (exit $rc)"
 else
     skipped "module-ci release (needs bash, git, python3, unzip, sha256sum)"
 fi
