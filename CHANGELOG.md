@@ -13,6 +13,8 @@
 
 - When your Zygisk undoes the hook after the status was first read as "Active" for this Play Store start, the status line now turns red too; the hook is checked again on each status read
 - A Play Store process that closes while the self-check reads it no longer turns the status line red with "your Zygisk undid the hook"
+- Turning on the automatic detach no longer detaches apps that were already installed at that moment: it now waits for a scan that is running and turns on only after the installed apps are remembered. When they cannot be read or saved, or the scan does not end, it reports an error and the setting stays as it was
+- `play-detach scan` reports an error instead of "Scan done" when the scan could not finish (for example when the package manager fails)
 
 ## v1.5.1
 
