@@ -116,7 +116,7 @@ const nextFrame = () => new Promise((r) => requestAnimationFrame(() => r()));
 // State
 // ---------------------------------------------------------------------------
 
-/** @type {Map<string, {pkg: string, label: string, system: boolean, installed: boolean, detached: boolean, sideloaded: boolean, installer?: string}>} */
+/** @type {Map<string, {pkg: string, label: string, system: boolean, installed: boolean, detached: boolean, sideloaded: boolean, installer?: string, version?: string}>} */
 const apps = new Map();
 let tab = "user";
 let query = "";
@@ -142,6 +142,7 @@ async function loadPackages() {
         const app = apps.get(info.packageName);
         if (!app) continue;
         if (info.appLabel) app.label = info.appLabel;
+        if (info.versionName) app.version = info.versionName;
         if (typeof info.isSystem === "boolean") app.system = info.isSystem;
       }
       await nextFrame();
@@ -188,6 +189,7 @@ async function loadInstallers(pending) {
     for (const info of getPackagesInfo(added)) {
       const app = apps.get(info.packageName);
       if (app && info.appLabel) app.label = info.appLabel;
+      if (app && info.versionName) app.version = info.versionName;
     }
   }
   return true;
@@ -594,6 +596,8 @@ function openAppSheet(app) {
   const known = app.installed && app.installer !== undefined;
   $("app-src").hidden = !known;
   if (known) $("app-src").textContent = t("installed_by", installerName(app.installer));
+  $("app-ver").hidden = !(app.installed && app.version);
+  if (app.installed && app.version) $("app-ver").textContent = t("app_version", app.version);
   const h = app.detached ? lastChange(app.pkg) : null;
   $("app-hist").hidden = !(h && h.what === "detach");
   if (h && h.what === "detach") $("app-hist").textContent = t("app_hist", t("hist_detach"), when(h.time), srcText(h.src));

@@ -198,6 +198,52 @@ async function main() {
   const restorers = rm ? rm[1].trim().split(/\s+/) : [];
   check("BUILTIN_SKIP matches RESTORERS of the command line",
     restorers.length > 0 && restorers.length === builtin.size && restorers.every((x) => builtin.has(x)));
+
+  // App menu: the installed version, from the root manager's package info
+  // (read with the labels when the list loads, and for apps pm finds later),
+  // shown for installed apps only
+  const elems = {};
+  const el$ = (id) => (elems[id] = elems[id] || { id, hidden: true, textContent: "", replaceChildren() {} });
+  const infos = {
+    "com.example.a": { packageName: "com.example.a", appLabel: "App A", versionName: "4.2.1", isSystem: false },
+    "com.example.b": { packageName: "com.example.b", appLabel: "App B", versionName: "", isSystem: false },
+    "com.example.n": { packageName: "com.example.n", appLabel: "App N", versionName: "7.0", isSystem: false },
+  };
+  const appsMap = new Map();
+  const menuBody = [
+    constLine("PKG_RE"),
+    fn("addApp"),
+    fn("loadPackages"),
+    fn("loadInstallers"),
+    "let sheetApp = null;",
+    fn("openAppSheet"),
+    "return { loadPackages, loadInstallers, openAppSheet };",
+  ].join("\n");
+  const menu = new Function(
+    "apps", "hasPkgApi", "listPackages", "getPackagesInfo", "nextFrame", "exec", "lines", "selected",
+    "$", "t", "installerName", "lastChange", "when", "srcText", "makeIcon", menuBody
+  )(
+    appsMap, true,
+    (type) => (type === "user" ? ["com.example.a", "com.example.b"] : []),
+    (pkgs) => pkgs.map((p) => infos[p]).filter(Boolean),
+    async () => {}, async () => ({ errno: 1, stdout: "", stderr: "" }),
+    (x) => x.split("\n").map((l) => l.trim()).filter(Boolean), new Set(),
+    el$, (k, ...a) => `${k}:${a.join(",")}`, (i) => i, () => null, (x) => x, (x) => x, () => ({})
+  );
+  await menu.loadPackages();
+  await menu.loadInstallers(Promise.resolve({
+    errno: 0, stderr: "",
+    stdout: "package:com.example.a  installer=com.android.vending\npackage:com.example.b  installer=null\npackage:com.example.n  installer=null\n",
+  }));
+  appsMap.set("com.example.gone", { pkg: "com.example.gone", label: "com.example.gone", system: false, installed: false, detached: true, version: "1.0" });
+  const shown = (pkg) => {
+    menu.openAppSheet(appsMap.get(pkg));
+    return el$("app-ver").hidden ? null : el$("app-ver").textContent;
+  };
+  check("app menu: the installed version is shown", shown("com.example.a") === "app_version:4.2.1");
+  check("app menu: an app installed after the list loaded shows its version", shown("com.example.n") === "app_version:7.0");
+  check("app menu: no version known, no version line", shown("com.example.b") === null);
+  check("app menu: an app that is not installed shows no version", shown("com.example.gone") === null);
 }
 
 main().then(

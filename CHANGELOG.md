@@ -17,6 +17,10 @@
 - `play-detach scan` reports an error instead of "Scan done" when the scan could not finish (for example when the package manager fails)
 - A new sideloaded app is no longer left out of the automatic detach when a scan cannot change the list (the list is full, or busy with another change): the app is not remembered as seen until it is detached, so a later scan detaches it
 
+### Fork additions
+
+- The app menu (long-press an app) shows the installed version, the one a detached app stays on
+
 ## v1.5.1
 
 - Safer list changes: when a step fails (for example a full storage), the list of detached apps, the auto-skip list and the remembered app list are kept and the command reports the error instead of success
