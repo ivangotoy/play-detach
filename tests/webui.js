@@ -301,6 +301,18 @@ async function main() {
   await restoreFn("/sdcard/Play-Detach/b.txt");
   check("restore: the list cannot be read, only the error is shown",
     toasts.length === 1 && toasts[0] === "error:Error: cannot read the list");
+
+  // loadHistory: a failed read keeps the shown history
+  let histRes = { errno: 0, stdout: "1700000000 detach user com.example.a\n", stderr: "" };
+  const hist = new Function(
+    "exec", "CLI", "lines",
+    [constLine("PKG_RE"), "let changes = [];", fn("loadHistory"), "return { loadHistory, get: () => changes };"].join("\n")
+  )(async () => histRes, "CLI", (x) => x.split("\n").map((l) => l.trim()).filter(Boolean));
+  await hist.loadHistory();
+  check("loadHistory: the history is read", hist.get().length === 1 && hist.get()[0].pkg === "com.example.a");
+  histRes = { errno: 1, stdout: "", stderr: "Error: cannot read the history" };
+  await hist.loadHistory();
+  check("loadHistory: the history cannot be read, the shown history stays", hist.get().length === 1);
 }
 
 main().then(

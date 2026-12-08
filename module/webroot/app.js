@@ -1177,6 +1177,7 @@ const srcText = (src) => t(SRC_KEYS[src] || "src_user");
 
 async function loadHistory() {
   const r = await exec(`${CLI} history 200`);
+  if (r.errno !== 0) return; // keep what is shown
   const out = [];
   for (const l of lines(r.stdout)) {
     const m = l.match(/^(\d+) (detach|reattach) (\w+) ([A-Za-z0-9_.]+)$/);
