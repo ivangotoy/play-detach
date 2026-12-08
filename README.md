@@ -49,6 +49,8 @@ su -c '/data/adb/modules/play-detach/play-detach list'
 su -c '/data/adb/modules/play-detach/play-detach add com.example.app'
 su -c '/data/adb/modules/play-detach/play-detach remove com.example.app'
 su -c '/data/adb/modules/play-detach/play-detach clear'
+su -c '/data/adb/modules/play-detach/play-detach set com.example.app com.example.other'
+su -c '/data/adb/modules/play-detach/play-detach import /sdcard/Download/apps.txt'
 su -c '/data/adb/modules/play-detach/play-detach status'
 su -c '/data/adb/modules/play-detach/play-detach backup'
 su -c '/data/adb/modules/play-detach/play-detach restore /sdcard/Play-Detach/play-detach-backup.txt'
@@ -58,6 +60,7 @@ su -c '/data/adb/modules/play-detach/play-detach autoskip add com.aurora.store'
 su -c '/data/adb/modules/play-detach/play-detach history'
 su -c '/data/adb/modules/play-detach/play-detach history clear'
 su -c '/data/adb/modules/play-detach/play-detach autolog'
+su -c '/data/adb/modules/play-detach/play-detach scan'
 su -c '/data/adb/modules/play-detach/play-detach help'
 ```
 
@@ -122,3 +125,5 @@ Apache License 2.0, see `LICENSE`.
 ## More KernelSU modules
 
 Check out my other great KernelSU modules here: https://git.digtvbg.com/explore/repos?q=kernelsu-module&topic=1
+
+Builds of this fork are on the Releases page of https://git.digtvbg.com/ivangotoy/play-detach. A module installed from there gets its updates from this fork (`.forgejo/update.json`), not from the upstream releases linked in Install.
