@@ -20,6 +20,7 @@
 ### Fork additions
 
 - The app menu (long-press an app) shows the installed version, the one a detached app stays on
+- `play-detach add` says "Already detached" for an app that was already on the list, `remove` says "Not on the list" for one that was not, and `import` without a file shows how to use it
 
 ## v1.5.1
 

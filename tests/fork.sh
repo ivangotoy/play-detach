@@ -494,3 +494,28 @@ lang_case en zh-CN - en
 lang_case - zh-CN,en-US - zh
 lang_case - null ru-RU ru
 lang_case xx en-US - en
+
+# ---------------------------------------------------------------------------
+# Messages of add, remove and import say what happened: an app already
+# detached, one that was not on the list, import without a file (the exit
+# status and the list change stay as before)
+# ---------------------------------------------------------------------------
+
+fresh
+pd add com.example.a
+pd add com.example.a com.example.b
+check "add: already detached is said, the new one detached" \
+    sh -c '[ "$1" = 0 ] && [ "$(cat "$2")" = "Already detached: com.example.a
+Detached: com.example.b" ]' sh $? "$C/out"
+check "add: list after an already detached app" list_is "com.example.a
+com.example.b"
+pd remove com.example.b com.example.x
+check "remove: not on the list is said, the listed one re-attached" \
+    sh -c '[ "$1" = 0 ] && [ "$(cat "$2")" = "Re-attached: com.example.b
+Not on the list: com.example.x" ]' sh $? "$C/out"
+check "remove: list after an app not on the list" list_is com.example.a
+pd clear
+pd remove com.example.a
+check "remove from an empty list: not on the list" sh -c '[ "$1" = 0 ] && [ "$(cat "$2")" = "Not on the list: com.example.a" ]' sh $? "$C/out"
+pd import
+check "import without a file: usage, exit 1" sh -c '[ "$1" = 1 ] && grep -qxF "Error: use: import <file>" "$2"' sh $? "$C/err"

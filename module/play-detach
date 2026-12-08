@@ -919,16 +919,27 @@ case "$cmd" in
         [ $# -gt 0 ] || die "no package given"
         check_pkgs "$@"
         list_lock
+        before=$(read_list) || exit 1
         printf '%s\n' "$@" | write_list user merge || exit 1
         auto_backup
         restart_store
-        for p in "$@"; do echo "Detached: $p"; done
+        for p in "$@"; do
+            case "
+$before
+" in
+                *"
+$p
+"*) echo "Already detached: $p" ;;
+                *) echo "Detached: $p" ;;
+            esac
+        done
         ;;
     remove)
         [ $# -gt 0 ] || die "no package given"
         check_pkgs "$@"
         list_lock
         current=$(read_list) || exit 1
+        before=$current
         for p in "$@"; do
             current=$(printf '%s\n' "$current" | grep -vxF "$p")
             [ $? -lt 2 ] || die "cannot read $LIST" # 1 = no line left
@@ -936,7 +947,16 @@ case "$cmd" in
         { [ -z "$current" ] || printf '%s\n' "$current"; } | write_list user || exit 1
         auto_backup
         restart_store
-        for p in "$@"; do echo "Re-attached: $p"; done
+        for p in "$@"; do
+            case "
+$before
+" in
+                *"
+$p
+"*) echo "Re-attached: $p" ;;
+                *) echo "Not on the list: $p" ;;
+            esac
+        done
         ;;
     set)
         check_pkgs "$@"
@@ -953,6 +973,7 @@ case "$cmd" in
         echo "All apps re-attached"
         ;;
     import)
+        [ -n "$1" ] || die "use: import <file>"
         [ -f "$1" ] || die "file not found: $1"
         pkgs=$(read_pkg_file "$1") || exit 1
         [ -n "$pkgs" ] || die "no packages in $1"
