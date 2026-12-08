@@ -151,7 +151,9 @@ release_case() {
         git -C "$d/seed" push -q "$d/forge/$REPOSITORY.git" main
     fi
     [ -z "${RELEASES:-}" ] || printf '%s' "$RELEASES" >"$d/state/releases.json"
-    printf '%s\n\n' "$BASE" >"$d/src/.ci-out/src"
+    # PLANT_SRC: the build leaves a source-sha file naming another commit (the build merges
+    # nothing and the release reads no sha from it)
+    [ -z "${PLANT_SRC:-}" ] || printf '%s\n%s\n' "$PLANT_SRC" "$PLANT_SRC" >"$d/src/.ci-out/src"
     if [ -n "${SLOW_HEAD:-}" ]; then printf 'test build\nsecond line\n'; else echo "test build"; fi >"$d/src/.ci-out/desc"
     python3 -I - "$d/src/.ci-out/module.zip" "$built" <<'PY'
 import sys, zipfile
@@ -207,6 +209,11 @@ check "release, version with a sed command: module.prop synced as text" synced "
 release_case special 'v1.0&b\\c|d'
 check "release, version with & \\ |: exit 0" [ "$RC" = 0 ]
 check "release, version with & \\ |: module.prop synced as text" synced 'v1.0&b\\c|d-ci3'
+
+# The release is of the dispatched commit: a source sha the build leaves is not read
+PLANT_SRC=0123456789abcdef0123456789abcdef01234567 release_case plantsrc v1.0
+check "release, the build names another source commit: the dispatched commit is released" \
+    sh -c '[ "$1" = 0 ] && [ -f "$2/state/published" ] && grep -q "from $(cut -c1-12 "$2/state/base") " "$2/state/draft.json"' sh "$RC" "$D"
 
 # The release must be built from a commit on main
 release_case side v1.0 side
@@ -376,7 +383,18 @@ build_case() {
     echo "secret line" >"$d/v/secret"
     git -C "$d/work" init -q -b main
     git -C "$d/work" add -A
+    # UP_CASE: an upstream repo ($d/up, branch main) that is already in main ("merged") or
+    # has a commit main does not have ("new")
+    [ -z "${UP_CASE:-}" ] || printf 'UPSTREAM_URL=%s\nUPSTREAM_BRANCH=main\n' "$d/up" >>"$d/work/.forgejo/module-ci.conf"
     git -C "$d/work" commit -qm seed
+    if [ -n "${UP_CASE:-}" ]; then
+        git clone -q "$d/work" "$d/up"
+        if [ "$UP_CASE" = new ]; then
+            echo new >"$d/up/new.txt"
+            git -C "$d/up" add new.txt
+            git -C "$d/up" commit -qm "upstream change"
+        fi
+    fi
     : >"$d/setpriv.log"
     (
         cd "$d" &&
@@ -428,6 +446,16 @@ elif [ "$(PATH="$STUBS:$PATH" command -v setpriv)" = "$STUBS/setpriv" ]; then
     build_case uphard 'printf x >"$OUT/module.zip"; ln "$V/secret" "$OUT/upstream-desc"'
     check "build, upstream-desc planted as a hard link: refused" [ "$RC" != 0 ]
     check "build, upstream-desc planted as a hard link: file not copied" not_in_desc "$D"
+    # upstream commits are released only after they were merged (and reviewed) in main: the
+    # build merges nothing and stops when upstream main is not in the dispatched commit
+    UP_CASE=new build_case upnew 'printf x >"$OUT/module.zip"'
+    check "build, upstream has commits not in main: refused, build() not run" \
+        sh -c '[ "$1" != 0 ] && grep -q "has new commits: merge and review them in main first" "$2" && [ ! -e "$3" ]' sh "$RC" "$D/log" "$D/work/.ci-out/module.zip"
+    check "build, upstream has commits not in main: nothing merged" \
+        sh -c '[ ! -e "$1/work/new.txt" ] && [ "$(git -C "$1/work" rev-list --count HEAD)" = 1 ]' sh "$D"
+    UP_CASE=merged build_case upmerged 'printf x >"$OUT/module.zip"'
+    check "build, upstream already in main: built, desc names the upstream commit" \
+        sh -c '[ "$1" = 0 ] && [ -f "$2/work/.ci-out/module.zip" ] && grep -q "@main $(git -C "$2/up" rev-parse --short=12 HEAD)" "$2/work/.ci-out/desc"' sh "$RC" "$D"
     build_case outlink 'printf x >"$V/module.zip"; mv "$OUT" "$OUT.old"; ln -s "$V" "$OUT"'
     check "build, output folder replaced by a link: refused" [ "$RC" != 0 ]
     check "build, output folder replaced by a link: nothing written behind it" [ ! -e "$D/v/desc" ]
