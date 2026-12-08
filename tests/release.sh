@@ -461,7 +461,7 @@ elif [ "$(PATH="$STUBS:$PATH" command -v setpriv)" = "$STUBS/setpriv" ]; then
     check "build, output folder replaced by a link: nothing written behind it" [ ! -e "$D/v/desc" ]
 
     # This repo's own build() (module-ci.conf) runs tests/run.sh before it
-    # builds: a failing test fails the build. The upstream merge is turned off
+    # builds: a failing test fails the build. The upstream check is turned off
     # (no network here) and build.sh is a stub that leaves a zip; tests/run.sh
     # is a stub (exit $2) that saves its environment, or the real suite ("real").
     conf_case() {
