@@ -313,6 +313,25 @@ async function main() {
   histRes = { errno: 1, stdout: "", stderr: "Error: cannot read the history" };
   await hist.loadHistory();
   check("loadHistory: the history cannot be read, the shown history stays", hist.get().length === 1);
+
+  // renderSettings: the lines of the self-check in Status and settings
+  const sheetLines = (stv) => {
+    const doc = { createElement: () => ({ append() {} }) };
+    new Function(
+      "st", "$", "t", "when", "document", "renderSkip", "renderHistory", "autoApps", "autoLog", "labelOf",
+      [constLine("FAIL_STEPS"), fn("renderSettings"), "renderSettings();"].join("\n")
+    )(stv, el$, (k, ...a) => `${k}:${a.join(",")}`, (x) => x, doc, () => {}, () => {}, () => [], [], (x) => x);
+    return el$("check-lines").items.map((li) => li.textContent);
+  };
+  el$("check-lines").replaceChildren = function (...items) { this.items = items; };
+  el$("recent-list").replaceChildren = () => {};
+  el$("check").dataset = {};
+  const base = { state: "error", phase: "log", loaded: 0, hook: "unknown", storeChanged: 0, storeVersion: "", zygisk: "", autodetach: false };
+  let lns = sheetLines({ ...base, ok: true, logError: "libbinder.so is not mapped" });
+  check("settings: status read, never started = the never-started line", lns.includes("chk_never:"));
+  lns = sheetLines({ ...base, ok: false, logError: "Error: root is required" });
+  check("settings: status not read = no never-started line, the error is shown",
+    !lns.includes("chk_never:") && lns.includes("Error: root is required"));
 }
 
 main().then(

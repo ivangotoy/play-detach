@@ -1070,7 +1070,9 @@ function renderSettings() {
   if (st.storeVersion) add(t("chk_store", st.storeVersion));
   if (st.storeChanged > 0) add(t("chk_store_updated", when(st.storeChanged)));
   if (st.phase !== "none") {
-    add(st.loaded > 0 ? t("chk_last_start", when(st.loaded)) : t("chk_never"));
+    // a status that could not be read says nothing about the Play Store
+    if (st.loaded > 0) add(t("chk_last_start", when(st.loaded)));
+    else if (st.ok) add(t("chk_never"));
     if (FAIL_STEPS.includes(st.hook)) add(t("chk_hook_fail", t("why_" + st.hook)), true);
     else if (st.hook === "ok") add(t("chk_hook_ok", st.api));
     else if (st.loaded > 0 || st.logError) add(t("chk_hook_unknown"));

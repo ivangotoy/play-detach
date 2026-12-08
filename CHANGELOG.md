@@ -23,6 +23,7 @@
 - When the list of detached apps cannot be read after an app is installed or removed, the WebUI keeps showing the detached apps instead of showing them all as attached
 - After a restore whose list then cannot be read, the WebUI shows only the read error, no longer followed by "Restored 0 package(s)"
 - When the history of changes cannot be read, Recent changes keeps the entries it showed instead of going empty
+- When the status cannot be read, Status and settings no longer says the Play Store has not started since the module was installed
 
 ### Fork additions
 
