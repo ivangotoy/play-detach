@@ -21,6 +21,7 @@
 - Releases of this fork are built only from what is already in its main branch: when the upstream project has new commits that were not merged (and reviewed) there first, the release stops instead of merging them on its own
 - The app menu reads the app's version again when it opens, so an app updated while the WebUI is open no longer shows its old version
 - When the list of detached apps cannot be read after an app is installed or removed, the WebUI keeps showing the detached apps instead of showing them all as attached
+- After a restore whose list then cannot be read, the WebUI shows only the read error, no longer followed by "Restored 0 package(s)"
 
 ### Fork additions
 

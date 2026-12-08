@@ -855,15 +855,17 @@ async function restore(file) {
     if (!a.installed) apps.delete(pkg);
     else a.detached = false;
   }
+  let read = true;
   try {
     await loadDetached();
   } catch (e) {
+    read = false;
     toast(String(e.message || e), true);
   }
   render();
   refreshStatus();
   const n = updateCounts();
-  toast(t("t_restored", n));
+  if (read) toast(t("t_restored", n));
 }
 
 // ---------------------------------------------------------------------------

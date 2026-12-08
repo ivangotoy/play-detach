@@ -282,6 +282,25 @@ async function main() {
   await reload();
   check("reloadList: the list cannot be read, the shown marks stay",
     listApps.get("com.example.a").detached && listApps.has("com.example.gone"));
+
+  // restore: "Restored N" only when the restored list could be read
+  const toasts = [];
+  const restoreFn = new Function(
+    "$", "change", "exec", "CLI", "sq", "toast", "STORAGE", "t", "apps", "lines", "render", "refreshStatus", "updateCounts",
+    [constLine("PKG_RE"), fn("loadDetached"), fn("restore"), "return restore;"].join("\n")
+  )(
+    el$, async () => ({ errno: 0, stdout: "", stderr: "" }), async () => listRes, "CLI", (x) => `'${x}'`,
+    (msg, bad) => toasts.push(`${bad ? "error" : "info"}:${msg}`), "/sdcard", (k, ...a) => `${k}:${a.join(",")}`,
+    listApps, (x) => x.split("\n").map((l) => l.trim()).filter(Boolean), () => {}, () => {}, () => 0
+  );
+  listRes = { errno: 0, stdout: "com.example.a\n", stderr: "" };
+  await restoreFn("/sdcard/Play-Detach/b.txt");
+  check("restore: the list read, Restored is shown", toasts.pop() === "info:t_restored:0");
+  listRes = { errno: 1, stdout: "", stderr: "Error: cannot read the list" };
+  toasts.length = 0;
+  await restoreFn("/sdcard/Play-Detach/b.txt");
+  check("restore: the list cannot be read, only the error is shown",
+    toasts.length === 1 && toasts[0] === "error:Error: cannot read the list");
 }
 
 main().then(
