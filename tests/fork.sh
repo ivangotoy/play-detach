@@ -235,6 +235,24 @@ check "other app's process with the Play Store's name: the undone hook is found"
 rm -f "$LOGSTUB"
 rm -rf "${C:?}/proc2"
 
+# A process whose status cannot be read (gone, or not a file), Play Store
+# uid known: it is taken as the Play Store, as before, so its undone hook
+# is found
+for how in missing folder; do
+    fresh
+    pd add com.example.app
+    now=$(date +%s)
+    echo "loaded=$now packages=1" >"$PD_DATA_DIR/status"
+    echo "code=84021 name=44.1.20-31 changed=0 uid=10123" >"$PD_DATA_DIR/store"
+    echo "$now.100 1234 1234 I PlayDetach: active in Play Store, 1 package(s) detached, API 36" >"$LOGSTUB"
+    rm -rf "${C:?}/proc"
+    fake_proc "$C/proc" reverted
+    [ "$how" = folder ] && mkdir "$C/proc/1234/status"
+    PD_PROC=$C/proc pd status
+    check "process status $how, Play Store uid known: the undone hook is found" out_has "hook=reverted"
+    rm -f "$LOGSTUB"
+done
+
 # pidof names a process of another app: it is not the running Play Store
 # (here the test's shell plays it, with its real uid from /proc)
 stub pidof <<'EOF2'
