@@ -278,3 +278,40 @@ check "scan, list busy: the lock left alone" [ -d "$PD_DATA_DIR/list.lock" ]
 rmdir "$PD_DATA_DIR/list.lock"
 pd scan
 check "scan, list busy: detached once the list is free" sh -c '[ "$1" = 0 ] && grep -qx com.example.new "$2"' sh $? "$PD_DATA_DIR/detach.list"
+
+# ---------------------------------------------------------------------------
+# src/zygisk/main.cpp detach core: the list parser (parseList, isDetached,
+# countEntries) and the binder check (ParcelReader, maybeDetach), copied out
+# of the real main.cpp with the constants and globals they use and built
+# with the host C++ compiler (tests/native_detach.cpp); the module build is
+# untouched
+# ---------------------------------------------------------------------------
+
+if have c++; then
+    ND=$WORK/native-detach
+    mkdir -p "$ND"
+    awk '/^constexpr /; /^struct Pkg \{/, /^};/; /^char\* g_listBuf/, /^size_t g_pkgCount/
+        /^bool isPkgChar\(/, /^}/; /^void parseList\(/, /^}/; /^bool isDetached\(/, /^}/
+        /^size_t countEntries\(/, /^}/; /^struct RawParcel \{/, /^};/; /^class ParcelReader \{/, /^};/
+        /^using TransactFn/, /^bool g_checkSyst/; /^void maybeDetach\(/, /^}/' \
+        "$ROOT/src/zygisk/main.cpp" >"$ND/detach_functions.inc"
+    if [ "$(grep -c -e '^void parseList(' -e '^bool isDetached(' -e '^size_t countEntries(' \
+        -e '^class ParcelReader {' -e '^void maybeDetach(' "$ND/detach_functions.inc")" = 5 ] &&
+        c++ -std=c++20 -Wall -Wextra -Wno-unused -I "$ND" -o "$ND/native_detach" "$ROOT/tests/native_detach.cpp" >"$ND/build.log" 2>&1; then
+        "$ND/native_detach" >"$ND/out" 2>&1
+        nrc=$?
+        while read -r r n; do
+            case "$r" in
+                ok) ok "native detach: $n" ;;
+                FAIL) no "native detach: $n" ;;
+            esac
+        done <"$ND/out"
+        grep -q '^ok parcel API 30+: a detached app is blanked$' "$ND/out" || no "native detach: test ran"
+        [ "$nrc" = 0 ] || grep -q '^FAIL' "$ND/out" || no "native detach: test ended with $nrc"
+    else
+        sed 's/^/    /' "$ND/build.log" 2>/dev/null
+        no "native detach: the detach functions copied out of main.cpp and built"
+    fi
+else
+    skipped "native detach (no c++)"
+fi
