@@ -224,7 +224,7 @@ now=$(date +%s)
 echo "loaded=$now packages=1" >"$PD_DATA_DIR/status"
 echo "code=84021 name=44.1.20-31 changed=0 uid=10123" >"$PD_DATA_DIR/store"
 echo "$now.100 1234 1234 I PlayDetach: active in Play Store, 1 package(s) detached, API 36" >"$LOGSTUB"
-rm -rf "$C/proc" "$C/proc2"
+rm -rf "${C:?}/proc" "${C:?}/proc2"
 fake_proc "$C/proc" reverted
 printf 'Name:\tcom.android.vending\nUid:\t10123\t10123\t10123\t10123\n' >"$C/proc/1234/status"
 fake_proc "$C/proc2" hooked
@@ -233,7 +233,7 @@ printf 'Name:\tcom.android.vending\nUid:\t10999\t10999\t10999\t10999\n' >"$C/pro
 PD_PROC=$C/proc pd status
 check "other app's process with the Play Store's name: the undone hook is found" out_has "hook=reverted"
 rm -f "$LOGSTUB"
-rm -rf "$C/proc2"
+rm -rf "${C:?}/proc2"
 
 # pidof names a process of another app: it is not the running Play Store
 # (here the test's shell plays it, with its real uid from /proc)

@@ -493,7 +493,7 @@ hook_from_log() {
             if [ ${#d} = 1 ]; then
                 who=$a lvl=$d
             elif [ ${#c} = 1 ]; then
-                who= lvl=$c rest="$d $rest"
+                who='' lvl=$c rest="$d $rest"
             else
                 continue
             fi
