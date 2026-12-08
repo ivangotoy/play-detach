@@ -127,6 +127,77 @@ async function main() {
   setFiles("ru\n", "Desc ru - text");
   c = await sync(false, "en");
   check("syncLang: no saved choice, the file language is used", c.set.join() === "ru" && c.save.length === 0);
+
+  // readState: the status line decision (state and phase) from the output of
+  // `play-detach status`, the number of detached apps and, only while the
+  // self-check has no answer, the last module log line
+  const state = async (status, detached, logLine) => {
+    const calls = [];
+    const fake = async (cmd) => {
+      calls.push(cmd);
+      if (cmd === "CLI status") return { errno: 0, stdout: status, stderr: "" };
+      if (cmd.startsWith("logcat")) return { errno: 0, stdout: logLine || "", stderr: "" };
+      return { errno: 1, stdout: "", stderr: "" };
+    };
+    const body = [constLine("FAIL_STEPS"), constLine("lines"), 'let logCache = { loaded: -1, line: "" };', fn("readState"), "return readState;"].join("\n");
+    const s = await new Function("exec", "CLI", "updateCounts", body)(fake, "CLI", () => detached)();
+    return { s, logRead: calls.some((c) => c.startsWith("logcat")) };
+  };
+  const now = Math.floor(Date.now() / 1000);
+  const st = (kv) => Object.entries({ loaded: now - 100, list_changed: now - 200, store_changed: 0, hook: "ok", not_loaded: 0, ...kv })
+    .map(([k, v]) => `${k}=${v}`).join("\n") + "\nzygisk=Zygisk Next 1.0\nActive: the Play Store uses the current list.\n";
+  const is = (r, stateName, phase) => r.s.state === stateName && r.s.phase === phase;
+  let r = await state(st({}), 0);
+  check("readState: no detached app = idle", is(r, "idle", "none"));
+  r = await state(st({}), 2);
+  check("readState: hook ok, list loaded = ok", is(r, "ok", "ok") && !r.logRead && r.s.zygisk === "Zygisk Next 1.0");
+  for (const step of ["field", "binder", "plt", "api", "list", "reverted"]) {
+    r = await state(st({ hook: step }), 2);
+    check(`readState: hook ${step} = error`, is(r, "error", "fail"));
+  }
+  r = await state(st({ not_loaded: 1 }), 2);
+  check("readState: not loaded by Zygisk = error", is(r, "error", "notloaded"));
+  r = await state(st({ store_changed: now - 50 }), 2);
+  check("readState: Play Store updated after the last start = warn", is(r, "warn", "store"));
+  r = await state(st({ list_changed: now - 10 }), 2);
+  check("readState: list changed after the last start = pending", is(r, "warn", "pending"));
+  r = await state(st({ hook: "unknown" }), 2, `${now}.1 1 1 E PlayDetach: libbinder.so is not mapped`);
+  check("readState: no self-check, error in the log = error with its text", is(r, "error", "log") && r.logRead && r.s.logError === "libbinder.so is not mapped");
+  r = await state(st({ hook: "unknown", loaded: 0 }), 2, `${now}.1 1 1 I PlayDetach: active in Play Store, 2 package(s) detached, API 36`);
+  check("readState: never loaded, active in the log = ok", is(r, "ok", "ok"));
+
+  // Texts: Russian and Chinese have every English key, and every key the
+  // pages use by name exists
+  const i18nSrc = fs.readFileSync(path.join(root, "module/webroot/i18n.js"), "utf8");
+  const marker = "const STR = { en, ru, zh };";
+  check("i18n: string tables found", i18nSrc.includes(marker));
+  const win = {};
+  new Function("window", "localStorage", "navigator", "document", i18nSrc.replace(marker, `${marker} window.__STR = STR;`))(
+    win, { getItem: () => null, setItem() {} }, { language: "en" }, {});
+  const STR = win.__STR || { en: {}, ru: {}, zh: {} };
+  const enKeys = Object.keys(STR.en);
+  for (const l of ["ru", "zh"]) {
+    const missing = enKeys.filter((k) => !(k in STR[l]));
+    check(`i18n: ${l} has every English key${missing.length ? ` (missing ${missing.join(" ")})` : ""}`, enKeys.length > 0 && missing.length === 0);
+  }
+  const used = new Set();
+  for (const f of ["app.js", "help.js"]) {
+    for (const m of fs.readFileSync(path.join(root, "module/webroot", f), "utf8").matchAll(/\bt\(\s*"([a-z0-9_]+)"\s*[,)]/g)) used.add(m[1]);
+  }
+  for (const f of ["index.html", "help.html"]) {
+    for (const m of fs.readFileSync(path.join(root, "module/webroot", f), "utf8").matchAll(/data-i18n(?:-ph|-aria|-html)?="([a-z0-9_]+)"/g)) used.add(m[1]);
+  }
+  const unknown = [...used].filter((k) => !(k in STR.en));
+  check(`i18n: every key used by name exists${unknown.length ? ` (unknown ${unknown.join(" ")})` : ""}`, used.size > 0 && unknown.length === 0);
+
+  // The installers the WebUI lists as never auto-detached are the ones the
+  // command line skips (RESTORERS in module/play-detach)
+  const cli = fs.readFileSync(path.join(root, "module/play-detach"), "utf8");
+  const rm = cli.match(/^RESTORERS="([^"]*)"$/m);
+  const builtin = new Function(`${constLine("BUILTIN_SKIP")} return BUILTIN_SKIP;`)();
+  const restorers = rm ? rm[1].trim().split(/\s+/) : [];
+  check("BUILTIN_SKIP matches RESTORERS of the command line",
+    restorers.length > 0 && restorers.length === builtin.size && restorers.every((x) => builtin.has(x)));
 }
 
 main().then(
