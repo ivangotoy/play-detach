@@ -258,6 +258,10 @@ async function main() {
   check("app menu: an app installed after the list loaded shows its version", shown("com.example.n") === "app_version:7.0");
   check("app menu: no version known, no version line", shown("com.example.b") === null);
   check("app menu: an app that is not installed shows no version", shown("com.example.gone") === null);
+  infos["com.example.a"] = { ...infos["com.example.a"], versionName: "4.3.0" };
+  check("app menu: an app updated after the list loaded shows its new version", shown("com.example.a") === "app_version:4.3.0");
+  delete infos["com.example.a"];
+  check("app menu: no package info now, the known version stays", shown("com.example.a") === "app_version:4.3.0");
 }
 
 main().then(

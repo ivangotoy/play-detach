@@ -19,6 +19,7 @@
 - The self-check uses only the Play Store's own processes: another app that gives a process the Play Store's name can no longer hide an undone hook or make the status say the module did not load. The Play Store's uid is saved by the background scan (`store_uid=` in `play-detach status`)
 - The self-check and the status line read only the module's own log lines: a line another app logs with the PlayDetach tag can no longer hide a failure or show a false one (with its notification)
 - Releases of this fork are built only from what is already in its main branch: when the upstream project has new commits that were not merged (and reviewed) there first, the release stops instead of merging them on its own
+- The app menu reads the app's version again when it opens, so an app updated while the WebUI is open no longer shows its old version
 
 ### Fork additions
 

@@ -596,6 +596,11 @@ function openAppSheet(app) {
   const known = app.installed && app.installer !== undefined;
   $("app-src").hidden = !known;
   if (known) $("app-src").textContent = t("installed_by", installerName(app.installer));
+  // read again: the app can be updated while the list is open
+  if (hasPkgApi && app.installed) {
+    const info = getPackagesInfo([app.pkg])[0];
+    if (info && info.packageName === app.pkg && info.versionName) app.version = info.versionName;
+  }
   $("app-ver").hidden = !(app.installed && app.version);
   if (app.installed && app.version) $("app-ver").textContent = t("app_version", app.version);
   const h = app.detached ? lastChange(app.pkg) : null;
