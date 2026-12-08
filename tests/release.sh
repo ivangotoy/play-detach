@@ -26,6 +26,8 @@ cat >"$STUBS/curl" <<'EOF'
 # (the git on PATH is the wrapper below, which logs calls of the script under test)
 S=$CURL_STATE
 printf '%s\n' "$*" >>"$S/argv.log"
+# a child of the release step that got the token in its environment
+[ -z "${RELEASE_TOKEN+x}" ] || echo curl >>"$S/token-env"
 m=GET out="" w="" url="" upload="" data="" ct=- mt=- retry=- auth=none hfile=- hmode=-
 while [ $# -gt 0 ]; do
     case "$1" in
@@ -103,6 +105,7 @@ cat >"$STUBS/git" <<EOF
 #!/usr/bin/env bash
 if [ -n "\${CURL_STATE:-}" ]; then
     printf '%s\\n' "\$*" >>"\$CURL_STATE/git-argv.log"
+    [ -z "\${RELEASE_TOKEN+x}" ] || echo git >>"\$CURL_STATE/token-env"
     envauth=no
     for ((i = 0; i < \${GIT_CONFIG_COUNT:-0}; i++)); do
         k=GIT_CONFIG_KEY_\$i v=GIT_CONFIG_VALUE_\$i
@@ -239,12 +242,14 @@ check "release: token in no curl or git argv" no_token_in_argv "$D"
 check "release: every API call sends the header from a file" api_auth_from_file "$D"
 check "release: git gets the token through GIT_CONFIG_*" git_auth_from_env "$D"
 check "release: header file 0600 and removed" header_file_0600_and_gone "$D"
+check "release: no curl or git started by the release gets the token in its environment" [ ! -e "$D/state/token-env" ]
 release_case tokenfail v1.0 back
 check "failed release: exit 1" [ "$RC" != 0 ]
 check "failed release: draft deleted" [ -f "$D/state/deleted" ]
 check "failed release: token in no curl or git argv" no_token_in_argv "$D"
 check "failed release: draft DELETE sends the header from a file" api_auth_from_file "$D" DELETE
 check "failed release: header file 0600 and removed" header_file_0600_and_gone "$D"
+check "failed release: no curl or git gets the token in its environment" [ ! -e "$D/state/token-env" ]
 # the forge applied the publish PATCH but its reply was lost: the release stays
 release_case lost v1.0 publishlost
 check "publish reply lost: exit 1" [ "$RC" != 0 ]
