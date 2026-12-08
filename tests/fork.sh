@@ -244,3 +244,37 @@ check "scan after the stopped ones: exit 0, done" sh -c '[ "$1" = 0 ] && grep -q
 "$REAL_RM" -f "$PD_TEST_PM"
 pd scan
 check "scan, no installed app listed: exit 1, not done" sh -c '[ "$1" = 1 ] && ! grep -q "Scan done" "$2"' sh $? "$C/out"
+
+# ---------------------------------------------------------------------------
+# A scan that cannot change the list (full, or busy for the whole wait)
+# does not remember the new apps: they stay new, and a later scan detaches
+# them once it can
+# ---------------------------------------------------------------------------
+
+fresh
+ad_apps com.example.old
+pd autodetach on
+i=0
+while [ $i -lt 2048 ]; do echo "com.example.f$i"; i=$((i + 1)); done >"$PD_DATA_DIR/detach.list"
+ad_apps com.example.old com.example.new
+pd scan
+check "scan, list full: exit 1, not done" sh -c '[ "$1" = 1 ] && ! grep -q "Scan done" "$2"' sh $? "$C/out"
+check "scan, list full: the new app not remembered, no temporary file" \
+    sh -c '[ "$(cat "$1/seen.list")" = com.example.old ] && [ -z "$(ls "$1" | grep "\.tmp\.")" ]' sh "$PD_DATA_DIR"
+grep -vx com.example.f0 "$PD_DATA_DIR/detach.list" >"$C/list"
+cat "$C/list" >"$PD_DATA_DIR/detach.list"
+pd scan
+check "scan, list full: detached once there is room" sh -c '[ "$1" = 0 ] && grep -qx com.example.new "$2"' sh $? "$PD_DATA_DIR/detach.list"
+# the list lock stays busy (its 10 s wait)
+fresh
+ad_apps com.example.old
+pd autodetach on
+ad_apps com.example.old com.example.new
+mkdir "$PD_DATA_DIR/list.lock"
+pd scan
+check "scan, list busy: exit 1, the new app not remembered, no temporary file" \
+    sh -c '[ "$1" = 1 ] && [ "$(cat "$2/seen.list")" = com.example.old ] && [ -z "$(ls "$2" | grep "\.tmp\.")" ]' sh $? "$PD_DATA_DIR"
+check "scan, list busy: the lock left alone" [ -d "$PD_DATA_DIR/list.lock" ]
+rmdir "$PD_DATA_DIR/list.lock"
+pd scan
+check "scan, list busy: detached once the list is free" sh -c '[ "$1" = 0 ] && grep -qx com.example.new "$2"' sh $? "$PD_DATA_DIR/detach.list"

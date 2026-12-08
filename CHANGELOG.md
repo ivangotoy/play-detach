@@ -15,6 +15,7 @@
 - A Play Store process that closes while the self-check reads it no longer turns the status line red with "your Zygisk undid the hook"
 - Turning on the automatic detach no longer detaches apps that were already installed at that moment: it now waits for a scan that is running and turns on only after the installed apps are remembered. When they cannot be read or saved, or the scan does not end, it reports an error and the setting stays as it was
 - `play-detach scan` reports an error instead of "Scan done" when the scan could not finish (for example when the package manager fails)
+- A new sideloaded app is no longer left out of the automatic detach when a scan cannot change the list (the list is full, or busy with another change): the app is not remembered as seen until it is detached, so a later scan detaches it
 
 ## v1.5.1
 

@@ -734,7 +734,15 @@ $what "*) echo "$ts $what" ;; esac ;;
         fi
     fi
 
-    # Remember the current apps before acting, so a failure never repeats.
+    # New apps to detach: the list lock is taken first, so a busy list stops
+    # the scan before anything is written
+    detach=
+    if [ -n "$found" ] && [ "$n" -le "$MAX_AUTO" ]; then
+        detach=1
+        list_lock
+    fi
+
+    # Remember the current apps (seen.list), in a temporary file first.
     # Written only when an app was installed or removed: the WebUI reads its
     # time to see that the app list changed.
     # A failed write (full /data) must not replace the list: nothing is
@@ -747,6 +755,18 @@ $what "*) echo "$ts $what" ;; esac ;;
         rm -f "$SEEN.tmp.$$"
         return 1
     }
+    # The new apps are detached before they are remembered: when the list
+    # cannot be changed (full, a failed write) they stay new, and the next
+    # scan tries again
+    if [ -n "$detach" ]; then
+        # shellcheck disable=SC2086 # $found is a list of checked package names
+        printf '%s\n' $found | write_list auto merge || {
+            rm -f "$SEEN.tmp.$$"
+            return 1
+        }
+        auto_backup
+        restart_store
+    fi
     if cmp -s "$SEEN.tmp.$$" "$SEEN"; then
         rm -f "$SEEN.tmp.$$"
     else
@@ -766,13 +786,6 @@ $what "*) echo "$ts $what" ;; esac ;;
             "Сразу установлено $n новых приложений, вероятно восстановление из бэкапа. Они не откреплены автоматически. Проверьте их в Play Detach." \
             "一次性安装了 $n 个新应用，很可能是从备份恢复的。它们没有被自动分离。请打开 Play Detach 查看。"
     else
-        if [ -n "$found" ]; then
-            list_lock
-            # shellcheck disable=SC2086 # $found is a list of checked package names
-            printf '%s\n' $found | write_list auto merge || return 1
-            auto_backup
-            restart_store
-        fi
         for p in $found $kept; do echo "$now $p" >>"$AUTO_LOG"; done
         en=
         ru=
