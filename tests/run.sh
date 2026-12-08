@@ -155,12 +155,12 @@ cat >"$STUBS/mkdir" <<EOF
 #!/bin/sh
 if [ -n "\$PD_TEST_MKDIR_TO" ]; then
     for a; do case "\${a##*/}" in .play-detach-install.*)
-        $REAL_MKDIR "\$@" && mv "\$a" "\$PD_TEST_MKDIR_TO" && ln -s "\$PD_TEST_MKDIR_TO" "\$a"; exit; esac; done
+        $REAL_MKDIR "\$@" && $(command -v mv) "\$a" "\$PD_TEST_MKDIR_TO" && ln -s "\$PD_TEST_MKDIR_TO" "\$a"; exit; esac; done
 fi
 # PD_TEST_STAGE_TO: the same for the shared-storage staging folders
 if [ -n "\$PD_TEST_STAGE_TO" ]; then
     for a; do case "\${a##*/}" in .play-detach-backup.* | .play-detach-folder.*)
-        $REAL_MKDIR "\$@" && mv "\$a" "\$PD_TEST_STAGE_TO" && ln -s "\$PD_TEST_STAGE_TO" "\$a"; exit; esac; done
+        $REAL_MKDIR "\$@" && $(command -v mv) "\$a" "\$PD_TEST_STAGE_TO" && ln -s "\$PD_TEST_STAGE_TO" "\$a"; exit; esac; done
 fi
 # PD_TEST_STAGE_UID: the backup staging folder is made owned by that uid
 if [ -n "\$PD_TEST_STAGE_UID" ]; then

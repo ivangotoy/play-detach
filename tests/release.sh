@@ -22,7 +22,8 @@ TOKEN=test-token-not-a-secret
 
 cat >"$STUBS/curl" <<'EOF'
 #!/usr/bin/env bash
-# curl stub for the Forgejo release API. State in $CURL_STATE.
+# curl stub for the Forgejo release API. State in $CURL_STATE. $CURL_GIT is the real git
+# (the git on PATH is the wrapper below, which logs calls of the script under test)
 S=$CURL_STATE
 printf '%s\n' "$*" >>"$S/argv.log"
 m=GET out="" w="" url="" upload="" data="" ct=- mt=- retry=- auth=none hfile=- hmode=-
@@ -75,7 +76,7 @@ case "$m $url" in
     "GET $web/releases/download/"*)
         if [ "$CURL_FAIL" = back ]; then echo corrupt >"$out"; else cp "$S/asset.zip" "$out"; fi ;;
     "GET $web/raw/branch/main/"*)
-        git --git-dir="$SERVER_URL/$REPOSITORY.git" show "main:${url#"$web/raw/branch/main/"}" ;;
+        "$CURL_GIT" --git-dir="$SERVER_URL/$REPOSITORY.git" show "main:${url#"$web/raw/branch/main/"}" ;;
     *) echo "curl stub: unexpected $m $url" >&2; exit 22 ;;
 esac
 EOF
@@ -161,7 +162,7 @@ PY
     echo "$TAG/mod-$TAG.zip" >"$d/state/tag"
     (
         cd "$d/run" &&
-            PATH="$STUBS:$PATH" CURL_STATE="$d/state" CURL_TOKEN=$TOKEN CURL_FAIL=${3:-} PD_TEST_SLOW_HEAD=${SLOW_HEAD:-} \
+            PATH="$STUBS:$PATH" CURL_STATE="$d/state" CURL_GIT=$REAL_GIT CURL_TOKEN=$TOKEN CURL_FAIL=${3:-} PD_TEST_SLOW_HEAD=${SLOW_HEAD:-} \
                 SERVER_URL="$d/forge" REPOSITORY=$REPOSITORY \
                 BASE_SHA=$BASE RELEASE_TOKEN=$TOKEN RUN_NUMBER=3 \
                 timeout 120 bash "$ROOT/.forgejo/module-ci.sh" release "$d/src"
