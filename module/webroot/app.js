@@ -957,8 +957,17 @@ async function readState() {
     const loadedAt = num("loaded");
     const fresh = loadedAt > 0 && Date.now() / 1000 - loadedAt < 60;
     if (logCache.loaded !== loadedAt || fresh) {
-      const log = await exec("logcat -d -s PlayDetach | tail -n 1");
-      logCache = { loaded: loadedAt, line: log.stdout.trim() };
+      // Any app can log with this tag. The module logs as root, so a line
+      // of another app (its uid in the column after the time) is skipped;
+      // a line without a uid, or an unknown Play Store uid: as before.
+      const app = num("store_uid") % 100000;
+      const own = (l) => {
+        const m = l.match(/^\S+\s+\S+\s+(\S+)\s+\d+\s+\d+\s+[VDIWEFA]\s/);
+        if (!m || !app || m[1] === "root" || m[1] === "0") return true;
+        return /^\d{1,9}$/.test(m[1]) && Number(m[1]) % 100000 === app;
+      };
+      const log = await exec("logcat -d -v uid -s PlayDetach | tail -n 50");
+      logCache = { loaded: loadedAt, line: lines(log.stdout).filter(own).pop() || "" };
     }
     last = logCache.line;
   }

@@ -449,6 +449,19 @@ store_app() {
     echo $((store_uid % 100000))
 }
 
+# log_own <uid column> <Play Store app id>: true for a log line the module
+# can have written. It logs as root (the companion, and the Play Store
+# process before it drops its rights), so a line of another app is not its
+# own. A line without a uid, or an unknown app id: as before.
+log_own() {
+    [ -n "$1" ] && [ -n "$2" ] || return 0
+    case "$1" in
+        root | 0) return 0 ;;
+        '' | *[!0-9]* | ??????????*) return 1 ;;
+    esac
+    [ $(($1 % 100000)) = "$2" ]
+}
+
 # proc_own <proc dir> <Play Store app id>: true when the process runs as the
 # Play Store (any process can give itself the Play Store's name). A status
 # that cannot be read, or an unknown app id: as before.
@@ -472,8 +485,20 @@ hook_from_log() {
     since=$(($1 - 2))
     step=
     level=0
-    logcat -d -v epoch -s PlayDetach 2>/dev/null | {
-        while read -r ts _pid _tid lvl rest; do
+    app=$(store_app)
+    logcat -d -v epoch -v uid -s PlayDetach 2>/dev/null | {
+        while read -r ts a b c d rest; do
+            # "<time> <uid> <pid> <tid> <level> <tag>: <text>"; a line
+            # without the uid column has one field less
+            if [ ${#d} = 1 ]; then
+                who=$a lvl=$d
+            elif [ ${#c} = 1 ]; then
+                who= lvl=$c rest="$d $rest"
+            else
+                continue
+            fi
+            # any app can log with this tag: a line of another app is skipped
+            log_own "$who" "$app" || continue
             sec=${ts%%.*}
             case "$sec" in '' | *[!0-9]*) continue ;; esac
             [ "$sec" -ge "$since" ] || continue

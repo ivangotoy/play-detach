@@ -162,17 +162,60 @@ for base in 0 7fd0600000; do
 done
 
 # ---------------------------------------------------------------------------
-# Processes of other apps. Any app can give a process the Play Store's name:
-# the self-check uses only processes that run as the Play Store. Its uid
-# comes from scan (dumpsys).
+# Lines and processes of other apps. Any app can log with the PlayDetach tag
+# and give a process the Play Store's name; the self-check uses only lines
+# of root (the module logs as root) or of the Play Store's uid, and only
+# processes that run as the Play Store. The uid comes from scan (dumpsys).
 # ---------------------------------------------------------------------------
 
+# logcat: with "-v uid" the lines of $LOGSTUB_UID ("<time> <uid> <pid> <tid>
+# <level> <tag>: <text>"), without it the same lines without the uid column;
+# else $LOGSTUB as before
+stub logcat <<EOF2
+if [ -f "\$LOGSTUB_UID" ]; then
+    case " \$* " in
+        *" uid "*) cat "\$LOGSTUB_UID" ;;
+        *) awk '{ \$2 = ""; sub(/  /, " "); print }' "\$LOGSTUB_UID" ;;
+    esac
+    exit 0
+fi
+[ -f "$LOGSTUB" ] && cat "$LOGSTUB"
+EOF2
+export LOGSTUB_UID="$WORK/logcat-uid"
 # dumpsys: the Play Store's uid line when PD_TEST_STORE_UID is set
 stub dumpsys <<'EOF2'
 echo "    versionCode=84021 minSdk=29 targetSdk=35"
 echo "    versionName=44.1.20-31"
 [ -z "$PD_TEST_STORE_UID" ] || echo "    userId=$PD_TEST_STORE_UID"
 EOF2
+own_case() { # own_case <store file uid or ""> <log lines...>: a start now, its log
+    fresh
+    mkdir -p "$C/noproc"
+    pd add com.example.app
+    now=$(date +%s)
+    echo "loaded=$now packages=1" >"$PD_DATA_DIR/status"
+    echo "code=84021 name=44.1.20-31 changed=0${1:+ uid=$1}" >"$PD_DATA_DIR/store"
+    shift
+    : >"$LOGSTUB_UID"
+    for l; do echo "$now.$l" >>"$LOGSTUB_UID"; done
+    PD_PROC=$C/noproc pd status
+}
+own_case 10123 "100  root  1234  1234 E PlayDetach: libbinder.so is not mapped" \
+    "200 10999  6666  6666 I PlayDetach: active in Play Store, 1 package(s) detached, API 36"
+check "other app's log line: a later 'active' line of another app hides no failure" out_has "hook=binder"
+own_case 10123 "100  root  1234  1234 I PlayDetach: active in Play Store, 1 package(s) detached, API 36" \
+    "200 1010999 6666  6666 E PlayDetach: PLT hook on IPCThreadState::transact failed"
+check "other app's log line: a later error line of another app makes no false failure" out_has "hook=ok"
+PD_PROC=$C/noproc pd check
+check "other app's log line: no 'does not work' notification" not grep -q 'does not work' "$WORK/calls.log"
+own_case 10123 "100  root  1234  1234 I PlayDetach: active in Play Store, 1 package(s) detached, API 36" \
+    "200 1010123 6666  6666 E PlayDetach: PLT hook on IPCThreadState::transact failed"
+check "log line of the Play Store's uid (other user) counts" out_has "hook=plt"
+own_case "" "100  root  1234  1234 E PlayDetach: libbinder.so is not mapped" \
+    "200 10999  6666  6666 I PlayDetach: active in Play Store, 1 package(s) detached, API 36"
+check "log lines, Play Store uid not known yet: the last line decides, as before" out_has "hook=ok"
+rm -f "$LOGSTUB_UID"
+
 # A process of another app named com.android.vending, read before the real
 # Play Store (whose hook was undone), must not hide the undo
 fresh

@@ -136,7 +136,12 @@ async function main() {
     const fake = async (cmd) => {
       calls.push(cmd);
       if (cmd === "CLI status") return { errno: 0, stdout: status, stderr: "" };
-      if (cmd.startsWith("logcat")) return { errno: 0, stdout: logLine || "", stderr: "" };
+      if (cmd.startsWith("logcat")) {
+        // the last n lines when the command ends with "| tail -n <n>"
+        const tl = cmd.match(/\| tail -n (\d+)$/);
+        const all = (logLine || "").split("\n");
+        return { errno: 0, stdout: tl ? all.slice(-Number(tl[1])).join("\n") : logLine || "", stderr: "" };
+      }
       return { errno: 1, stdout: "", stderr: "" };
     };
     const body = [constLine("FAIL_STEPS"), constLine("lines"), 'let logCache = { loaded: -1, line: "" };', fn("readState"), "return readState;"].join("\n");
@@ -165,6 +170,15 @@ async function main() {
   check("readState: no self-check, error in the log = error with its text", is(r, "error", "log") && r.logRead && r.s.logError === "libbinder.so is not mapped");
   r = await state(st({ hook: "unknown", loaded: 0 }), 2, `${now}.1 1 1 I PlayDetach: active in Play Store, 2 package(s) detached, API 36`);
   check("readState: never loaded, active in the log = ok", is(r, "ok", "ok"));
+  // Any app can log with the PlayDetach tag: only lines of root or of the
+  // Play Store's uid (store_uid) count ("<date> <time> <uid> <pid> <tid> <level> ...")
+  const ul = (uid, rest) => `12-08 10:00:00.000 ${uid} 1234 1234 ${rest}`;
+  r = await state(st({ hook: "unknown", loaded: 0, store_uid: 10123 }), 2,
+    [ul(" root", "I PlayDetach: active in Play Store, 2 package(s) detached, API 36"), ul("10999", "E PlayDetach: PLT hook failed")].join("\n"));
+  check("readState: a later error line of another app makes no false error", is(r, "ok", "ok") && r.s.logError === "");
+  r = await state(st({ hook: "unknown", store_uid: 10123 }), 2,
+    [ul(" root", "E PlayDetach: libbinder.so is not mapped"), ul("10999", "I PlayDetach: active in Play Store, 2 package(s) detached, API 36")].join("\n"));
+  check("readState: a later active line of another app hides no error", is(r, "error", "log") && r.s.logError === "libbinder.so is not mapped");
 
   // Texts: Russian and Chinese have every English key, and every key the
   // pages use by name exists
