@@ -1105,8 +1105,11 @@ $p
         ;;
     autobackup)
         case "$1" in
-            on) rm -f "$DATA_DIR/no-auto-backup" && auto_backup ;;
-            off) mkdir -p "$DATA_DIR" && touch "$DATA_DIR/no-auto-backup" ;;
+            on)
+                rm -f "$DATA_DIR/no-auto-backup" || die "autobackup on: cannot remove $DATA_DIR/no-auto-backup"
+                auto_backup
+                ;;
+            off) mkdir -p "$DATA_DIR" && touch "$DATA_DIR/no-auto-backup" || die "autobackup off: cannot write $DATA_DIR/no-auto-backup" ;;
             '') ;;
             *) die "use: autobackup [on|off]" ;;
         esac
@@ -1128,7 +1131,7 @@ $p
                 scan_apps snapshot || die "cannot remember the installed apps, try again"
                 touch "$AUTO_FLAG" || die "cannot write $AUTO_FLAG"
                 ;;
-            off) rm -f "$AUTO_FLAG" ;;
+            off) rm -f "$AUTO_FLAG" || die "autodetach off: cannot remove $AUTO_FLAG" ;;
             '') ;;
             *) die "use: autodetach [on|off]" ;;
         esac

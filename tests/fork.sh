@@ -567,6 +567,23 @@ check "autobackup on: exit 0, says on" sh -c '[ "$1" = 0 ] && grep -qx "Automati
 check "autobackup on: the list is saved right away" grep -qx com.example.app "$AB"
 pd autobackup maybe
 check "autobackup: a wrong argument is refused" sh -c '[ "$1" = 1 ] && grep -qF "use: autobackup [on|off]" "$2"' sh $? "$C/err"
+# the setting cannot be changed: exit 1 with the setting named, and it
+# stays as it was (the WebUI puts its switch back on exit 1)
+failing fail-rm rm
+failing fail-touch touch
+pd autobackup off
+PATH="$STUBS/fail-rm:$STUBS:$PATH" PD_BB=1 "$SH" "$ROOT/module/play-detach" autobackup on >"$C/out" 2>"$C/err"
+check "autobackup on, flag not removed: exit 1, stays off" \
+    sh -c '[ "$1" = 1 ] && grep -qF "autobackup on: cannot remove" "$2" && [ -e "$3" ]' sh $? "$C/err" "$PD_DATA_DIR/no-auto-backup"
+pd autobackup on
+PATH="$STUBS/fail-touch:$STUBS:$PATH" PD_BB=1 "$SH" "$ROOT/module/play-detach" autobackup off >"$C/out" 2>"$C/err"
+check "autobackup off, flag not written: exit 1, stays on" \
+    sh -c '[ "$1" = 1 ] && grep -qF "autobackup off: cannot write" "$2" && [ ! -e "$3" ]' sh $? "$C/err" "$PD_DATA_DIR/no-auto-backup"
+: >"$PD_DATA_DIR/auto-detach"
+PATH="$STUBS/fail-rm:$STUBS:$PATH" PD_BB=1 "$SH" "$ROOT/module/play-detach" autodetach off >"$C/out" 2>"$C/err"
+check "autodetach off, flag not removed: exit 1, stays on" \
+    sh -c '[ "$1" = 1 ] && grep -qF "autodetach off: cannot remove" "$2" && [ -e "$3" ]' sh $? "$C/err" "$PD_DATA_DIR/auto-detach"
+"$REAL_RM" -f "$PD_DATA_DIR/auto-detach"
 
 # ---------------------------------------------------------------------------
 # Installer language: the one chosen in the WebUI (lang file), else the
