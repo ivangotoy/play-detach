@@ -407,3 +407,43 @@ check "check: working again clears the note" [ ! -e "$PD_DATA_DIR/notified" ]
 echo "hook=plt api=0 at=$now" >"$PD_DATA_DIR/hook"
 PD_PROC=$C/noproc pd check
 check "check: the step after the module worked is notified again" [ "$(step_notes plt)" = 2 ]
+
+# ---------------------------------------------------------------------------
+# post-fs-data.sh: on Magisk the Play Store leaves the DenyList (Zygisk does
+# not load modules into apps on it); KernelSU and APatch have none
+# ---------------------------------------------------------------------------
+
+for mgr in magisk KSU APATCH; do
+    fresh
+    case "$mgr" in
+        magisk) (unset KSU APATCH; PATH="$STUBS:$PATH" "$SH" "$ROOT/module/post-fs-data.sh") ;;
+        KSU) PATH="$STUBS:$PATH" KSU=true "$SH" "$ROOT/module/post-fs-data.sh" ;;
+        APATCH) PATH="$STUBS:$PATH" APATCH=true "$SH" "$ROOT/module/post-fs-data.sh" ;;
+    esac
+    if [ "$mgr" = magisk ]; then
+        check "post-fs-data: Magisk, Play Store removed from the DenyList" grep -qx 'magisk --denylist rm com.android.vending' "$WORK/calls.log"
+    else
+        check "post-fs-data: $mgr, Magisk not called" not grep -q '^magisk' "$WORK/calls.log"
+    fi
+done
+
+# ---------------------------------------------------------------------------
+# autobackup: show, off (no automatic backup after a change), on (back on
+# and saved right away), a wrong argument
+# ---------------------------------------------------------------------------
+
+fresh
+AB=$PD_STORAGE/Play-Detach/play-detach-auto.txt
+pd autobackup
+check "autobackup: on by default, names the file" sh -c '[ "$1" = 0 ] && [ "$(cat "$2")" = "Automatic backup: on, $3" ]' sh $? "$C/out" "$AB"
+pd autobackup off
+check "autobackup off: exit 0, says off" sh -c '[ "$1" = 0 ] && [ "$(cat "$2")" = "Automatic backup: off" ]' sh $? "$C/out"
+pd add com.example.app
+check "autobackup off: a change saves no automatic backup" [ ! -e "$AB" ]
+pd autobackup
+check "autobackup: off is remembered" grep -qx "Automatic backup: off" "$C/out"
+pd autobackup on
+check "autobackup on: exit 0, says on" sh -c '[ "$1" = 0 ] && grep -qx "Automatic backup: on, $3" "$2"' sh $? "$C/out" "$AB"
+check "autobackup on: the list is saved right away" grep -qx com.example.app "$AB"
+pd autobackup maybe
+check "autobackup: a wrong argument is refused" sh -c '[ "$1" = 1 ] && grep -qF "use: autobackup [on|off]" "$2"' sh $? "$C/err"
