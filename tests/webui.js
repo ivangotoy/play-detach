@@ -131,6 +131,8 @@ async function main() {
   // readState: the status line decision (state and phase) from the output of
   // `play-detach status`, the number of detached apps and, only while the
   // self-check has no answer, the last module log line
+  const stateBody = [constLine("FAIL_STEPS"), constLine("lines"), 'let logCache = { loaded: -1, line: "" };', "let lastStatus = null;",
+    fn("readState"), "return readState;"].join("\n");
   const state = async (status, detached, logLine) => {
     const calls = [];
     const fake = async (cmd) => {
@@ -144,8 +146,7 @@ async function main() {
       }
       return { errno: 1, stdout: "", stderr: "" };
     };
-    const body = [constLine("FAIL_STEPS"), constLine("lines"), 'let logCache = { loaded: -1, line: "" };', fn("readState"), "return readState;"].join("\n");
-    const s = await new Function("exec", "CLI", "updateCounts", body)(fake, "CLI", () => detached)();
+    const s = await new Function("exec", "CLI", "updateCounts", stateBody)(fake, "CLI", () => detached)();
     return { s, logRead: calls.some((c) => c.startsWith("logcat")) };
   };
   const now = Math.floor(Date.now() / 1000);
@@ -179,6 +180,37 @@ async function main() {
   r = await state(st({ hook: "unknown", store_uid: 10123 }), 2,
     [ul(" root", "E PlayDetach: libbinder.so is not mapped"), ul("10999", "I PlayDetach: active in Play Store, 2 package(s) detached, API 36")].join("\n"));
   check("readState: a later active line of another app hides no error", is(r, "error", "log") && r.s.logError === "libbinder.so is not mapped");
+  // play-detach status fails: an error, never a green status from an old
+  // log line, and the counters of the last read stay (no reload, no lost marks)
+  {
+    let res = { errno: 0, stdout: st({ apps_changed: 111, history_changed: 222, autodetach: "on", detached: 2 }), stderr: "" };
+    const calls = [];
+    const active = `${now}.1 1 1 I PlayDetach: active in Play Store, 2 package(s) detached, API 36`;
+    const fake = async (cmd) => {
+      calls.push(cmd);
+      if (cmd === "CLI status") return res;
+      if (cmd.startsWith("logcat")) return { errno: 0, stdout: active, stderr: "" };
+      return { errno: 1, stdout: "", stderr: "" };
+    };
+    const read = new Function("exec", "CLI", "updateCounts", stateBody)(fake, "CLI", () => 2);
+    let s = await read();
+    check("readState: status read = ok", s.state === "ok" && s.ok);
+    res = { errno: 1, stdout: "", stderr: "Error: cannot read the status" };
+    calls.length = 0;
+    s = await read();
+    check("readState: status fails after a good read = error with its text",
+      s.state === "error" && s.phase === "log" && s.logError === "Error: cannot read the status");
+    check("readState: status fails, the counters of the last read stay",
+      s.appsChanged === 111 && s.historyChanged === 222 && s.autodetach === true && s.detached === -1 && s.hook === "unknown");
+    check("readState: status fails, the log is not read", !calls.some((c) => c.startsWith("logcat")));
+    const first = new Function("exec", "CLI", "updateCounts", stateBody)(fake, "CLI", () => 2);
+    res = { errno: 127, stdout: "", stderr: "" };
+    s = await first();
+    check("readState: first status read fails, an old active log line = error, not ok",
+      s.state === "error" && s.phase === "log" && s.logError === "play-detach status gave no result");
+    s = await (new Function("exec", "CLI", "updateCounts", stateBody)(fake, "CLI", () => 0))();
+    check("readState: status fails, no detached app = idle", s.state === "idle");
+  }
 
   // Texts: Russian and Chinese have every English key, and every key the
   // pages use by name exists

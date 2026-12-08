@@ -943,6 +943,8 @@ const FAIL_STEPS = ["field", "binder", "plt", "api", "list", "reverted"];
 let st = null;
 // Last module log line and the Play Store start it was read for
 let logCache = { loaded: -1, line: "" };
+// Last status that could be read: a failed read keeps its counters
+let lastStatus = null;
 
 // One status check: the status file written by the module, the self-check
 // result saved right after the Play Store started, the Play Store version
@@ -961,7 +963,7 @@ async function readState() {
   // only once per Play Store start (again during the first minute, as the
   // line can come a moment after the status file).
   let last = "";
-  if (!(kv.hook && kv.hook !== "unknown")) {
+  if (res.errno === 0 && !(kv.hook && kv.hook !== "unknown")) {
     const loadedAt = num("loaded");
     const fresh = loadedAt > 0 && Date.now() / 1000 - loadedAt < 60;
     if (logCache.loaded !== loadedAt || fresh) {
@@ -996,10 +998,13 @@ async function readState() {
     zygisk: zm ? zm[1].trim() : "",
     historyChanged: num("history_changed"),
   };
+  // status could not be read: the counters of the last read, no self-check
+  if (!s.ok && lastStatus) Object.assign(s, lastStatus, { ok: false, hook: "unknown", detached: -1, logActive: false });
 
   // state: idle | ok | warn | error, phase: none | fail | log | store | ok | pending
   const count = updateCounts();
   if (count === 0) Object.assign(s, { state: "idle", phase: "none" });
+  else if (!s.ok) Object.assign(s, { state: "error", phase: "log", logError: res.stderr.trim() || "play-detach status gave no result" });
   else if (FAIL_STEPS.includes(s.hook)) Object.assign(s, { state: "error", phase: "fail" });
   else if (s.notLoaded) Object.assign(s, { state: "error", phase: "notloaded" });
   else if (s.hook === "unknown" && s.logError) Object.assign(s, { state: "error", phase: "log" });
@@ -1007,6 +1012,7 @@ async function readState() {
   else if (s.loaded > 0 && s.loaded >= s.listChanged) Object.assign(s, { state: "ok", phase: "ok" });
   else if (!s.loaded && s.logActive) Object.assign(s, { state: "ok", phase: "ok" });
   else Object.assign(s, { state: "warn", phase: "pending" });
+  if (s.ok) lastStatus = s;
   return s;
 }
 
