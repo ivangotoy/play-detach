@@ -16,6 +16,7 @@
 - Turning on the automatic detach no longer detaches apps that were already installed at that moment: it now waits for a scan that is running and turns on only after the installed apps are remembered. When they cannot be read or saved, or the scan does not end, it reports an error and the setting stays as it was
 - `play-detach scan` reports an error instead of "Scan done" when the scan could not finish (for example when the package manager fails)
 - A new sideloaded app is no longer left out of the automatic detach when a scan cannot change the list (the list is full, or busy with another change): the app is not remembered as seen until it is detached, so a later scan detaches it
+- The self-check uses only the Play Store's own processes: another app that gives a process the Play Store's name can no longer hide an undone hook or make the status say the module did not load. The Play Store's uid is saved by the background scan (`store_uid=` in `play-detach status`)
 - Releases of this fork are built only from what is already in its main branch: when the upstream project has new commits that were not merged (and reviewed) there first, the release stops instead of merging them on its own
 
 ### Fork additions

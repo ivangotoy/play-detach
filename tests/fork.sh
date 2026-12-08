@@ -162,6 +162,65 @@ for base in 0 7fd0600000; do
 done
 
 # ---------------------------------------------------------------------------
+# Processes of other apps. Any app can give a process the Play Store's name:
+# the self-check uses only processes that run as the Play Store. Its uid
+# comes from scan (dumpsys).
+# ---------------------------------------------------------------------------
+
+# dumpsys: the Play Store's uid line when PD_TEST_STORE_UID is set
+stub dumpsys <<'EOF2'
+echo "    versionCode=84021 minSdk=29 targetSdk=35"
+echo "    versionName=44.1.20-31"
+[ -z "$PD_TEST_STORE_UID" ] || echo "    userId=$PD_TEST_STORE_UID"
+EOF2
+# A process of another app named com.android.vending, read before the real
+# Play Store (whose hook was undone), must not hide the undo
+fresh
+pd add com.example.app
+now=$(date +%s)
+echo "loaded=$now packages=1" >"$PD_DATA_DIR/status"
+echo "code=84021 name=44.1.20-31 changed=0 uid=10123" >"$PD_DATA_DIR/store"
+echo "$now.100 1234 1234 I PlayDetach: active in Play Store, 1 package(s) detached, API 36" >"$LOGSTUB"
+rm -rf "$C/proc" "$C/proc2"
+fake_proc "$C/proc" reverted
+printf 'Name:\tcom.android.vending\nUid:\t10123\t10123\t10123\t10123\n' >"$C/proc/1234/status"
+fake_proc "$C/proc2" hooked
+mv "$C/proc2/1234" "$C/proc/1111"
+printf 'Name:\tcom.android.vending\nUid:\t10999\t10999\t10999\t10999\n' >"$C/proc/1111/status"
+PD_PROC=$C/proc pd status
+check "other app's process with the Play Store's name: the undone hook is found" out_has "hook=reverted"
+rm -f "$LOGSTUB"
+rm -rf "$C/proc2"
+
+# pidof names a process of another app: it is not the running Play Store
+# (here the test's shell plays it, with its real uid from /proc)
+stub pidof <<'EOF2'
+[ -n "$PD_TEST_PIDOF" ] && { echo "$PD_TEST_PIDOF"; exit 0; }
+exit 1
+EOF2
+my_uid=$(sed -n 's/^Uid:[[:space:]]*\([0-9]*\).*/\1/p' /proc/$$/status)
+fresh
+pd add com.example.app
+touch -t 200001010000 "$PD_DATA_DIR/detach.list"
+echo "loaded=946000000 packages=1" >"$PD_DATA_DIR/status"
+echo "hook=unknown api=0 at=946000000" >"$PD_DATA_DIR/hook"
+echo "code=84021 name=44.1.20-31 changed=0 uid=$((my_uid % 100000 + 1))" >"$PD_DATA_DIR/store"
+PD_TEST_PIDOF=$$ pd status
+check "pidof names another app's process: not taken for the Play Store" grep -qx not_loaded=0 "$C/out"
+echo "code=84021 name=44.1.20-31 changed=0 uid=$my_uid" >"$PD_DATA_DIR/store"
+PD_TEST_PIDOF=$$ pd status
+check "pidof names a process of the Play Store's uid: running without the module" grep -qx not_loaded=1 "$C/out"
+
+# scan saves the Play Store's uid, also into a store file of an older
+# version that has none (same version: nothing else changes)
+fresh
+echo "code=84021 name=44.1.20-31 changed=0" >"$PD_DATA_DIR/store"
+PD_TEST_STORE_UID=10123 pd scan
+check "scan: the Play Store's uid saved into an older store file" grep -qx "code=84021 name=44.1.20-31 changed=0 uid=10123" "$PD_DATA_DIR/store"
+pd status
+check "status: the Play Store's uid" grep -qx store_uid=10123 "$C/out"
+
+# ---------------------------------------------------------------------------
 # autodetach on: only apps installed from then on are detached automatically.
 # The apps installed now are remembered under the scan lock before the flag
 # is set (a scan running meanwhile would take them for new ones); when they

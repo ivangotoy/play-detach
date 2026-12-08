@@ -441,6 +441,27 @@ $1
 EOF_LINES
 }
 
+# App id of the Play Store (its uid without the user part), saved by scan;
+# nothing when it is not known
+store_app() {
+    read_store
+    case "$store_uid" in '' | *[!0-9]* | ??????????*) return 0 ;; esac
+    echo $((store_uid % 100000))
+}
+
+# proc_own <proc dir> <Play Store app id>: true when the process runs as the
+# Play Store (any process can give itself the Play Store's name). A status
+# that cannot be read, or an unknown app id: as before.
+proc_own() {
+    [ -n "$2" ] || return 0
+    pu=
+    while read -r k v _; do
+        [ "$k" = Uid: ] && pu=$v && break
+    done 2>/dev/null <"$1/status"
+    case "$pu" in '') return 0 ;; *[!0-9]* | ??????????*) return 1 ;; esac
+    [ $((pu % 100000)) = "$2" ]
+}
+
 # Self-check: the module logs one line in every Play Store process, either
 # "active in Play Store ... API <n>" or the step that failed. Right after the
 # Play Store starts (status file changed) that line is read from the log and
@@ -483,6 +504,7 @@ hook_from_log() {
 # not readable), so a doubt never turns the status red.
 hook_reverted() {
     seen=
+    app=$(store_app)
     set +f
     pids=$(echo "$PROC"/[0-9]*)
     set -f
@@ -491,6 +513,7 @@ hook_reverted() {
         name=
         read -r name 2>/dev/null <"$d/cmdline"
         case "$name" in "$STORE" | "$STORE:"*) ;; *) continue ;; esac
+        proc_own "$d" "$app" || continue
         # One awk pass over the maps: the module library range, then the
         # readable, not executable mappings that lie inside libbinder.so
         # (named or anonymous: the RELRO part with the GOT is often remapped).
@@ -623,17 +646,19 @@ read_status() {
 }
 
 # Reads the Play Store version saved by scan. Sets store_code, store_name,
-# store_changed (0 = not changed since it was first seen).
+# store_changed (0 = not changed since it was first seen), store_uid.
 read_store() {
     store_code=
     store_name=
     store_changed=0
+    store_uid=
     [ -f "$STORE_FILE" ] || return 0
     for kv in $(cat "$STORE_FILE"); do
         case "$kv" in
             code=*) store_code=${kv#code=} ;;
             name=*) store_name=${kv#name=} ;;
             changed=*) store_changed=${kv#changed=} ;;
+            uid=*) store_uid=${kv#uid=} ;;
         esac
     done
 }
@@ -644,9 +669,12 @@ scan_store() {
     # The dump is too big for a command argument (printf is not built into
     # the Android shell), so it is piped straight into sed.
     vals=$(dumpsys package "$STORE" 2>/dev/null |
-        sed -n -e 's/.*versionCode=\([0-9][0-9]*\).*/C \1/p' -e 's/.*versionName=\([^ ]*\).*/N \1/p')
+        sed -n -e 's/.*versionCode=\([0-9][0-9]*\).*/C \1/p' -e 's/.*versionName=\([^ ]*\).*/N \1/p' \
+            -e 's/^[[:space:]]*userId=\([0-9][0-9]*\).*/U \1/p' -e 's/^[[:space:]]*appId=\([0-9][0-9]*\).*/U \1/p')
     code=$(lines_of "$vals" | sed -n 's/^C //p' | head -n 1)
     name=$(lines_of "$vals" | sed -n 's/^N //p' | head -n 1)
+    # its uid: the self-check uses only the Play Store's own processes
+    uid=$(lines_of "$vals" | sed -n 's/^U //p' | head -n 1)
     [ -n "$code" ] || return 0
     read_store
     if [ -z "$store_code" ]; then
@@ -656,8 +684,8 @@ scan_store() {
     else
         changed=$store_changed
     fi
-    [ "$store_code" = "$code" ] && [ "$store_name" = "$name" ] && return 0
-    echo "code=$code name=${name:-?} changed=$changed" >"$STORE_FILE.tmp.$$" &&
+    [ "$store_code" = "$code" ] && [ "$store_name" = "$name" ] && [ "$store_uid" = "$uid" ] && return 0
+    echo "code=$code name=${name:-?} changed=$changed${uid:+ uid=$uid}" >"$STORE_FILE.tmp.$$" &&
         mv -f "$STORE_FILE.tmp.$$" "$STORE_FILE" || rm -f "$STORE_FILE.tmp.$$"
 }
 
@@ -824,8 +852,12 @@ scan_lock() {
 
 # Start time (epoch) of the running Play Store, 0 if it does not run.
 store_started() {
-    pid=$(pidof "$STORE" 2>/dev/null)
-    pid=${pid%% *}
+    # the first one that runs as the Play Store (any process can take its name)
+    pid=
+    app=$(store_app)
+    for p in $(pidof "$STORE" 2>/dev/null); do
+        proc_own "/proc/$p" "$app" && pid=$p && break
+    done
     sl=
     [ -n "$pid" ] && read -r sl 2>/dev/null <"/proc/$pid/stat"
     [ -n "$sl" ] || {
@@ -1007,6 +1039,7 @@ $p
         echo "api=$api"
         echo "store_version=${store_name:-unknown}"
         echo "store_changed=$store_changed"
+        echo "store_uid=$store_uid"
         if [ -f "$AUTO_FLAG" ]; then echo "autodetach=on"; else echo "autodetach=off"; fi
         echo "apps_changed=$(stat -c %Y "$SEEN" 2>/dev/null || echo 0)"
         echo "history_changed=$(stat -c %Y "$HISTORY" 2>/dev/null || echo 0)"
