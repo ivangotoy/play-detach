@@ -315,3 +315,95 @@ if have c++; then
 else
     skipped "native detach (no c++)"
 fi
+
+# ---------------------------------------------------------------------------
+# Self-check and status: the step read from the module's log line, "unknown"
+# once no line came for a minute, each status line, and the notification for
+# a failed step (once per step, again after the module worked)
+# ---------------------------------------------------------------------------
+
+# pidof that prints $PD_TEST_PIDOF when set (a running Play Store)
+stub pidof <<'EOF2'
+[ -n "$PD_TEST_PIDOF" ] && { echo "$PD_TEST_PIDOF"; exit 0; }
+exit 1
+EOF2
+for c in "api:E PlayDetach: unsupported Android API level 28" \
+    "field:E PlayDetach: field TRANSACTION_getApplicationEnabledSetting not found" \
+    "binder:E PlayDetach: libbinder.so is not mapped" \
+    "plt:E PlayDetach: PLT hook on IPCThreadState::transact failed" \
+    "list:E PlayDetach: could not read the detach list from the companion"; do
+    fresh
+    pd add com.example.app
+    now=$(date +%s)
+    echo "loaded=$now packages=1" >"$PD_DATA_DIR/status"
+    echo "$now.100 1234 1234 ${c#*:}" >"$LOGSTUB"
+    pd status
+    check "status: log line '${c#*: }' = step ${c%%:*}" sh -c 'grep -qx "hook=$2" "$1" && grep -qx "Problem: the module could not start in the Play Store (step: $2)." "$1"' sh "$C/out" "${c%%:*}"
+done
+rm -f "$LOGSTUB"
+# No module line: nothing is stored during the first minute after the
+# start, then "unknown", so the log is not read again
+fresh
+pd add com.example.app
+now=$(date +%s)
+echo "loaded=$now packages=1" >"$PD_DATA_DIR/status"
+pd status
+check "status: no log line yet, nothing stored" sh -c 'grep -qx hook=unknown "$1" && [ ! -e "$2" ]' sh "$C/out" "$PD_DATA_DIR/hook"
+echo "loaded=$((now - 100)) packages=1" >"$PD_DATA_DIR/status"
+pd status
+check "status: no log line after a minute, unknown stored" grep -qx "hook=unknown api=0 at=$((now - 100))" "$PD_DATA_DIR/hook"
+
+# The status lines (the self-check result of the start is stored, no Play
+# Store process in the fake /proc)
+status_line() { # status_line <expected line>: pd status prints it
+    PD_PROC=$C/noproc pd status && grep -qxF -- "$1" "$C/out"
+}
+fresh
+mkdir -p "$C/noproc"
+pd add com.example.app
+pd status
+check "status: no Play Store start yet" status_line "The Play Store has not loaded the list yet."
+lt=$(stat -c %Y "$PD_DATA_DIR/detach.list")
+echo "loaded=$lt packages=1" >"$PD_DATA_DIR/status"
+echo "hook=ok api=36 at=$lt" >"$PD_DATA_DIR/hook"
+check "status: started after the list was saved = active" status_line "Active: the Play Store uses the current list."
+echo "loaded=$((lt - 100)) packages=1" >"$PD_DATA_DIR/status"
+echo "hook=ok api=36 at=$((lt - 100))" >"$PD_DATA_DIR/hook"
+check "status: list saved after the start = applies at the next start" status_line "The list changed, it applies when the Play Store opens."
+echo "code=84021 name=44.1 changed=$((lt - 50))" >"$PD_DATA_DIR/store"
+check "status: Play Store updated after the start" status_line "The Play Store was updated, the module is checked when it opens."
+check "status: Play Store version and update time" sh -c 'grep -qx store_version=44.1 "$1" && grep -qx "store_changed=$2" "$1"' sh "$C/out" "$((lt - 50))"
+# A Play Store that runs (here: this test's shell) and started after the
+# list was saved, with no module report from that start: not loaded
+fresh
+pd add com.example.app
+touch -t 200001010000 "$PD_DATA_DIR/detach.list"
+echo "loaded=946000000 packages=1" >"$PD_DATA_DIR/status"
+echo "hook=unknown api=0 at=946000000" >"$PD_DATA_DIR/hook"
+PD_TEST_PIDOF=$$ pd status
+check "status: Play Store running without the module = not loaded" sh -c 'grep -qx not_loaded=1 "$1" && grep -qxF "Problem: the module did not load in the running Play Store. Is Zygisk active?" "$1"' sh "$C/out"
+pd status
+check "status: no Play Store running = not_loaded 0" grep -qx not_loaded=0 "$C/out"
+
+# The notification for a failed step: once per step, and again after the
+# module worked in between
+fresh
+mkdir -p "$C/noproc"
+pd add com.example.app
+now=$(date +%s)
+echo "loaded=$now packages=1" >"$PD_DATA_DIR/status"
+step_notes() { grep -c "^su 2000 -c cmd notification post.*(step: $1)" "$WORK/calls.log"; }
+echo "hook=field api=0 at=$now" >"$PD_DATA_DIR/hook"
+PD_PROC=$C/noproc pd check
+check "check: a failed step is notified" [ "$(step_notes field)" = 1 ]
+PD_PROC=$C/noproc pd check
+check "check: the same step is not notified again" [ "$(step_notes field)" = 1 ]
+echo "hook=plt api=0 at=$now" >"$PD_DATA_DIR/hook"
+PD_PROC=$C/noproc pd check
+check "check: another step is notified" [ "$(step_notes plt)" = 1 ]
+echo "hook=ok api=36 at=$now" >"$PD_DATA_DIR/hook"
+PD_PROC=$C/noproc pd check
+check "check: working again clears the note" [ ! -e "$PD_DATA_DIR/notified" ]
+echo "hook=plt api=0 at=$now" >"$PD_DATA_DIR/hook"
+PD_PROC=$C/noproc pd check
+check "check: the step after the module worked is notified again" [ "$(step_notes plt)" = 2 ]
