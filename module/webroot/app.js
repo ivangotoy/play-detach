@@ -195,9 +195,10 @@ async function loadInstallers(pending) {
   return true;
 }
 
-async function loadDetached() {
+async function loadDetached(reset) {
   const res = await exec(`${CLI} list`);
   if (res.errno !== 0) throw new Error(res.stderr.trim() || "could not read the detach list");
+  if (reset) reset();
   for (const pkg of lines(res.stdout)) {
     if (!PKG_RE.test(pkg)) continue;
     const app = apps.get(pkg);
@@ -1553,12 +1554,14 @@ let polling = false;
 let appsStamp = -1; // apps_changed from status when the app list was last read
 
 async function reloadList() {
-  for (const [pkg, a] of apps) {
-    if (!a.installed) apps.delete(pkg);
-    else a.detached = false;
-  }
+  // the marks are cleared only once the list was read
   try {
-    await loadDetached();
+    await loadDetached(() => {
+      for (const [pkg, a] of apps) {
+        if (!a.installed) apps.delete(pkg);
+        else a.detached = false;
+      }
+    });
   } catch {}
   render();
   await loadAutoLog();

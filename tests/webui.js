@@ -262,6 +262,26 @@ async function main() {
   check("app menu: an app updated after the list loaded shows its new version", shown("com.example.a") === "app_version:4.3.0");
   delete infos["com.example.a"];
   check("app menu: no package info now, the known version stays", shown("com.example.a") === "app_version:4.3.0");
+
+  // reloadList: the detached marks change only when the list could be read
+  const listApps = new Map();
+  let listRes = { errno: 0, stdout: "com.example.a\ncom.example.gone\n", stderr: "" };
+  const reload = new Function(
+    "apps", "exec", "CLI", "lines", "render", "loadAutoLog", "showAutoNote",
+    [constLine("PKG_RE"), fn("loadDetached"), fn("reloadList"), "return reloadList;"].join("\n")
+  )(
+    listApps, async () => listRes, "CLI", (x) => x.split("\n").map((l) => l.trim()).filter(Boolean),
+    () => {}, async () => {}, () => {}
+  );
+  listApps.set("com.example.a", { pkg: "com.example.a", installed: true, detached: false });
+  listApps.set("com.example.b", { pkg: "com.example.b", installed: true, detached: true });
+  await reload();
+  check("reloadList: the list read marks the detached apps",
+    listApps.get("com.example.a").detached && !listApps.get("com.example.b").detached && listApps.get("com.example.gone").detached);
+  listRes = { errno: 1, stdout: "", stderr: "Error: cannot read the list" };
+  await reload();
+  check("reloadList: the list cannot be read, the shown marks stay",
+    listApps.get("com.example.a").detached && listApps.has("com.example.gone"));
 }
 
 main().then(

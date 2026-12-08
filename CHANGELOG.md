@@ -20,6 +20,7 @@
 - The self-check and the status line read only the module's own log lines: a line another app logs with the PlayDetach tag can no longer hide a failure or show a false one (with its notification)
 - Releases of this fork are built only from what is already in its main branch: when the upstream project has new commits that were not merged (and reviewed) there first, the release stops instead of merging them on its own
 - The app menu reads the app's version again when it opens, so an app updated while the WebUI is open no longer shows its old version
+- When the list of detached apps cannot be read after an app is installed or removed, the WebUI keeps showing the detached apps instead of showing them all as attached
 
 ### Fork additions
 
