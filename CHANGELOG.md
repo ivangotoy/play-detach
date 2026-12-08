@@ -25,6 +25,7 @@
 - When the history of changes cannot be read, Recent changes keeps the entries it showed instead of going empty
 - When the status cannot be read, Status and settings no longer says the Play Store has not started since the module was installed
 - When `play-detach status` fails, the status line turns red with the error instead of showing "Active" from an old log line, and the WebUI keeps the values of the last status it could read
+- When the command line cannot run at all, the WebUI shows the error instead of "No apps detached"
 
 ### Fork additions
 

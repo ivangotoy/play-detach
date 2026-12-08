@@ -209,7 +209,9 @@ async function main() {
     check("readState: first status read fails, an old active log line = error, not ok",
       s.state === "error" && s.phase === "log" && s.logError === "play-detach status gave no result");
     s = await (new Function("exec", "CLI", "updateCounts", stateBody)(fake, "CLI", () => 0))();
-    check("readState: status fails, no detached app = idle", s.state === "idle");
+    // (the WebUI opened with a broken command line: no app marked detached)
+    check("readState: status fails, no detached app known = error, not idle",
+      s.state === "error" && s.phase === "log" && s.logError === "play-detach status gave no result");
   }
 
   // Texts: Russian and Chinese have every English key, and every key the

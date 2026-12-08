@@ -1003,8 +1003,8 @@ async function readState() {
 
   // state: idle | ok | warn | error, phase: none | fail | log | store | ok | pending
   const count = updateCounts();
-  if (count === 0) Object.assign(s, { state: "idle", phase: "none" });
-  else if (!s.ok) Object.assign(s, { state: "error", phase: "log", logError: res.stderr.trim() || "play-detach status gave no result" });
+  if (!s.ok) Object.assign(s, { state: "error", phase: "log", logError: res.stderr.trim() || "play-detach status gave no result" });
+  else if (count === 0) Object.assign(s, { state: "idle", phase: "none" });
   else if (FAIL_STEPS.includes(s.hook)) Object.assign(s, { state: "error", phase: "fail" });
   else if (s.notLoaded) Object.assign(s, { state: "error", phase: "notloaded" });
   else if (s.hook === "unknown" && s.logError) Object.assign(s, { state: "error", phase: "log" });
