@@ -447,3 +447,50 @@ check "autobackup on: exit 0, says on" sh -c '[ "$1" = 0 ] && grep -qx "Automati
 check "autobackup on: the list is saved right away" grep -qx com.example.app "$AB"
 pd autobackup maybe
 check "autobackup: a wrong argument is refused" sh -c '[ "$1" = 1 ] && grep -qF "use: autobackup [on|off]" "$2"' sh $? "$C/err"
+
+# ---------------------------------------------------------------------------
+# Installer language: the one chosen in the WebUI (lang file), else the
+# phone's (system_locales, then persist.sys.locale); its messages and the
+# module description in the root manager follow it, and the description is
+# the one the WebUI writes (module_description in i18n.js)
+# ---------------------------------------------------------------------------
+
+# settings and getprop that answer a locale when asked to
+stub settings <<'EOF2'
+[ "$*" = "get system system_locales" ] && [ -n "$PD_TEST_LOCALES" ] && echo "$PD_TEST_LOCALES"
+exit 0
+EOF2
+stub getprop <<'EOF2'
+case "$1" in
+    sys.boot_completed) echo 1 ;;
+    persist.sys.locale) [ -z "$PD_TEST_PROP_LOCALE" ] || echo "$PD_TEST_PROP_LOCALE" ;;
+esac
+exit 0
+EOF2
+# lang_case <lang file or -> <system_locales> <persist.sys.locale> <expected en|ru|zh>
+lang_case() {
+    fresh
+    [ "$1" = - ] || echo "$1" >"$PD_DATA_DIR/lang"
+    (
+        PD_TEST_LOCALES=${2#-} PD_TEST_PROP_LOCALE=${3#-}
+        export PD_TEST_LOCALES PD_TEST_PROP_LOCALE
+        install_module
+    )
+    case "$4" in
+        en) line="Stops Play Store updates for the apps you choose" ;;
+        ru) line="Не даёт Play Маркету обновлять выбранные приложения" ;;
+        zh) line="阻止 Play 商店更新你选择的应用" ;;
+    esac
+    desc=$(sed -n 's/^description=//p' "$C/mp/module.prop")
+    if [ "$4" = en ]; then want=$(sed -n 's/^description=//p' "$ROOT/module/module.prop"); else
+        want=$(awk -v l="$4" '$0 ~ "^  const " l " = \\{" { in_l = 1 } in_l && /^    module_description: "/ { sub(/^    module_description: "/, ""); sub(/",$/, ""); print; exit }' "$ROOT/module/webroot/i18n.js")
+    fi
+    check "install language ($1, $2, $3): messages in $4" grep -qxF "  $line" "$C/install.log"
+    check "install language ($1, $2, $3): description in $4" sh -c '[ -n "$1" ] && [ "$1" = "$2" ]' sh "$desc" "$want"
+}
+lang_case ru en-US - ru
+lang_case zh - - zh
+lang_case en zh-CN - en
+lang_case - zh-CN,en-US - zh
+lang_case - null ru-RU ru
+lang_case xx en-US - en
