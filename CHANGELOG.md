@@ -27,6 +27,7 @@
 - When `play-detach status` fails, the status line turns red with the error instead of showing "Active" from an old log line, and the WebUI keeps the values of the last status it could read
 - When the command line cannot run at all, the WebUI shows the error instead of "No apps detached"
 - `play-detach autobackup on|off` and `autodetach off` exit with an error naming the setting when the change cannot be saved, instead of exit 0; the WebUI then puts the switch back and shows the error
+- Only the Play Store's own processes get the list of detached apps: another app that names a process after the Play Store no longer receives your list, and can no longer make the self-check say "Active" for it
 
 ### Fork additions
 

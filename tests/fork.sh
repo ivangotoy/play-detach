@@ -436,6 +436,37 @@ else
     skipped "native detach (no c++)"
 fi
 
+# The companion (root) sends the list and writes the status only for the
+# Play Store's own uid: any app can name a process com.android.vending.
+# companionHandler and its helpers are copied out of the real main.cpp and
+# built with the host C++ compiler (tests/native_companion.cpp)
+if have c++; then
+    NC=$WORK/native-companion
+    mkdir -p "$NC/run"
+    awk '/^bool readAll\(/, /^}/; /^bool writeAll\(/, /^}/; /^size_t countEntries\(/, /^}/
+        /^void writeStatus\(/, /^}/; /^bool storeUid\(/, /^}/; /^void companionHandler\(/, /^}/' \
+        "$ROOT/src/zygisk/main.cpp" >"$NC/companion_functions.inc"
+    if [ "$(grep -c -e '^bool readAll(' -e '^bool writeAll(' -e '^size_t countEntries(' \
+        -e '^void writeStatus(' -e '^void companionHandler(' "$NC/companion_functions.inc")" = 5 ] &&
+        c++ -std=c++20 -Wall -Wextra -Wno-unused -I "$NC" -o "$NC/native_companion" "$ROOT/tests/native_companion.cpp" >"$NC/build.log" 2>&1; then
+        "$NC/native_companion" "$NC/run" >"$NC/out" 2>&1
+        nrc=$?
+        while read -r r n; do
+            case "$r" in
+                ok) ok "native companion: $n" ;;
+                FAIL) no "native companion: $n" ;;
+            esac
+        done <"$NC/out"
+        grep -q '^ok the Play Store.s process gets the list$' "$NC/out" || no "native companion: test ran"
+        [ "$nrc" = 0 ] || grep -q '^FAIL' "$NC/out" || no "native companion: test ended with $nrc"
+    else
+        sed 's/^/    /' "$NC/build.log" 2>/dev/null
+        no "native companion: the companion functions copied out of main.cpp and built"
+    fi
+else
+    skipped "native companion (no c++)"
+fi
+
 # ---------------------------------------------------------------------------
 # Self-check and status: the step read from the module's log line, "unknown"
 # once no line came for a minute, each status line, and the notification for
