@@ -27,7 +27,7 @@ cat >"$STUBS/curl" <<'EOF'
 S=$CURL_STATE
 printf '%s\n' "$*" >>"$S/argv.log"
 # a child of the release step that got the token in its environment
-[ -z "${RELEASE_TOKEN+x}" ] || echo curl >>"$S/token-env"
+[ -z "${RELEASE_TOKEN+x}${FORGEJO_TOKEN+x}${GITHUB_TOKEN+x}" ] || echo curl >>"$S/token-env"
 m=GET out="" w="" url="" upload="" data="" ct=- mt=- retry=- auth=none hfile=- hmode=-
 while [ $# -gt 0 ]; do
     case "$1" in
@@ -43,7 +43,7 @@ while [ $# -gt 0 ]; do
                 @*)
                     hfile=${2#@}
                     hmode=$(stat -c %a "$hfile" 2>/dev/null || echo missing)
-                    if [ "$(cat "$hfile" 2>/dev/null)" = "Authorization: token $CURL_TOKEN" ]; then auth=file-ok; else auth=file-bad; fi ;;
+                    if [ "$(cat "$hfile" 2>/dev/null)" = "Authorization: token $CURL_SECRET" ]; then auth=file-ok; else auth=file-bad; fi ;;
                 Authorization:*) auth=literal ;;
             esac
             shift ;;
@@ -105,11 +105,11 @@ cat >"$STUBS/git" <<EOF
 #!/usr/bin/env bash
 if [ -n "\${CURL_STATE:-}" ]; then
     printf '%s\\n' "\$*" >>"\$CURL_STATE/git-argv.log"
-    [ -z "\${RELEASE_TOKEN+x}" ] || echo git >>"\$CURL_STATE/token-env"
+    [ -z "\${RELEASE_TOKEN+x}\${FORGEJO_TOKEN+x}\${GITHUB_TOKEN+x}" ] || echo git >>"\$CURL_STATE/token-env"
     envauth=no
     for ((i = 0; i < \${GIT_CONFIG_COUNT:-0}; i++)); do
         k=GIT_CONFIG_KEY_\$i v=GIT_CONFIG_VALUE_\$i
-        [ "\${!k}" = http.extraHeader ] && [ "\${!v}" = "Authorization: token \$CURL_TOKEN" ] && envauth=yes
+        [ "\${!k}" = http.extraHeader ] && [ "\${!v}" = "Authorization: token \$CURL_SECRET" ] && envauth=yes
     done
     printf '%s\\t%s\\t%s\\n' "\${1:-}" "\$envauth" "\${GIT_HTTP_LOW_SPEED_LIMIT:--}/\${GIT_HTTP_LOW_SPEED_TIME:--}" >>"\$CURL_STATE/git-env.tsv"
 fi
@@ -167,9 +167,9 @@ PY
     echo "$TAG/mod-$TAG.zip" >"$d/state/tag"
     (
         cd "$d/run" &&
-            PATH="$STUBS:$PATH" CURL_STATE="$d/state" CURL_GIT=$REAL_GIT CURL_TOKEN=$TOKEN CURL_FAIL=${3:-} PD_TEST_SLOW_HEAD=${SLOW_HEAD:-} \
+            PATH="$STUBS:$PATH" CURL_STATE="$d/state" CURL_GIT=$REAL_GIT CURL_SECRET=$TOKEN CURL_FAIL=${3:-} PD_TEST_SLOW_HEAD=${SLOW_HEAD:-} \
                 SERVER_URL="$d/forge" REPOSITORY=$REPOSITORY \
-                BASE_SHA=$BASE RELEASE_TOKEN=$TOKEN RUN_NUMBER=3 \
+                BASE_SHA=$BASE FORGEJO_TOKEN="$(printf 'fixture-%s' forge)" GITHUB_TOKEN="$(printf 'fixture-%s' gh)" RELEASE_TOKEN=$TOKEN RUN_NUMBER=3 \
                 timeout 120 bash "$ROOT/.forgejo/module-ci.sh" release "$d/src"
     ) >"$d/log" 2>&1
     RC=$?
