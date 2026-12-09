@@ -502,3 +502,21 @@ elif [ "$(PATH="$STUBS:$PATH" command -v setpriv)" = "$STUBS/setpriv" ]; then
 else
     no "build: setpriv stub not first on PATH"
 fi
+
+# release step: the Release step's own curl of module-ci.sh runs without any secret of the step in
+# its environment; module-ci.sh (bash) still gets them. Real: the step's run block, cut from the
+# workflow; stubbed: curl and bash, which record the secret names in their environment.
+SW="$W/release-step"; rm -rf "$SW"; mkdir -p "$SW/bin"
+awk '/- name: Release/ { r = 1; next }
+     r && !on && /^ *run: \|/ { match($0, /^ */); ind = RLENGTH + 2; on = 1; next }
+     on && /^ *$/ { print ""; next }
+     on { if (match($0, /^ */) && RLENGTH >= ind) { print substr($0, ind + 1); next } exit }' "$ROOT/.forgejo/workflows/module-release.yml" > "$SW/step.sh"
+for t in curl bash; do
+    printf '#!/bin/sh\necho "%s=$(env | grep -oE "^(RELEASE_TOKEN|FORGEJO_TOKEN|GITHUB_TOKEN)=" | tr -d = | sort | tr "\\n" ,)" >> "%s"\n' "$t" "$SW/calls" > "$SW/bin/$t"
+    chmod 755 "$SW/bin/$t"
+done
+: > "$SW/calls"
+(cd "$SW" && env PATH="$SW/bin:$PATH" RELEASE_TOKEN="$(printf 'fixture-%s' release_token)" FORGEJO_TOKEN="$(printf 'fixture-%s' forgejo_token)" GITHUB_TOKEN="$(printf 'fixture-%s' github_token)" SERVER_URL=https://forge.invalid REPOSITORY=example/mod BASE_SHA=0 RUN_NUMBER=7 sh step.sh) > "$SW/err" 2>&1
+SW_GOT="$(tr '\n' ' ' < "$SW/calls")"
+check "release step: its curl of module-ci.sh runs without RELEASE_TOKEN, FORGEJO_TOKEN, GITHUB_TOKEN in its environment, module-ci.sh gets them" [ "$SW_GOT" = "curl= bash=FORGEJO_TOKEN,GITHUB_TOKEN,RELEASE_TOKEN, " ]
+[ "$SW_GOT" = "curl= bash=FORGEJO_TOKEN,GITHUB_TOKEN,RELEASE_TOKEN, " ] || echo "     got: $SW_GOT $(tail -n 1 "$SW/err")"
