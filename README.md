@@ -73,10 +73,10 @@ Backups go to `/sdcard/Play-Detach`, which the installer creates (or to `Downloa
 To check that the module works:
 
 ```
-su -c 'logcat -d -s PlayDetach'
+su -c 'logcat -d -v uid -s PlayDetach'
 ```
 
-A line with `active in Play Store` means it is running.
+A line with `active in Play Store` means it is running. The module logs as root, so its lines show `root` in the column after the time. Any app can log with the same tag: a line with another user there (a number) comes from another app and says nothing about the module.
 
 If the status says `your Zygisk undid the hook`, the module started but your Zygisk removed the hook a moment later (some ReZygisk builds do this). Update ReZygisk or use Zygisk Next, then reboot.
 
