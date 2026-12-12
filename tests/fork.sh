@@ -23,6 +23,52 @@ if have python3; then
 fi
 
 # ---------------------------------------------------------------------------
+# service.sh self-check after a Play Store start, started here and checked at
+# the end of this file (the watcher's first scan comes 30 s after its start).
+# Inotify: a status event runs `play-detach check` about 3 s later, again a
+# few seconds later while the result of that start is not saved, then no
+# more. Without inotifyd (3 s check): a changed status file runs `check`.
+# The fake play-detach logs each call; its second check saves the result.
+# ---------------------------------------------------------------------------
+
+WS=$WORK/watch-check
+mkdir -p "$WS/stubs" "$WS/ino/mod" "$WS/ino/data" "$WS/poll/mod" "$WS/poll/data"
+# busybox inotifyd that sends one status event, then stays alive (no more
+# events) while the fake module folder exists
+cat >"$WS/stubs/busybox" <<'STUB'
+#!/bin/sh
+case "$1" in
+    --list) echo inotifyd ;;
+    inotifyd)
+        printf 'y\t%s\tstatus\n' "${4%:*}"
+        i=0
+        while [ -d "$PD_TEST_MOD" ] && [ $i -lt 90 ]; do sleep 1; i=$((i + 1)); done
+        ;;
+    *) exit 1 ;;
+esac
+STUB
+mkdir -p "$WS/noino"
+printf '#!/bin/sh\nexit 1\n' >"$WS/noino/busybox"
+printf '#!/bin/sh\nexit 1\n' >"$WS/noino/toybox"
+chmod 755 "$WS/stubs/busybox" "$WS/noino/busybox" "$WS/noino/toybox"
+for leg in ino poll; do
+    cp "$ROOT/module/service.sh" "$WS/$leg/mod/service.sh"
+    printf 'loaded=1700000000 packages=1\n' >"$WS/$leg/data/status"
+    # the second check saves the self-check result of that start
+    printf '#!/bin/sh\necho "$1" >>"%s"\n[ "$1" != check ] || [ "$(grep -cx check "%s")" -lt 2 ] || echo "hook=ok api=36 at=1700000000" >"%s"\n' \
+        "$WS/$leg/cli.log" "$WS/$leg/cli.log" "$WS/$leg/data/hook" >"$WS/$leg/mod/play-detach"
+    chmod 755 "$WS/$leg/mod/play-detach"
+done
+WATCH_INO=
+if "$SH" -c 'read -t 1 x </dev/null' 2>/dev/null || [ $? = 1 ]; then
+    PATH="$WS/stubs:$STUBS:$PATH" PD_DATA_DIR=$WS/ino/data PD_TEST_MOD=$WS/ino/mod \
+        "$SH" "$WS/ino/mod/service.sh" </dev/null >/dev/null 2>&1
+    WATCH_INO=1
+fi
+PATH="$WS/noino:$STUBS:$PATH" PD_DATA_DIR=$WS/poll/data "$SH" "$WS/poll/mod/service.sh" </dev/null >/dev/null 2>&1
+WATCH_START=$(date +%s)
+
+# ---------------------------------------------------------------------------
 # .forgejo/module-ci.sh release step, offline (local bare repo, curl stub)
 # ---------------------------------------------------------------------------
 
@@ -708,3 +754,42 @@ for l in en ru zh; do
     check "help page ($l): every command of play-detach help has an example${missing:+ (missing$missing)}" \
         sh -c '[ -n "$1" ] && [ -z "$2" ]' sh "$help_cmds" "$missing"
 done
+
+# ---------------------------------------------------------------------------
+# service.sh self-check (started at the top of this file): each wait ends as
+# soon as its condition holds, or at its deadline
+# ---------------------------------------------------------------------------
+
+# wait_until <seconds since WATCH_START> <command...>
+wait_until() {
+    w_end=$1
+    shift
+    while ! "$@" && [ $(($(date +%s) - WATCH_START)) -lt "$w_end" ]; do sleep 1; done
+}
+checks_are() { [ "$(grep -cx check "$1" 2>/dev/null)" = "$2" ]; }
+if [ -n "$WATCH_INO" ]; then
+    wait_until 25 checks_are "$WS/ino/cli.log" 2
+    check "service: a status event runs the self-check, again until its result is saved" checks_are "$WS/ino/cli.log" 2
+    # the watcher's first scan (30 s after its start) comes after the time of a third check
+    wait_until 60 grep -qx scan "$WS/ino/cli.log"
+    check "service: the self-check stops once its result is saved" \
+        sh -c 'grep -qx scan "$1" && [ "$(grep -cx check "$1")" = 2 ]' sh "$WS/ino/cli.log"
+else
+    skipped "service: self-check after a status event ($SH has no read -t)"
+fi
+wait_until 60 grep -qx check "$WS/poll/cli.log"
+check "service without inotifyd: the status file runs the self-check" grep -qx check "$WS/poll/cli.log"
+n_before=$(grep -cx check "$WS/poll/cli.log")
+touch -d @1700000100 "$WS/poll/data/status"
+wait_until 75 sh -c '[ "$(grep -cx check "$1")" -gt "$2" ]' sh "$WS/poll/cli.log" "$n_before"
+check "service without inotifyd: a changed status file runs the self-check again" \
+    sh -c '[ "$(grep -cx check "$1")" -gt "$2" ]' sh "$WS/poll/cli.log" "$n_before"
+rm -rf "$WS/ino/mod" "$WS/poll/mod"
+if have pgrep; then
+    i=0
+    while [ $i -lt 15 ] && pgrep -f "$WS/.*/mod/service.sh" >/dev/null; do
+        sleep 1
+        i=$((i + 1))
+    done
+    pkill -f "$WS/.*/mod/service.sh" 2>/dev/null
+fi
