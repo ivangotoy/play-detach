@@ -84,6 +84,7 @@
     t_all_reattached: "All apps re-attached",
     t_saved: (n, where) => `Saved ${n} ${pluralEn(n, "app", "apps")} to ${where}`,
     t_restored: (n) => `Restored ${n} ${pluralEn(n, "app", "apps")} from backup`,
+    t_added: (n) => `Added ${n} ${pluralEn(n, "app", "apps")} from backup`,
     t_auto_on: "Automatic backup on",
     t_auto_off: "Automatic backup off",
     t_copied: "Package name copied",
@@ -95,6 +96,7 @@
     e_open_folder: "Could not open this folder",
     e_save_backup: "Could not save the backup",
     e_restore_backup: "Could not restore the backup",
+    e_add_backup: "Could not add the apps of the backup",
     e_auto_backup: "Could not change the automatic backup",
     e_no_bridge: "Open this page from your root manager",
 
@@ -103,7 +105,8 @@
     c_reattach_title: "Re-attach all apps?",
     c_reattach_text: "The Play Store will see every detached app again and offer updates for them.",
     c_restore_title: "Restore this backup?",
-    c_restore_text: (where) => `Your current list is replaced with the apps saved in ${where}.`,
+    c_restore_text: (where) => `Your current list is replaced with the apps saved in ${where}. Add to list keeps your list and adds those apps to it.`,
+    add_to_list: "Add to list",
     c_detach_title: (n) => `Detach ${n} ${pluralEn(n, "app", "apps")}?`,
     c_detach_text: (what, n) =>
       `All ${what} that are not detached yet (${n}) stop getting Play Store updates. You can re-attach them one by one or with Re-attach all.`,
@@ -275,6 +278,7 @@
     t_all_reattached: "Все приложения снова прикреплены",
     t_saved: (n, where) => `Сохранено ${n} ${pluralRu(n, "приложение", "приложения", "приложений")} в ${where}`,
     t_restored: (n) => `Восстановлено из бэкапа: ${n}`,
+    t_added: (n) => `Добавлено из бэкапа: ${n}`,
     t_auto_on: "Автоматический бэкап включён",
     t_auto_off: "Автоматический бэкап выключен",
     t_copied: "Имя пакета скопировано",
@@ -286,6 +290,7 @@
     e_open_folder: "Не удалось открыть эту папку",
     e_save_backup: "Не удалось сохранить бэкап",
     e_restore_backup: "Не удалось восстановить бэкап",
+    e_add_backup: "Не удалось добавить приложения из бэкапа",
     e_auto_backup: "Не удалось изменить автоматический бэкап",
     e_no_bridge: "Откройте эту страницу через root-менеджер",
 
@@ -295,7 +300,8 @@
     c_reattach_title: "Прикрепить все приложения?",
     c_reattach_text: "Play Маркет снова увидит все откреплённые приложения и будет предлагать для них обновления.",
     c_restore_title: "Восстановить этот бэкап?",
-    c_restore_text: (where) => `Текущий список будет заменён приложениями из ${where}.`,
+    c_restore_text: (where) => `Текущий список будет заменён приложениями из ${where}. «Добавить в список» сохранит ваш список и добавит в него эти приложения.`,
+    add_to_list: "Добавить в список",
     c_detach_title: (n) => `Открепить ${n} ${pluralRu(n, "приложение", "приложения", "приложений")}?`,
     c_detach_text: (what, n) =>
       `Все ${what}, которые ещё не откреплены (${n}), перестанут получать обновления из Play Маркета. Их можно прикрепить по одному или кнопкой «Прикрепить все».`,
@@ -464,6 +470,7 @@
     t_all_reattached: "所有应用已重新关联",
     t_saved: (n, where) => `已将 ${n} 个应用保存到 ${where}`,
     t_restored: (n) => `已从备份恢复 ${n} 个应用`,
+    t_added: (n) => `已从备份添加 ${n} 个应用`,
     t_auto_on: "自动备份已开启",
     t_auto_off: "自动备份已关闭",
     t_copied: "包名已复制",
@@ -475,6 +482,7 @@
     e_open_folder: "无法打开此文件夹",
     e_save_backup: "无法保存备份",
     e_restore_backup: "无法恢复备份",
+    e_add_backup: "无法添加备份中的应用",
     e_auto_backup: "无法修改自动备份设置",
     e_no_bridge: "请从 root 管理器中打开此页面",
 
@@ -483,7 +491,8 @@
     c_reattach_title: "重新关联所有应用？",
     c_reattach_text: "Play 商店会重新识别所有已分离的应用，并为其提供更新。",
     c_restore_title: "恢复此备份？",
-    c_restore_text: (where) => `当前列表将被 ${where} 中保存的应用替换。`,
+    c_restore_text: (where) => `当前列表将被 ${where} 中保存的应用替换。“添加到列表”会保留你的列表，并把这些应用添加进去。`,
+    add_to_list: "添加到列表",
     c_detach_title: (n) => `分离 ${n} 个应用？`,
     c_detach_text: (what, n) =>
       `${what}（${n} 个）将不再收到 Play 商店更新。你可以逐个重新关联，或使用“全部重新关联”。`,

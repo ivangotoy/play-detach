@@ -336,6 +336,39 @@ async function main() {
   check("restore: the list cannot be read, only the error is shown",
     toasts.length === 1 && toasts[0] === "error:Error: cannot read the list");
 
+  // restore with merge (Add to list): the file's apps are added with play-detach import,
+  // the shown marks stay; without merge it is still a restore
+  const changed = [];
+  const mergeFn = new Function(
+    "$", "change", "exec", "CLI", "sq", "toast", "STORAGE", "t", "apps", "lines", "render", "refreshStatus", "updateCounts",
+    [constLine("PKG_RE"), fn("loadDetached"), fn("restore"), "return restore;"].join("\n")
+  )(
+    el$, async (cmd) => (changed.push(cmd), { errno: 0, stdout: "", stderr: "" }), async () => listRes, "CLI", (x) => `'${x}'`,
+    (msg, bad) => toasts.push(`${bad ? "error" : "info"}:${msg}`), "/sdcard", (k, ...a) => `${k}:${a.join(",")}`,
+    listApps, (x) => x.split("\n").map((l) => l.trim()).filter(Boolean), () => {}, () => {}, () => 0
+  );
+  listApps.clear();
+  listApps.set("com.example.a", { pkg: "com.example.a", installed: true, detached: true });
+  listApps.set("com.example.b", { pkg: "com.example.b", installed: true, detached: false });
+  listApps.set("com.example.c", { pkg: "com.example.c", installed: true, detached: false });
+  listRes = { errno: 0, stdout: "com.example.a\ncom.example.b\n", stderr: "" };
+  toasts.length = 0;
+  await mergeFn("/sdcard/Play-Detach/b.txt", true);
+  check("restore, Add to list: the file is imported, not restored", changed.pop() === "CLI import '/sdcard/Play-Detach/b.txt'");
+  check("restore, Add to list: the apps on the list stay detached, the added one is too, Added 1 is shown",
+    listApps.get("com.example.a").detached && listApps.get("com.example.b").detached && !listApps.get("com.example.c").detached &&
+    toasts.length === 1 && toasts[0] === "info:t_added:1");
+  listRes = { errno: 1, stdout: "", stderr: "Error: cannot read the list" };
+  toasts.length = 0;
+  await mergeFn("/sdcard/Play-Detach/b.txt", true);
+  check("restore, Add to list, the list cannot be read: the shown marks stay, only the error is shown",
+    listApps.get("com.example.a").detached && listApps.get("com.example.b").detached &&
+    toasts.length === 1 && toasts[0] === "error:Error: cannot read the list");
+  listRes = { errno: 0, stdout: "com.example.c\n", stderr: "" };
+  await mergeFn("/sdcard/Play-Detach/b.txt");
+  check("restore without Add to list: still a restore that replaces the marks",
+    changed.pop() === "CLI restore '/sdcard/Play-Detach/b.txt'" && !listApps.get("com.example.a").detached && listApps.get("com.example.c").detached);
+
   // loadHistory: a failed read keeps the shown history
   let histRes = { errno: 0, stdout: "1700000000 detach user com.example.a\n", stderr: "" };
   const hist = new Function(

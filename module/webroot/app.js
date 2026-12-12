@@ -840,20 +840,28 @@ function askRestore(file) {
     t("c_restore_title"),
     t("c_restore_text", niceDir(file)),
     t("restore"),
-    () => restore(file)
+    () => restore(file),
+    [t("add_to_list"), () => restore(file, true)]
   );
 }
 
-async function restore(file) {
+// Restore replaces the list with the file's apps; with merge the file's apps
+// are added to the list (play-detach import)
+async function restore(file, merge) {
   $("picker").hidden = true;
-  const res = await change(`${CLI} restore ${sq(file)}`);
+  const res = await change(`${CLI} ${merge ? "import" : "restore"} ${sq(file)}`);
   if (res.errno !== 0) {
-    toast(res.stderr.trim().replace(STORAGE, t("internal_storage")) || t("e_restore_backup"), true);
+    toast(res.stderr.trim().replace(STORAGE, t("internal_storage")) || t(merge ? "e_add_backup" : "e_restore_backup"), true);
     return;
   }
-  for (const [pkg, a] of apps) {
-    if (!a.installed) apps.delete(pkg);
-    else a.detached = false;
+  const detached = () => [...apps.values()].filter((a) => a.detached).length;
+  const before = detached();
+  // an import only adds: the shown marks stay until the list is read again
+  if (!merge) {
+    for (const [pkg, a] of apps) {
+      if (!a.installed) apps.delete(pkg);
+      else a.detached = false;
+    }
   }
   let read = true;
   try {
@@ -865,7 +873,7 @@ async function restore(file) {
   render();
   refreshStatus();
   const n = updateCounts();
-  if (read) toast(t("t_restored", n));
+  if (read) toast(merge ? t("t_added", detached() - before) : t("t_restored", n));
 }
 
 // ---------------------------------------------------------------------------
@@ -1455,11 +1463,16 @@ function setupUi() {
 
   const confirm = $("confirm");
   let pending = null;
-  const ask = (title, text, yes, action) => {
+  let pendingAlt = null;
+  // alt: [label, action] of a second choice, shown only when given
+  const ask = (title, text, yes, action, alt) => {
     $("confirm-title").textContent = title;
     $("confirm-text").textContent = text;
     $("confirm-yes").textContent = yes;
+    $("confirm-alt").hidden = !alt;
+    if (alt) $("confirm-alt").textContent = alt[0];
     pending = action;
+    pendingAlt = alt ? alt[1] : null;
     confirm.hidden = false;
   };
   $("reattach-all").addEventListener("click", () =>
@@ -1552,6 +1565,10 @@ function setupUi() {
   $("confirm-yes").addEventListener("click", () => {
     confirm.hidden = true;
     if (pending) pending();
+  });
+  $("confirm-alt").addEventListener("click", () => {
+    confirm.hidden = true;
+    if (pendingAlt) pendingAlt();
   });
 }
 
