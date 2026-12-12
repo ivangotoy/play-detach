@@ -76,7 +76,7 @@ su -c '/data/adb/modules/play-detach/play-detach help'
 su -c 'logcat -d -v uid -s PlayDetach'
 ```
 
-出现 `active in Play Store` 这一行，说明它正在运行。 模块以 root 身份写日志，所以它的日志行在时间后面那一列显示 `root`。任何应用都可以使用同一个标签写日志：该列是其他用户（一个数字）的行来自别的应用，与本模块无关。
+出现 `active in Play Store` 这一行，说明它正在运行。 模块以 root 身份写日志，所以它的日志行在时间后面那一列显示 `root`。任何应用都可以使用同一个标签写日志：该列是其他用户（一个数字，或 shell 等其他名字）的行来自别的应用，与本模块无关。
 
 如果状态显示 `你的 Zygisk 撤销了 Play 商店中的 Hook`，说明模块已启动，但你的 Zygisk 随后移除了 Hook（部分 ReZygisk 版本会这样做）。请更新 ReZygisk 或改用 Zygisk Next，然后重启设备。
 
