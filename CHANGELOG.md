@@ -33,6 +33,7 @@
 
 - The help page in the WebUI lists the `set` and `import` commands too, in every language
 - `play-detach autoskip add` or `remove` without an installer shows how to use it, and the help names `autoskip list`
+- `play-detach restore` without a file, when there is no play-detach-backup.txt, names the automatic backup and how to restore it
 - The app menu (long-press an app) shows the installed version, the one a detached app stays on
 - `play-detach add` says "Already detached" for an app that was already on the list, `remove` says "Not on the list" for one that was not, and `import` without a file shows how to use it
 

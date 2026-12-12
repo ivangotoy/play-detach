@@ -1095,7 +1095,13 @@ $p
         ;;
     restore)
         file="${1:-$(backup_dir)/play-detach-backup.txt}"
-        [ -f "$file" ] || die "backup not found: $file"
+        if [ ! -f "$file" ]; then
+            # no file given and no default backup: name the automatic one
+            auto="$(backup_dir)/$AUTO_NAME"
+            [ -n "$1" ] || [ ! -f "$auto" ] ||
+                die "backup not found: $file (automatic backup: $auto; restore it with: play-detach restore $auto)"
+            die "backup not found: $file"
+        fi
         pkgs=$(read_pkg_file "$file") || exit 1
         list_lock
         { [ -z "$pkgs" ] || printf '%s\n' "$pkgs"; } | write_list restore || exit 1

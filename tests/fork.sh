@@ -813,3 +813,26 @@ check "autoskip with a wrong argument: usage, exit 1" \
     sh -c '[ "$1" = 1 ] && grep -qxF "Error: use: autoskip [list|add|remove <installer>]" "$2"' sh $? "$C/err"
 pd help
 check "help: autoskip list is named" grep -qF 'autoskip [list|add|remove <installer>]' "$C/out"
+
+# ---------------------------------------------------------------------------
+# restore without a file and no play-detach-backup.txt: the error names the
+# automatic backup when there is one (nothing is restored, the list stays)
+# ---------------------------------------------------------------------------
+
+fresh
+pd add com.example.a
+pd add com.example.b
+AB=$PD_STORAGE/Play-Detach/play-detach-auto.txt
+pd restore
+check "restore without a file, only the automatic backup there: exit 1, list kept, the error names it" \
+    sh -c '[ "$1" = 1 ] && grep -qF "(automatic backup: $3; restore it with: play-detach restore $3)" "$2"' sh $? "$C/err" "$AB"
+check "restore without a file, only the automatic backup there: list kept" list_is "com.example.a
+com.example.b"
+rm -f "$AB"
+pd restore
+check "restore without a file, no backup at all: the plain error" \
+    sh -c '[ "$1" = 1 ] && [ "$(cat "$2")" = "Error: backup not found: $3" ]' sh $? "$C/err" "$PD_STORAGE/Play-Detach/play-detach-backup.txt"
+pd backup "$AB"
+pd restore "$C/missing.txt"
+check "restore of a named missing file: the plain error" \
+    sh -c '[ "$1" = 1 ] && [ "$(cat "$2")" = "Error: backup not found: $3" ]' sh $? "$C/err" "$C/missing.txt"
