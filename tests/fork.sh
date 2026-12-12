@@ -687,3 +687,24 @@ pd remove com.example.a
 check "remove from an empty list: not on the list" sh -c '[ "$1" = 0 ] && [ "$(cat "$2")" = "Not on the list: com.example.a" ]' sh $? "$C/out"
 pd import
 check "import without a file: usage, exit 1" sh -c '[ "$1" = 1 ] && grep -qxF "Error: use: import <file>" "$2"' sh $? "$C/err"
+
+# ---------------------------------------------------------------------------
+# The help page (module/webroot/help.html) shows an example of every command
+# of `play-detach help`, in each language body (en, ru, zh)
+# ---------------------------------------------------------------------------
+
+fresh
+pd help
+help_cmds=$(awk '/^Commands:/ { on = 1; next } on && /^  [a-z]/ { print $1 }' "$C/out")
+for l in en ru zh; do
+    missing=$(awk -v l="$l" -v cmds="$help_cmds" '
+        index($0, "data-body=\"" l "\"") { on = 1 }
+        on { body = body "\n" $0 }
+        on && /<\/main>/ { on = 0 }
+        END {
+            n = split(cmds, c, "\n")
+            for (i = 1; i <= n; i++) if (c[i] != "" && index(body, "play-detach " c[i]) == 0) printf " %s", c[i]
+        }' "$ROOT/module/webroot/help.html")
+    check "help page ($l): every command of play-detach help has an example${missing:+ (missing$missing)}" \
+        sh -c '[ -n "$1" ] && [ -z "$2" ]' sh "$help_cmds" "$missing"
+done

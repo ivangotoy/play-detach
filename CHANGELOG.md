@@ -31,6 +31,7 @@
 
 ### Fork additions
 
+- The help page in the WebUI lists the `set` and `import` commands too, in every language
 - The app menu (long-press an app) shows the installed version, the one a detached app stays on
 - `play-detach add` says "Already detached" for an app that was already on the list, `remove` says "Not on the list" for one that was not, and `import` without a file shows how to use it
 
