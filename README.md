@@ -127,3 +127,11 @@ Apache License 2.0, see `LICENSE`.
 Check out my other great KernelSU modules here: https://git.digtvbg.com/explore/repos?q=kernelsu-module&topic=1
 
 Builds of this fork are on the Releases page of https://git.digtvbg.com/ivangotoy/play-detach. A module installed from there gets its updates from this fork (`.forgejo/update.json`), not from the upstream releases linked in Install.
+
+Each release zip of this fork, from the first signed release on, has a signature next to it on the Releases page: `<zip>.sig` (Ed25519). The public key is `.forgejo/release-signing.pub` in this repo. To check a downloaded zip by hand (OpenSSL 3 or newer):
+
+```sh
+openssl pkeyutl -verify -pubin -inkey release-signing.pub -rawin -in play-detach-<tag>.zip -sigfile play-detach-<tag>.zip.sig
+```
+
+It prints `Signature Verified Successfully` for a zip that was not changed. Root managers do not check this signature when they install a module; the check is by hand only.

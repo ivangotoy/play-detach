@@ -6,6 +6,10 @@
 #   module-ci.sh release <workdir>  forge token: version + updateJson into the zip,
 #                                   draft -> upload -> download back and verify ->
 #                                   publish -> commit update.json
+#                                   With RELEASE_SIGN_KEY (base64 of an Ed25519 private key PEM) set
+#                                   and not empty, the zip is signed (<zip>.sig, raw 64-byte Ed25519)
+#                                   and the signature must verify against .forgejo/release-signing.pub
+#                                   of the dispatched commit before the draft; without it, no signature.
 # The release step runs this script and the config as fetched from the dispatched
 # commit, never the copies in the build workspace. A failure before publish
 # deletes the draft once the forge confirms it is still one (a lost reply to the
@@ -162,8 +166,8 @@ fi
 # the token stays a shell variable: no child process (python3, unzip, curl, git) gets it in its
 # environment
 # nor does the forge's automatic token (FORGEJO_TOKEN, GITHUB_TOKEN, in every step's environment),
-# which is not used here at all: every *TOKEN* variable loses its export
-for v in $(compgen -e); do case "$v" in *TOKEN*) export -n "$v" ;; esac; done
+# which is not used here at all: every *TOKEN* variable loses its export, and so does the signing key
+for v in $(compgen -e); do case "$v" in *TOKEN*|RELEASE_SIGN_KEY) export -n "$v" ;; esac; done
 API="$SERVER_URL/api/v1/repos/$REPOSITORY"
 # The token never goes into argv: curl reads the header from a 0600 file that is removed
 # on exit, git gets it through GIT_CONFIG_* environment variables
@@ -288,6 +292,24 @@ unzip -tq "$ZIP" >/dev/null || die "zip test failed"
 ZIP_SHA="$(sha "$ZIP")"
 log "zip $ZIP_NAME sha256 $ZIP_SHA"
 
+# signature, before the draft: a key that does not match the committed public key stops here.
+# The key reaches openssl only as a 0600 file in AUTH_DIR (removed on exit), never in argv or
+# a child's environment
+SIG=""
+if [ -n "${RELEASE_SIGN_KEY:-}" ]; then
+    SIG="$REL/$ZIP_NAME.sig"
+    (umask 077; printf '%s' "$RELEASE_SIGN_KEY" | base64 -d > "$AUTH_DIR/sign.pem") 2>/dev/null \
+        || die "RELEASE_SIGN_KEY is not base64"
+    openssl pkeyutl -sign -rawin -inkey "$AUTH_DIR/sign.pem" -in "$ZIP" -out "$SIG" 2>/dev/null \
+        || die "signing failed: RELEASE_SIGN_KEY is not an Ed25519 private key PEM"
+    rm -f "$AUTH_DIR/sign.pem"
+    git show "$BASE_SHA:.forgejo/release-signing.pub" > "$REL/release-signing.pub" \
+        || die ".forgejo/release-signing.pub is not in $BASE_SHA"
+    openssl pkeyutl -verify -pubin -inkey "$REL/release-signing.pub" -rawin -in "$ZIP" -sigfile "$SIG" >/dev/null 2>&1 \
+        || die "the signature does not verify against .forgejo/release-signing.pub: RELEASE_SIGN_KEY is another key"
+    log "signed $ZIP_NAME.sig"
+fi
+
 RELEASE_ID="" PUBLISHED=0 DRAFT_REQUESTED=0
 cleanup() {
     rc=$?
@@ -315,6 +337,7 @@ trap cleanup EXIT
 [ "$(http_code "/tags/$TAG")" = 404 ] || die "tag $TAG exists (or the check failed)"
 BODY="$(printf 'Built by module-release #%s from %s (%s).\nversionCode %s\nsha256 %s  %s\nupdateJson %s' \
     "$RUN_NUMBER" "${SRC_SHA:0:12}" "${DESC:-fork main}" "$VC" "$ZIP_SHA" "$ZIP_NAME" "$UPDATE_URL")"
+[ -z "$SIG" ] || BODY="$(printf '%s\nsignature %s.sig  ed25519, public key .forgejo/release-signing.pub' "$BODY" "$ZIP_NAME")"
 REQ="$(python3 -I -c 'import json,sys;print(json.dumps({"tag_name":sys.argv[1],"target_commitish":"main","name":sys.argv[2],"body":sys.argv[3],"draft":True}))' "$TAG" "$ZIP_PREFIX $VERSION" "$BODY")"
 DRAFT_REQUESTED=1
 RELEASE_ID="$(api POST /releases -H 'Content-Type: application/json' -d "$REQ" | jget id)"
@@ -325,6 +348,12 @@ log "downloading back $ASSET_URL"
 curl -sSL --connect-timeout 30 --max-time 600 --fail-with-body -H "@$AUTH_H" -o "$REL/back.zip" "$ASSET_URL"
 [ "$(sha "$REL/back.zip")" = "$ZIP_SHA" ] || die "downloaded asset sha256 differs"
 unzip -tq "$REL/back.zip" >/dev/null || die "downloaded asset fails zip test"
+if [ -n "$SIG" ]; then
+    SIG_ID="$(api POST "/releases/$RELEASE_ID/assets?name=$ZIP_NAME.sig" -F "attachment=@$SIG" | jget id)"
+    SIG_URL="$(api GET "/releases/$RELEASE_ID/assets/$SIG_ID" | jget browser_download_url)"
+    curl -sSL --connect-timeout 30 --max-time 600 --fail-with-body -H "@$AUTH_H" -o "$REL/back.sig" "$SIG_URL"
+    cmp -s "$REL/back.sig" "$SIG" || die "downloaded signature differs"
+fi
 
 # publish at the built commit
 REQ="$(python3 -I -c 'import json,sys;print(json.dumps({"draft":False,"target_commitish":sys.argv[1]}))' "$SRC_SHA")"
@@ -334,6 +363,10 @@ TAG_SHA="$(api GET "/tags/$TAG" | jget commit.sha)"
 [ "$TAG_SHA" = "$SRC_SHA" ] || die "published tag $TAG points at $TAG_SHA, expected $SRC_SHA"
 for i in 1 2 3 4 5; do curl -fsSL --connect-timeout 30 --max-time 600 -o "$REL/anon.zip" "$ZIP_URL" && break; sleep 5; done
 [ "$(sha "$REL/anon.zip")" = "$ZIP_SHA" ] || die "anonymous download of $ZIP_URL differs"
+if [ -n "$SIG" ]; then
+    for i in 1 2 3 4 5; do curl -fsSL --connect-timeout 30 --max-time 600 -o "$REL/anon.sig" "$ZIP_URL.sig" && break; sleep 5; done
+    cmp -s "$REL/anon.sig" "$SIG" || die "anonymous download of $ZIP_URL.sig differs"
+fi
 log "published $TAG"
 
 # update.json (and the fork-owned module.prop) in main

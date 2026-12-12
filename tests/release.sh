@@ -28,6 +28,7 @@ S=$CURL_STATE
 printf '%s\n' "$*" >>"$S/argv.log"
 # a child of the release step that got the token in its environment
 [ -z "${RELEASE_TOKEN+x}${FORGEJO_TOKEN+x}${GITHUB_TOKEN+x}" ] || echo curl >>"$S/token-env"
+[ -z "${RELEASE_SIGN_KEY+x}" ] || echo curl >>"$S/key-env"
 m=GET out="" w="" url="" upload="" data="" ct=- mt=- retry=- auth=none hfile=- hmode=-
 while [ $# -gt 0 ]; do
     case "$1" in
@@ -67,10 +68,17 @@ case "$m $url" in
         if [ -n "$w" ]; then printf 404; exit 0; fi
         say "{\"commit\": {\"sha\": \"$(cat "$S/base")\"}}" ;;
     "POST $api/releases") printf '%s' "$data" >"$S/draft.json"; [ "$CURL_FAIL" = draftlost ] && exit 28; say '{"id": 7}' ;;
+    # assets by name: the zip (id 9, $S/asset.zip) and its signature (id 10, $S/asset.sig)
+    "POST $api/releases/7/assets?name="*.sig)
+        cp "$upload" "$S/asset.sig" && say '{"id": 10}' ;;
     "POST $api/releases/7/assets?name="*)
         cp "$upload" "$S/asset.zip" && say '{"id": 9}' ;;
     "GET $api/releases/7/assets/9")
         say "{\"browser_download_url\": \"$web/releases/download/$(cat "$S/tag")\"}" ;;
+    "GET $api/releases/7/assets/10")
+        say "{\"browser_download_url\": \"$web/releases/download/$(cat "$S/tag").sig\"}" ;;
+    "GET $web/releases/download/"*.sig)
+        cp "$S/asset.sig" "$out" ;;
     "GET $api/releases/7")
         if [ -f "$S/published" ]; then say '{"id": 7, "draft": false}'; else say '{"id": 7, "draft": true}'; fi ;;
     "PATCH $api/releases/7") touch "$S/published"; [ "$CURL_FAIL" = publishlost ] && exit 28; say '{}' ;;
@@ -106,6 +114,7 @@ cat >"$STUBS/git" <<EOF
 if [ -n "\${CURL_STATE:-}" ]; then
     printf '%s\\n' "\$*" >>"\$CURL_STATE/git-argv.log"
     [ -z "\${RELEASE_TOKEN+x}\${FORGEJO_TOKEN+x}\${GITHUB_TOKEN+x}" ] || echo git >>"\$CURL_STATE/token-env"
+    [ -z "\${RELEASE_SIGN_KEY+x}" ] || echo git >>"\$CURL_STATE/key-env"
     envauth=no
     for ((i = 0; i < \${GIT_CONFIG_COUNT:-0}; i++)); do
         k=GIT_CONFIG_KEY_\$i v=GIT_CONFIG_VALUE_\$i
@@ -131,6 +140,7 @@ release_case() {
     git init -q --bare -b main "$d/forge/$REPOSITORY.git"
     printf 'id=mod\nname=Mod\nversion=v1.0\nversionCode=5\nupdateJson=https://example.invalid/update.json\n' >"$d/seed/module.prop"
     printf 'ZIP_PREFIX=mod\nVERSION_CODE_FLOOR=1\nSYNC_ROOT_PROP=module.prop\n' >"$d/seed/.forgejo/module-ci.conf"
+    [ -z "${SIGN_PUB:-}" ] || cp "$SIGN_PUB" "$d/seed/.forgejo/release-signing.pub"
     git -C "$d/seed" init -q -b main
     git -C "$d/seed" add -A
     git -C "$d/seed" commit -qm seed
@@ -166,6 +176,9 @@ PY
     case "$TAG" in v*) ;; *) TAG="v$TAG" ;; esac
     echo "$TAG/mod-$TAG.zip" >"$d/state/tag"
     (
+        # SIGN_KEY set (also empty): the release step gets it as RELEASE_SIGN_KEY
+        unset RELEASE_SIGN_KEY
+        [ -z "${SIGN_KEY+x}" ] || export RELEASE_SIGN_KEY="$SIGN_KEY"
         cd "$d/run" &&
             PATH="$STUBS:$PATH" CURL_STATE="$d/state" CURL_GIT=$REAL_GIT CURL_SECRET=$TOKEN CURL_FAIL=${3:-} PD_TEST_SLOW_HEAD=${SLOW_HEAD:-} \
                 SERVER_URL="$d/forge" REPOSITORY=$REPOSITORY \
@@ -327,6 +340,56 @@ check "release, release list unreadable: refused before the draft" no_draft_requ
 RELEASES='{"message": "not found"}' release_case vclistobj v1.0
 check "release, release list not a list: refused before the draft" no_draft_request "cannot read the release list"
 
+# Release signing (RELEASE_SIGN_KEY: base64 of an Ed25519 private key PEM). Keys are made
+# here for the test, never committed. openssl on PATH is a wrapper that records whether
+# it got the key in its environment and, when it signs, the key file it reads.
+if REAL_OPENSSL=$(command -v openssl) && "$REAL_OPENSSL" genpkey -algorithm ed25519 -out "$W/sign-key.pem" 2>/dev/null; then
+    cat >"$STUBS/openssl" <<EOF
+#!/usr/bin/env bash
+if [ -n "\${CURL_STATE:-}" ]; then
+    [ -z "\${RELEASE_SIGN_KEY+x}" ] || echo openssl >>"\$CURL_STATE/key-env"
+    printf '%s\\n' "\$*" >>"\$CURL_STATE/openssl-argv.log"
+    if [ "\$2" = -sign ]; then
+        prev=""
+        for a in "\$@"; do [ "\$prev" = -inkey ] && printf '%s\\t%s\\n' "\$a" "\$(stat -c %a "\$a")" >>"\$CURL_STATE/sign-keyfile"; prev=\$a; done
+    fi
+fi
+exec "$REAL_OPENSSL" "\$@"
+EOF
+    chmod 755 "$STUBS/openssl"
+    "$REAL_OPENSSL" pkey -in "$W/sign-key.pem" -pubout -out "$W/sign.pub"
+    "$REAL_OPENSSL" genpkey -algorithm ed25519 -out "$W/sign-other.pem"
+    KEY_B64=$(base64 -w0 "$W/sign-key.pem")
+    unsigned() {
+        [ "$RC" = 0 ] && [ -f "$D/state/published" ] && [ ! -e "$D/state/asset.sig" ] &&
+            ! grep -qs -e -sign "$D/state/openssl-argv.log" &&
+            python3 -I -c 'import json,sys;sys.exit("\nsignature " in json.load(open(sys.argv[1]))["body"])' "$D/state/draft.json"
+    }
+    release_case nosign v1.0
+    check "release without RELEASE_SIGN_KEY: published, nothing signed or uploaded besides the zip" unsigned
+    SIGN_KEY="" release_case emptysign v1.0
+    check "release with an empty RELEASE_SIGN_KEY: published, nothing signed or uploaded besides the zip" unsigned
+    SIGN_KEY=$KEY_B64 SIGN_PUB="$W/sign.pub" release_case signed v1.0
+    check "signed release: exit 0, published" sh -c '[ "$1" = 0 ] && [ -f "$2/state/published" ]' sh "$RC" "$D"
+    [ "$RC" = 0 ] || sed 's/^/    /' "$D/log"
+    check "signed release: the uploaded <zip>.sig verifies against the committed public key" \
+        "$REAL_OPENSSL" pkeyutl -verify -pubin -inkey "$W/sign.pub" -rawin -in "$D/state/asset.zip" -sigfile "$D/state/asset.sig"
+    check "signed release: the body names the signature" \
+        python3 -I -c 'import json,sys;sys.exit("\nsignature mod-%s.zip.sig  ed25519" % sys.argv[2] not in json.load(open(sys.argv[1]))["body"])' "$D/state/draft.json" "$TAG"
+    check "signed release: no curl, git or openssl started by the release gets RELEASE_SIGN_KEY in its environment" \
+        sh -c '[ -s "$1/state/openssl-argv.log" ] && [ ! -e "$1/state/key-env" ]' sh "$D"
+    check "signed release: the key is in no curl, git or openssl argv" \
+        sh -c '! grep -qF "$2" "$1/state/argv.log" "$1/state/git-argv.log" "$1/state/openssl-argv.log"' sh "$D" "$KEY_B64"
+    check "signed release: openssl reads the key from a 0600 file that is removed" \
+        sh -c 'f=$(cut -f1 "$1/state/sign-keyfile"); [ "$(cut -f2 "$1/state/sign-keyfile")" = 600 ] && [ -n "$f" ] && [ ! -e "$f" ]' sh "$D"
+    SIGN_KEY=$(base64 -w0 "$W/sign-other.pem") SIGN_PUB="$W/sign.pub" release_case signother v1.0
+    check "release signed with a key other than the committed public key: refused before the draft" \
+        no_draft_request "the signature does not verify against .forgejo/release-signing.pub"
+    rm -f "$STUBS/openssl"
+else
+    echo "skip release signing (no openssl with Ed25519)"
+fi
+
 # Every curl call is time-limited, and only reads are retried (a retried
 # POST/PATCH/DELETE can repeat a change the forge already made)
 all_calls_time_limited() {
@@ -433,6 +496,9 @@ elif [ "$(PATH="$STUBS:$PATH" command -v setpriv)" = "$STUBS/setpriv" ]; then
     check "build with exported keep/drop/v/e: exit 0" [ "$RC" = 0 ]
     check "build with exported keep/drop/v/e: SHELLOPTS not passed" not_in_env "$D" SHELLOPTS=
     check "build with exported keep/drop/v/e: none of them passed" sh -c '! grep -qE "^(keep|drop|v|e)=" "$1"' sh "$D/work/.ci-out/env"
+    # the release signing key is no variable of the build: an exported one does not reach build()
+    build_case signkey 'printf x >"$OUT/module.zip"; tr "\\0" "\\n" </proc/$$/environ >"$OUT/env"' RELEASE_SIGN_KEY=fixture-sign-key
+    check "build with an exported RELEASE_SIGN_KEY: build() does not get it" not_in_env "$D" RELEASE_SIGN_KEY=
     # the build step's result variable must not come from the environment
     build_case rcenv 'printf x >"$OUT/module.zip"' build_rc=1
     check "build with an exported build_rc: a good build passes" [ "$RC" = 0 ]
@@ -484,7 +550,7 @@ elif [ "$(PATH="$STUBS:$PATH" command -v setpriv)" = "$STUBS/setpriv" ]; then
         (
             cd "$d" &&
                 PATH="$STUBS:$PATH" SETPRIV_LOG="$d/setpriv.log" SERVER_URL=https://forge.example.invalid REPOSITORY=$REPOSITORY \
-                    BASE_SHA="$(git -C "$d/work" rev-parse HEAD)" RELEASE_TOKEN=not-for-the-build \
+                    BASE_SHA="$(git -C "$d/work" rev-parse HEAD)" RELEASE_TOKEN=not-for-the-build RELEASE_SIGN_KEY=not-for-the-build \
                     timeout 900 bash "$d/work/.forgejo/module-ci.sh" build "$d/work"
         ) >"$d/log" 2>&1
         RC=$?
@@ -494,8 +560,8 @@ elif [ "$(PATH="$STUBS:$PATH" command -v setpriv)" = "$STUBS/setpriv" ]; then
     check "build, a test fails: the build fails" sh -c '[ "$1" != 0 ] && grep -q "build failed" "$2" && [ ! -e "$3" ]' sh "$RC" "$D/log" "$D/work/.ci-out/module.zip"
     conf_case tpass 0
     check "build, tests pass: the build passes" sh -c '[ "$1" = 0 ] && [ -f "$2" ]' sh "$RC" "$D/work/.ci-out/module.zip"
-    check "build, tests ran with scratch in the build area, under bash, without the token" \
-        sh -c 'grep -qx "TMPDIR=$2/.ci-home/tmp" "$1" && grep -qx "SH=bash" "$1" && ! grep -q "^RELEASE_TOKEN=" "$1"' sh "$D/work/.ci-out/tests.env" "$D/work"
+    check "build, tests ran with scratch in the build area, under bash, without the token or the signing key" \
+        sh -c 'grep -qx "TMPDIR=$2/.ci-home/tmp" "$1" && grep -qx "SH=bash" "$1" && ! grep -q -e "^RELEASE_TOKEN=" -e "^RELEASE_SIGN_KEY=" "$1"' sh "$D/work/.ci-out/tests.env" "$D/work"
     conf_case treal real
     check "build, the real tests/run.sh passes in the build step" [ "$RC" = 0 ]
     [ "$RC" = 0 ] || grep -E '^FAIL|^passed' "$D/log" | sed 's/^/    /'
@@ -523,11 +589,11 @@ awk '/- name: Release/ { r = 1; next }
      on && /^ *$/ { print ""; next }
      on { if (match($0, /^ */) && RLENGTH >= ind) { print substr($0, ind + 1); next } exit }' "$ROOT/.forgejo/workflows/module-release.yml" > "$SW/step.sh"
 for t in curl bash; do
-    printf '#!/bin/sh\necho "%s=$(env | grep -oE "^(RELEASE_TOKEN|FORGEJO_TOKEN|GITHUB_TOKEN)=" | tr -d = | sort | tr "\\n" ,)" >> "%s"\n' "$t" "$SW/calls" > "$SW/bin/$t"
+    printf '#!/bin/sh\necho "%s=$(env | grep -oE "^(RELEASE_TOKEN|RELEASE_SIGN_KEY|FORGEJO_TOKEN|GITHUB_TOKEN)=" | tr -d = | sort | tr "\\n" ,)" >> "%s"\n' "$t" "$SW/calls" > "$SW/bin/$t"
     chmod 755 "$SW/bin/$t"
 done
 : > "$SW/calls"
-(cd "$SW" && env PATH="$SW/bin:$PATH" RELEASE_TOKEN="$(printf 'fixture-%s' release_token)" FORGEJO_TOKEN="$(printf 'fixture-%s' forgejo_token)" GITHUB_TOKEN="$(printf 'fixture-%s' github_token)" SERVER_URL=https://forge.invalid REPOSITORY=example/mod BASE_SHA=0 RUN_NUMBER=7 sh step.sh) > "$SW/err" 2>&1
+(cd "$SW" && env PATH="$SW/bin:$PATH" RELEASE_TOKEN="$(printf 'fixture-%s' release_token)" RELEASE_SIGN_KEY="$(printf 'fixture-%s' sign_key)" FORGEJO_TOKEN="$(printf 'fixture-%s' forgejo_token)" GITHUB_TOKEN="$(printf 'fixture-%s' github_token)" SERVER_URL=https://forge.invalid REPOSITORY=example/mod BASE_SHA=0 RUN_NUMBER=7 sh step.sh) > "$SW/err" 2>&1
 SW_GOT="$(tr '\n' ' ' < "$SW/calls")"
-check "release step: its curl of module-ci.sh runs without RELEASE_TOKEN, FORGEJO_TOKEN, GITHUB_TOKEN in its environment, module-ci.sh gets them" [ "$SW_GOT" = "curl= bash=FORGEJO_TOKEN,GITHUB_TOKEN,RELEASE_TOKEN, " ]
-[ "$SW_GOT" = "curl= bash=FORGEJO_TOKEN,GITHUB_TOKEN,RELEASE_TOKEN, " ] || echo "     got: $SW_GOT $(tail -n 1 "$SW/err")"
+check "release step: its curl of module-ci.sh runs without RELEASE_TOKEN, RELEASE_SIGN_KEY, FORGEJO_TOKEN, GITHUB_TOKEN in its environment, module-ci.sh gets them" [ "$SW_GOT" = "curl= bash=FORGEJO_TOKEN,GITHUB_TOKEN,RELEASE_SIGN_KEY,RELEASE_TOKEN, " ]
+[ "$SW_GOT" = "curl= bash=FORGEJO_TOKEN,GITHUB_TOKEN,RELEASE_SIGN_KEY,RELEASE_TOKEN, " ] || echo "     got: $SW_GOT $(tail -n 1 "$SW/err")"

@@ -121,3 +121,13 @@ Play Detach создан [Tears Burn](https://github.com/nikakvo). Это пер
 ## Лицензия
 
 Apache License 2.0, см. файл `LICENSE`.
+
+## Подпись сборок форка
+
+У каждого zip-архива сборок форка (начиная с первой подписанной сборки) на странице Releases https://git.digtvbg.com/ivangotoy/play-detach лежит подпись `<zip>.sig` (Ed25519). Открытый ключ: `.forgejo/release-signing.pub` в этом репозитории. Проверить скачанный архив вручную (OpenSSL 3 или новее):
+
+```sh
+openssl pkeyutl -verify -pubin -inkey release-signing.pub -rawin -in play-detach-<tag>.zip -sigfile play-detach-<tag>.zip.sig
+```
+
+Для неизменённого архива команда выводит `Signature Verified Successfully`. Root-менеджеры не проверяют эту подпись при установке модуля, проверка только ручная.

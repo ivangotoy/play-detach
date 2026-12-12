@@ -121,3 +121,13 @@ Play Detach 由 [Tears Burn](https://github.com/nikakvo) 开发。它是 [j-hc](
 ## 许可证
 
 Apache License 2.0，详见 `LICENSE`。
+
+## 分支构建的签名
+
+本分支的每个发布 zip（从第一个签名的发布起）在 https://git.digtvbg.com/ivangotoy/play-detach 的 Releases 页面上都附有签名 `<zip>.sig`（Ed25519）。公钥是本仓库中的 `.forgejo/release-signing.pub`。手动检查下载的 zip（需要 OpenSSL 3 或更新版本）：
+
+```sh
+openssl pkeyutl -verify -pubin -inkey release-signing.pub -rawin -in play-detach-<tag>.zip -sigfile play-detach-<tag>.zip.sig
+```
+
+未被修改的 zip 会输出 `Signature Verified Successfully`。Root 管理器安装模块时不检查此签名，只能手动检查。
