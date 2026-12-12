@@ -76,6 +76,7 @@ Commands:
                     or clear the history
   autolog [clear]   Show or clear the log of automatically detached apps
   scan              Look for newly installed apps now (also runs on its own)
+  version           Show the installed version of the module
   help              Show this help
 
 Changes apply right away. The Play Store is restarted, no reboot needed.
@@ -1212,6 +1213,14 @@ $p
     check)
         # Used by the background watcher after the status file changes
         check_hook
+        ;;
+    version)
+        # from the module.prop next to this command (the installed module)
+        case "$0" in */*) prop="${0%/*}/module.prop" ;; *) prop=module.prop ;; esac
+        v=$(sed -n 's/^version=//p' "$prop" 2>/dev/null | head -n 1)
+        vc=$(sed -n 's/^versionCode=//p' "$prop" 2>/dev/null | head -n 1)
+        [ -n "$v" ] || die "cannot read the version from $prop"
+        echo "$v (versionCode ${vc:-unknown})"
         ;;
     help | -h | --help | '')
         usage

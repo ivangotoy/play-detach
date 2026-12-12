@@ -61,6 +61,7 @@ su -c '/data/adb/modules/play-detach/play-detach history'
 su -c '/data/adb/modules/play-detach/play-detach history clear'
 su -c '/data/adb/modules/play-detach/play-detach autolog'
 su -c '/data/adb/modules/play-detach/play-detach scan'
+su -c '/data/adb/modules/play-detach/play-detach version'
 su -c '/data/adb/modules/play-detach/play-detach help'
 ```
 

@@ -836,3 +836,17 @@ pd backup "$AB"
 pd restore "$C/missing.txt"
 check "restore of a named missing file: the plain error" \
     sh -c '[ "$1" = 1 ] && [ "$(cat "$2")" = "Error: backup not found: $3" ]' sh $? "$C/err" "$C/missing.txt"
+
+# ---------------------------------------------------------------------------
+# version: the version of the module.prop next to the command
+# ---------------------------------------------------------------------------
+
+pd version
+check "version: exit 0, the version and versionCode of the module.prop next to it" \
+    sh -c '[ "$1" = 0 ] && [ "$(cat "$2")" = "$(sed -n "s/^version=//p" "$3") (versionCode $(sed -n "s/^versionCode=//p" "$3"))" ]' \
+    sh $? "$C/out" "$ROOT/module/module.prop"
+mkdir -p "$C/noprop"
+cp "$ROOT/module/play-detach" "$C/noprop/play-detach"
+PATH="$STUBS:$PATH" PD_BB=1 "$SH" "$C/noprop/play-detach" version >"$C/out" 2>"$C/err"
+check "version without a module.prop: exit 1 with an error naming it" \
+    sh -c '[ "$1" = 1 ] && [ "$(cat "$2")" = "Error: cannot read the version from $3/module.prop" ]' sh $? "$C/err" "$C/noprop"
