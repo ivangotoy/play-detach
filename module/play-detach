@@ -916,17 +916,18 @@ prop_name() {
 }
 
 zygisk_name() {
+    r=${PD_FS_ROOT:-} # a test folder standing for /
     for id in rezygisk zygisksu zygisknextsu; do
-        d=/data/adb/modules/$id
+        d=$r/data/adb/modules/$id
         [ -f "$d/module.prop" ] && [ ! -f "$d/disable" ] && [ ! -f "$d/remove" ] || continue
         prop_name "$d/module.prop" || echo "$id"
         return
     done
     # SukiSU-Ultra built-in Zygisk (ksud, no module): on while this flag file
     # exists. ksud stages its module.prop in /data/adb/ksu/zygisk/.
-    if [ -f /data/adb/ksu/.builtin_zygisk ]; then
-        z=$(prop_name /data/adb/ksu/zygisk/module.prop) ||
-            z=$(prop_name /data/system/nyazygisk/module.prop) || z=
+    if [ -f "$r/data/adb/ksu/.builtin_zygisk" ]; then
+        z=$(prop_name "$r/data/adb/ksu/zygisk/module.prop") ||
+            z=$(prop_name "$r/data/system/nyazygisk/module.prop") || z=
         echo "SukiSU built-in Zygisk${z:+ ($z)}"
         return
     fi

@@ -838,6 +838,50 @@ check "restore of a named missing file: the plain error" \
     sh -c '[ "$1" = 1 ] && [ "$(cat "$2")" = "Error: backup not found: $3" ]' sh $? "$C/err" "$C/missing.txt"
 
 # ---------------------------------------------------------------------------
+# status: the active Zygisk (zygisk=), from the Zygisk modules, the SukiSU
+# built-in Zygisk or Magisk's setting (PD_FS_ROOT stands for /, magisk is a stub)
+# ---------------------------------------------------------------------------
+
+FZ=$C/zroot
+ZM=$FZ/data/adb/modules
+mkdir -p "$C/zbin"
+# (as pd, with the magisk stub of zbin before the one of the stubs)
+zygisk_is() {
+    PATH="$C/zbin:$STUBS:$PATH" PD_BB=1 PD_FS_ROOT=$FZ PD_PROC=$C/proc "$SH" "$ROOT/module/play-detach" status >"$C/out" 2>"$C/err"
+    [ "$(sed -n 's/^zygisk=//p' "$C/out")" = "$1" ]
+}
+mkprop() { mkdir -p "$1" && printf '%b' "$2" >"$1/module.prop"; }
+rm -rf "$FZ"
+check "zygisk: nothing found = none" zygisk_is none
+mkprop "$ZM/zygisksu" 'id=zygisksu\nname=Zygisk Next\nversion=1.2.9\n'
+check "zygisk: zygisksu = the name and version of its module.prop" zygisk_is "Zygisk Next 1.2.9"
+mkprop "$ZM/rezygisk" 'id=rezygisk\nname=ReZygisk\nversion=v1.0.0\nname=Other\n'
+check "zygisk: rezygisk first, its first name and version" zygisk_is "ReZygisk v1.0.0"
+touch "$ZM/rezygisk/disable"
+check "zygisk: a disabled module is skipped" zygisk_is "Zygisk Next 1.2.9"
+touch "$ZM/zygisksu/remove"
+mkprop "$ZM/zygisknextsu" 'id=zygisknextsu\nversion=2\n'
+check "zygisk: a module to be removed is skipped, one without a name = its id" zygisk_is zygisknextsu
+rm -rf "$ZM"
+mkdir -p "$FZ/data/adb/ksu"
+touch "$FZ/data/adb/ksu/.builtin_zygisk"
+check "zygisk: SukiSU built-in, no module.prop" zygisk_is "SukiSU built-in Zygisk"
+mkprop "$FZ/data/system/nyazygisk" 'name=NeoZygisk\nversion=v2.1\n'
+check "zygisk: SukiSU built-in, the nyazygisk module.prop" zygisk_is "SukiSU built-in Zygisk (NeoZygisk v2.1)"
+mkprop "$FZ/data/adb/ksu/zygisk" 'name=ReZygisk\nversion=v1.1\n'
+check "zygisk: SukiSU built-in, its staged module.prop first" zygisk_is "SukiSU built-in Zygisk (ReZygisk v1.1)"
+rm -rf "$FZ"
+printf '#!/bin/sh\n[ "$*" = "--sqlite SELECT value FROM settings WHERE key='"'"'zygisk'"'"'" ] && echo "value=$ZYGISK_SETTING"\n' >"$C/zbin/magisk"
+chmod 755 "$C/zbin/magisk"
+ZYGISK_SETTING=1
+export ZYGISK_SETTING
+check "zygisk: Magisk with Zygisk on" zygisk_is "Magisk Zygisk"
+ZYGISK_SETTING=0
+check "zygisk: Magisk with Zygisk off = none" zygisk_is none
+unset ZYGISK_SETTING
+rm -rf "$C/zbin"
+
+# ---------------------------------------------------------------------------
 # version: the version of the module.prop next to the command
 # ---------------------------------------------------------------------------
 
