@@ -69,7 +69,7 @@ Commands:
   autodetach [on|off]
                     Show or change the automatic detach of new sideloaded
                     apps (APK files, other stores, patched apps)
-  autoskip [add|remove <installer>]
+  autoskip [list|add|remove <installer>]
                     Show or change the installers whose apps are never
                     detached automatically
   history [n|clear] Show the last n changes of the list (default 20),
@@ -1168,7 +1168,8 @@ $p
     autoskip)
         case "$1" in
             add | remove)
-                [ -n "$2" ] && valid_pkg "$2" || die "invalid installer name: '$2'"
+                [ -n "$2" ] || die "use: autoskip [list|add|remove <installer>]"
+                valid_pkg "$2" || die "invalid installer name: '$2'"
                 take_lock "$DATA_DIR/skip.lock" 50 30 || die "busy, try again"
                 # a failed stage is reported on fd 3 (the next one cannot see
                 # it); grep's 1 (no line left) is a legal result
@@ -1185,7 +1186,7 @@ $p
                 }
                 ;;
             '' | list) ;;
-            *) die "use: autoskip [add|remove <installer>]" ;;
+            *) die "use: autoskip [list|add|remove <installer>]" ;;
         esac
         cat "$SKIP_FILE" 2>/dev/null
         exit 0

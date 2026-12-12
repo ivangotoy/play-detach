@@ -793,3 +793,23 @@ if have pgrep; then
     done
     pkill -f "$WS/.*/mod/service.sh" 2>/dev/null
 fi
+
+# ---------------------------------------------------------------------------
+# autoskip without an installer prints its usage (a bad name keeps its own
+# error), and the usage names autoskip list
+# ---------------------------------------------------------------------------
+
+fresh
+for a in add remove; do
+    pd autoskip "$a"
+    check "autoskip $a without an installer: usage, exit 1" \
+        sh -c '[ "$1" = 1 ] && [ "$(cat "$2")" = "Error: use: autoskip [list|add|remove <installer>]" ]' sh $? "$C/err"
+done
+pd autoskip add 'bad name'
+check "autoskip add with a bad name: its own error, exit 1" \
+    sh -c '[ "$1" = 1 ] && [ "$(cat "$2")" = "Error: invalid installer name: '"'"'bad name'"'"'" ]' sh $? "$C/err"
+pd autoskip frob
+check "autoskip with a wrong argument: usage, exit 1" \
+    sh -c '[ "$1" = 1 ] && grep -qxF "Error: use: autoskip [list|add|remove <installer>]" "$2"' sh $? "$C/err"
+pd help
+check "help: autoskip list is named" grep -qF 'autoskip [list|add|remove <installer>]' "$C/out"
