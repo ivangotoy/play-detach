@@ -389,6 +389,15 @@ EOF
 else
     echo "skip release signing (no openssl with Ed25519)"
 fi
+# A committed public key without the signing secret (unset or empty) stops
+# the release: it is never published unsigned
+printf 'not a key\n' >"$W/pub-only"
+SIGN_PUB="$W/pub-only" release_case pubnokey v1.0
+check "release-signing.pub committed, RELEASE_SIGN_KEY unset: refused before the draft" \
+    no_draft_request "release-signing.pub is committed but RELEASE_SIGN_KEY is empty: set the MODULE_SIGNING_KEY secret"
+SIGN_KEY="" SIGN_PUB="$W/pub-only" release_case pubemptykey v1.0
+check "release-signing.pub committed, RELEASE_SIGN_KEY empty: refused before the draft" \
+    no_draft_request "release-signing.pub is committed but RELEASE_SIGN_KEY is empty: set the MODULE_SIGNING_KEY secret"
 
 # Every curl call is time-limited, and only reads are retried (a retried
 # POST/PATCH/DELETE can repeat a change the forge already made)

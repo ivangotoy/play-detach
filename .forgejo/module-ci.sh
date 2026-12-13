@@ -9,7 +9,10 @@
 #                                   With RELEASE_SIGN_KEY (base64 of an Ed25519 private key PEM) set
 #                                   and not empty, the zip is signed (<zip>.sig, raw 64-byte Ed25519)
 #                                   and the signature must verify against .forgejo/release-signing.pub
-#                                   of the dispatched commit before the draft; without it, no signature.
+#                                   of the dispatched commit before the draft. Without it, a commit
+#                                   that has .forgejo/release-signing.pub is refused before the draft
+#                                   (a missing secret never ships an unsigned zip); a commit without
+#                                   that file is released unsigned.
 # The release step runs this script and the config as fetched from the dispatched
 # commit, never the copies in the build workspace. A failure before publish
 # deletes the draft once the forge confirms it is still one (a lost reply to the
@@ -296,6 +299,9 @@ log "zip $ZIP_NAME sha256 $ZIP_SHA"
 # The key reaches openssl only as a 0600 file in AUTH_DIR (removed on exit), never in argv or
 # a child's environment
 SIG=""
+if [ -z "${RELEASE_SIGN_KEY:-}" ] && git cat-file -e "$BASE_SHA:.forgejo/release-signing.pub" 2>/dev/null; then
+    die "release-signing.pub is committed but RELEASE_SIGN_KEY is empty: set the MODULE_SIGNING_KEY secret"
+fi
 if [ -n "${RELEASE_SIGN_KEY:-}" ]; then
     SIG="$REL/$ZIP_NAME.sig"
     (umask 077; printf '%s' "$RELEASE_SIGN_KEY" | base64 -d > "$AUTH_DIR/sign.pem") 2>/dev/null \
