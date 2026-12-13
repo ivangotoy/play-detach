@@ -27,6 +27,7 @@
 - When the log of automatically detached apps cannot be read, the WebUI keeps what it showed instead of emptying "Detached automatically"; after Clear, nothing of a cleared log stays on screen
 - When the saved self-check result cannot be read, `play-detach status` no longer writes "unknown" over it, so a stored failure is not lost
 - `play-detach status` exits 1 with "Error: cannot read <file>" when the list, the status file or the saved self-check result exists but cannot be read; it still prints every key, and the WebUI shows that error
+- `play-detach autoskip` and `autoskip list` exit 1 with "Error: cannot read <file>" when the auto-skip file exists but cannot be read, instead of printing an empty list (the WebUI then hides the installer switches instead of showing them all off); `autoskip add`/`remove` print the new list from the staged file, so exit 0 always means changed and printed, and a failed read of the old list says "cannot read"
 
 ## v1.5.2
 

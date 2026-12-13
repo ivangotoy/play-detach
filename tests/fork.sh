@@ -274,6 +274,43 @@ case "$("$SH" -c 'command -v cat')" in
 esac
 
 # ---------------------------------------------------------------------------
+# autoskip: an auto-skip file that exists but cannot be read gives exit 1 with
+# the error (a missing one is an empty list); add and remove print the new
+# list from the staged file, and a failed change keeps the old list
+# (cat is built into mksh: a cat on PATH cannot fail there)
+# ---------------------------------------------------------------------------
+
+fresh
+pd autoskip
+check "autoskip without a file: empty, exit 0" sh -c '[ "$1" = 0 ] && [ ! -s "$2" ] && [ ! -s "$3" ]' sh $? "$C/out" "$C/err"
+printf 'com.example.inst\n' >"$PD_DATA_DIR/auto-skip"
+failing fail-mv mv
+# (ahead of $STUBS, whose mv would come first through pd)
+PATH="$STUBS/fail-mv:$STUBS:$PATH" PD_BB=1 "$SH" "$ROOT/module/play-detach" autoskip add com.example.more >"$C/out" 2>"$C/err"
+check "autoskip add, failed rename: exit 1, nothing printed, list kept" \
+    sh -c '[ "$1" = 1 ] && [ ! -s "$2" ] && [ "$(cat "$3")" = com.example.inst ]' sh $? "$C/out" "$PD_DATA_DIR/auto-skip"
+failing fail-skipcat cat "$PD_DATA_DIR/auto-skip"
+case "$("$SH" -c 'command -v cat')" in
+    /*)
+        for a in '' list; do
+            PATH="$STUBS/fail-skipcat:$PATH" pd autoskip $a
+            check "autoskip${a:+ $a}, unreadable file: the error, exit 1" \
+                sh -c '[ "$1" = 1 ] && [ "$(cat "$2")" = "Error: cannot read $3/auto-skip" ]' sh $? "$C/err" "$PD_DATA_DIR"
+        done
+        PATH="$STUBS/fail-skipcat:$PATH" pd autoskip add com.example.more
+        check "autoskip add, unreadable old list: cannot read, exit 1, list kept" \
+            sh -c '[ "$1" = 1 ] && grep -qxF "Error: cannot read $2/auto-skip" "$3" && [ "$(cat "$2/auto-skip")" = com.example.inst ]' \
+            sh $? "$PD_DATA_DIR" "$C/err"
+        rm -f "$PD_DATA_DIR/auto-skip"
+        PATH="$STUBS/fail-skipcat:$PATH" pd autoskip add com.example.more
+        check "autoskip add, the list cannot be read back: the new list printed from the staged file" \
+            sh -c '[ "$1" = 0 ] && [ "$(cat "$2")" = com.example.more ] && [ "$(cat "$3")" = com.example.more ]' \
+            sh $? "$C/out" "$PD_DATA_DIR/auto-skip"
+        ;;
+    *) skipped "autoskip, unreadable file (cat is a shell builtin)" ;;
+esac
+
+# ---------------------------------------------------------------------------
 # restore without a file and no play-detach-backup.txt: the error names the
 # automatic backup when there is one (nothing is restored, the list stays)
 # ---------------------------------------------------------------------------

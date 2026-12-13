@@ -354,6 +354,38 @@ async function main() {
   await autoLoad.loadAutoLog();
   check("loadAutoLog: the log cannot be read, the shown log stays", JSON.stringify(autoLoad.get()) === autoWant);
 
+  // loadSkip / setSkip: play-detach autoskip exits 1 when the auto-skip file
+  // cannot be read; add/remove print the new list, exit 0 only when changed
+  const skipCmds = [];
+  let skipRes = { errno: 0, stdout: "com.example.inst\nnot a name!\n", stderr: "" };
+  const skipToasts = [];
+  const skip = new Function(
+    "exec", "CLI", "lines", "sq", "toast", "t", "installerName",
+    [constLine("PKG_RE"), "let skipSet = null;", fn("loadSkip"), fn("setSkip"), "return { loadSkip, setSkip, get: () => skipSet };"].join("\n")
+  )(
+    async (cmd) => (skipCmds.push(cmd), skipRes),
+    "CLI", (x) => x.split("\n").map((l) => l.trim()).filter(Boolean), (x) => `'${x}'`,
+    (msg, bad) => skipToasts.push(`${bad ? "error" : "info"}:${msg}`), (k, ...a) => `${k}:${a.join(",")}`, (x) => x
+  );
+  await skip.loadSkip();
+  check("loadSkip: the list is read with play-detach autoskip, other lines left out",
+    skipCmds.join() === "CLI autoskip" && JSON.stringify([...skip.get()]) === '["com.example.inst"]');
+  skipRes = { errno: 1, stdout: "", stderr: "Error: cannot read /data/adb/play-detach/auto-skip" };
+  await skip.loadSkip();
+  check("loadSkip: the list cannot be read, the installer box is hidden (no list)", skip.get() === null);
+  const skipBox = { checked: true, disabled: false };
+  skipRes = { errno: 1, stdout: "", stderr: "Error: cannot read /data/adb/play-detach/auto-skip" };
+  await skip.setSkip("com.example.more", skipBox);
+  check("setSkip: the change fails, the switch goes back with the error",
+    skipCmds.pop() === "CLI autoskip add 'com.example.more'" && skipBox.checked === false && !skipBox.disabled &&
+    skipToasts.pop() === "error:Error: cannot read /data/adb/play-detach/auto-skip");
+  skipBox.checked = true;
+  skipRes = { errno: 0, stdout: "com.example.inst\ncom.example.more\n", stderr: "" };
+  await skip.setSkip("com.example.more", skipBox);
+  check("setSkip: the printed new list is taken, the switch stays on",
+    JSON.stringify([...skip.get()]) === '["com.example.inst","com.example.more"]' && skipBox.checked === true &&
+    skipToasts.pop() === "info:t_skip_on:com.example.more");
+
   // restore: "Restored N" only when the restored list could be read
   const toasts = [];
   const restoreFn = new Function(

@@ -1203,16 +1203,21 @@ $p
                 } | { sed '/^$/d' || echo sed >&3; } | { sort -u || echo sort >&3; } |
                     { if [ "$1" = remove ]; then grep -vxF "$2"; [ $? -lt 2 ] || echo grep >&3; else cat; fi; } |
                     cat >"$SKIP_FILE.tmp.$$" || echo write >&3; } 3>&1)
-                [ -z "$st" ] && mv -f "$SKIP_FILE.tmp.$$" "$SKIP_FILE" || {
+                # the new list is printed from the staged file: exit 0 means
+                # changed and printed
+                [ -z "$st" ] && new=$(cat "$SKIP_FILE.tmp.$$") && mv -f "$SKIP_FILE.tmp.$$" "$SKIP_FILE" || {
                     # cat reports a failed write (busybox grep does not)
                     rm -f "$SKIP_FILE.tmp.$$"
+                    case "$st" in *read*) die "cannot read $SKIP_FILE" ;; esac
                     die "cannot write $SKIP_FILE"
                 }
+                [ -z "$new" ] || printf '%s\n' "$new"
                 ;;
-            '' | list) ;;
+            '' | list)
+                [ ! -f "$SKIP_FILE" ] || cat "$SKIP_FILE" 2>/dev/null || die "cannot read $SKIP_FILE"
+                ;;
             *) die "use: autoskip [list|add|remove <installer>]" ;;
         esac
-        cat "$SKIP_FILE" 2>/dev/null
         exit 0
         ;;
     scan)
