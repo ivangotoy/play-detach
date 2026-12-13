@@ -67,7 +67,12 @@ case "$m $url" in
     "GET $api/releases/tags/"* | "GET $api/tags/"*)
         if [ -n "$w" ]; then printf 404; exit 0; fi
         say "{\"commit\": {\"sha\": \"$(cat "$S/base")\"}}" ;;
-    "POST $api/releases") printf '%s' "$data" >"$S/draft.json"; [ "$CURL_FAIL" = draftlost ] && exit 28; say '{"id": 7}' ;;
+    "POST $api/releases")
+        printf '%s' "$data" >"$S/draft.json"
+        # the signing key file must be gone before the draft
+        kf=$(cut -f1 "$S/sign-keyfile" 2>/dev/null)
+        [ -z "$kf" ] || [ ! -e "$kf" ] || echo "$kf" >"$S/key-at-draft"
+        [ "$CURL_FAIL" = draftlost ] && exit 28; say '{"id": 7}' ;;
     # assets by name: the zip (id 9, $S/asset.zip) and its signature (id 10, $S/asset.sig)
     "POST $api/releases/7/assets?name="*.sig)
         cp "$upload" "$S/asset.sig" && say '{"id": 10}' ;;
@@ -78,7 +83,12 @@ case "$m $url" in
     "GET $api/releases/7/assets/10")
         say "{\"browser_download_url\": \"$web/releases/download/$(cat "$S/tag").sig\"}" ;;
     "GET $web/releases/download/"*.sig)
-        cp "$S/asset.sig" "$out" ;;
+        # "backsig": the download back before publish is corrupt, "anonsig": the
+        # anonymous one after publish
+        case "$CURL_FAIL:$([ -f "$S/published" ] && echo published)" in
+            backsig: | anonsig:published) echo corrupt >"$out" ;;
+            *) cp "$S/asset.sig" "$out" ;;
+        esac ;;
     "GET $api/releases/7")
         if [ -f "$S/published" ]; then say '{"id": 7, "draft": false}'; else say '{"id": 7, "draft": true}'; fi ;;
     "PATCH $api/releases/7") touch "$S/published"; [ "$CURL_FAIL" = publishlost ] && exit 28; say '{}' ;;
@@ -154,6 +164,12 @@ release_case() {
     fi
     BASE=$(git -C "$d/seed" rev-parse HEAD)
     echo "$BASE" >"$d/state/base"
+    if [ -n "${LATER_PUB:-}" ]; then
+        cp "$LATER_PUB" "$d/seed/.forgejo/release-signing.pub"
+        git -C "$d/seed" add .forgejo/release-signing.pub
+        git -C "$d/seed" commit -qm "later key"
+        git -C "$d/seed" push -q "$d/forge/$REPOSITORY.git" main
+    fi
     if [ -n "${SEED_FEED:-}" ]; then
         printf '%s\n' "$SEED_FEED" >"$d/seed/.forgejo/update.json"
         git -C "$d/seed" add .forgejo/update.json
@@ -382,6 +398,19 @@ EOF
         sh -c '! grep -qF "$2" "$1/state/argv.log" "$1/state/git-argv.log" "$1/state/openssl-argv.log"' sh "$D" "$KEY_B64"
     check "signed release: openssl reads the key from a 0600 file that is removed" \
         sh -c 'f=$(cut -f1 "$1/state/sign-keyfile"); [ "$(cut -f2 "$1/state/sign-keyfile")" = 600 ] && [ -n "$f" ] && [ ! -e "$f" ]' sh "$D"
+    check "signed release: the key file is removed before the draft" \
+        sh -c '[ -s "$1/state/sign-keyfile" ] && [ -f "$1/state/draft.json" ] && [ ! -e "$1/state/key-at-draft" ]' sh "$D"
+    SIGN_KEY=$KEY_B64 SIGN_PUB="$W/sign.pub" release_case backsig v1.0 backsig
+    check "signed release, the signature downloaded back differs: refused, nothing published, draft deleted" \
+        sh -c '[ "$1" != 0 ] && grep -qF "ERROR: downloaded signature differs" "$2/log" && [ ! -f "$2/state/published" ] && [ -f "$2/state/deleted" ]' sh "$RC" "$D"
+    SIGN_KEY=$KEY_B64 SIGN_PUB="$W/sign.pub" release_case anonsig v1.0 anonsig
+    check "signed release, the anonymous signature download differs: exit 1, update.json not committed" \
+        sh -c '[ "$1" != 0 ] && grep -qF "ERROR: anonymous download of " "$2/log" && grep -qF ".sig differs" "$2/log" &&
+            ! git --git-dir="$2/forge/$3.git" cat-file -e main:.forgejo/update.json 2>/dev/null' sh "$RC" "$D" "$REPOSITORY"
+    "$REAL_OPENSSL" pkey -in "$W/sign-other.pem" -pubout -out "$W/sign-other.pub"
+    SIGN_KEY=$KEY_B64 SIGN_PUB="$W/sign.pub" LATER_PUB="$W/sign-other.pub" release_case laterpub v1.0
+    check "signed release, main has a later commit with another public key: checked against the dispatched commit's key, published" \
+        sh -c '[ "$1" = 0 ] && [ -f "$2/state/published" ]' sh "$RC" "$D"
     SIGN_KEY=$(base64 -w0 "$W/sign-other.pem") SIGN_PUB="$W/sign.pub" release_case signother v1.0
     check "release signed with a key other than the committed public key: refused before the draft" \
         no_draft_request "the signature does not verify against .forgejo/release-signing.pub"
