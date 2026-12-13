@@ -12,6 +12,16 @@
 - The installer relabels the backups of an existing Play-Detach folder from inside that folder, so a link put at its name is never followed
 - Thanks to Ivan Angelov (ivangotoy) for finding and fixing all of the above
 
+### Fork additions
+
+- `play-detach autoskip add` or `remove` without an installer shows how to use it, and the help names `autoskip list`
+- `play-detach restore` without a file, when there is no play-detach-backup.txt, names the automatic backup and how to restore it
+- The help page and the README check the module log with `logcat -v uid`, and say that only lines of `root` come from the module (any app can log with its tag)
+- Release zips of this fork are signed: each has a `<zip>.sig` (Ed25519) that checks against `.forgejo/release-signing.pub`; the README shows the command
+- Restore in the WebUI can also add the apps of a backup to your list instead of replacing it (Add to list, as `play-detach import` does)
+- New command `play-detach version` shows the installed version of the module
+- `build.sh` packs the same files into the same zip bytes (fixed times and modes, names in order); the Zygisk library itself can still differ between build folders
+
 ## v1.5.2
 
 - The self-check now notices when your Zygisk undoes the module's hook in the Play Store a moment after it was placed (some ReZygisk builds do this). The status line turns red with "your Zygisk undid the hook" instead of showing a false "Active", and you get the usual notification
@@ -43,14 +53,6 @@
 
 ### Fork additions
 
-- The help page in the WebUI lists the `set` and `import` commands too, in every language
-- `play-detach autoskip add` or `remove` without an installer shows how to use it, and the help names `autoskip list`
-- `play-detach restore` without a file, when there is no play-detach-backup.txt, names the automatic backup and how to restore it
-- The help page and the README check the module log with `logcat -v uid`, and say that only lines of `root` come from the module (any app can log with its tag)
-- Release zips of this fork are signed: each has a `<zip>.sig` (Ed25519) that checks against `.forgejo/release-signing.pub`; the README shows the command
-- Restore in the WebUI can also add the apps of a backup to your list instead of replacing it (Add to list, as `play-detach import` does)
-- New command `play-detach version` shows the installed version of the module
-- `build.sh` packs the same files into the same zip bytes (fixed times and modes, names in order); the Zygisk library itself can still differ between build folders
 - The app menu (long-press an app) shows the installed version, the one a detached app stays on
 - `play-detach add` says "Already detached" for an app that was already on the list, `remove` says "Not on the list" for one that was not, and `import` without a file shows how to use it
 
