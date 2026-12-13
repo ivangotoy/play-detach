@@ -894,3 +894,46 @@ cp "$ROOT/module/play-detach" "$C/noprop/play-detach"
 PATH="$STUBS:$PATH" PD_BB=1 "$SH" "$C/noprop/play-detach" version >"$C/out" 2>"$C/err"
 check "version without a module.prop: exit 1 with an error naming it" \
     sh -c '[ "$1" = 1 ] && [ "$(cat "$2")" = "Error: cannot read the version from $3/module.prop" ]' sh $? "$C/err" "$C/noprop"
+
+# ---------------------------------------------------------------------------
+# build.sh: two builds of the same files give the same zip bytes, also with
+# another umask and time zone (ndk-build is a stub that leaves a fixed library;
+# the real library is not built here)
+# ---------------------------------------------------------------------------
+
+# (tests/release.sh runs this suite in a copy whose build.sh is a stub: skipped there)
+if ! grep -q 'ndk-build' "$ROOT/build.sh"; then
+    skipped "build.sh zip bytes (build.sh is a stub here)"
+elif have bash && have zip && have python3; then
+    mkdir -p "$C/rbndk"
+    printf '#!/bin/sh\nfor a; do case "$a" in NDK_LIBS_OUT=*) o=${a#NDK_LIBS_OUT=} ;; esac; done\nmkdir -p "$o/arm64-v8a" && printf "library\\n" >"$o/arm64-v8a/libplay-detach.so"\n' >"$C/rbndk/ndk-build"
+    chmod 755 "$C/rbndk/ndk-build"
+    for n in 1 2; do
+        rm -rf "$C/rb$n"
+        mkdir -p "$C/rb$n"
+        cp -R "$ROOT/module" "$ROOT/build.sh" "$ROOT/LICENSE" "$C/rb$n/"
+        [ ! -f "$ROOT/NOTICE" ] || cp "$ROOT/NOTICE" "$C/rb$n/"
+    done
+    # the second build: group-writable files and a time zone 14 hours from UTC
+    chmod -R g+w "$C/rb2/module"
+    ANDROID_NDK_HOME="$C/rbndk" OUT_DIR="$C/rb1-out" bash "$C/rb1/build.sh" >"$C/rb1.log" 2>&1
+    echo $? >"$C/rb1.rc"
+    (umask 002 && ANDROID_NDK_HOME="$C/rbndk" OUT_DIR="$C/rb2-out" TZ=XYZ-14 bash "$C/rb2/build.sh") >"$C/rb2.log" 2>&1
+    echo $? >"$C/rb2.rc"
+    RBZ=$(cd "$C/rb1-out" 2>/dev/null && ls ./*.zip 2>/dev/null | head -n 1)
+    check "build.sh: two builds pass" sh -c '[ "$(cat "$1/rb1.rc")" = 0 ] && [ "$(cat "$1/rb2.rc")" = 0 ] && [ -n "$2" ]' sh "$C" "$RBZ"
+    check "build.sh: two builds of the same files give the same zip bytes" \
+        python3 -I -c 'import sys;a,b=(open(p,"rb").read() for p in sys.argv[1:]);sys.exit(a!=b)' "$C/rb1-out/$RBZ" "$C/rb2-out/$RBZ"
+    check "build.sh: entries in name order, one fixed time, modes 644 or 755, no extra attributes" \
+        python3 -I -c '
+import sys, zipfile
+z = zipfile.ZipFile(sys.argv[1]); i = z.infolist(); names = [x.filename for x in i]
+ok = names == sorted(names, key=lambda n: n.encode()) and "module.prop" in names and "zygisk/arm64-v8a.so" in names
+for x in i:
+    mode = (x.external_attr >> 16) & 0o777
+    ok = ok and x.date_time == (2000, 1, 1, 0, 0, 0) and not x.extra and mode in ((0o755,) if x.is_dir() else (0o644, 0o755))
+sys.exit(not ok)' "$C/rb2-out/$RBZ"
+    rm -rf "$C/rbndk" "$C/rb1" "$C/rb2" "$C/rb1-out" "$C/rb2-out"
+else
+    skipped "build.sh zip bytes (needs bash, zip and python3)"
+fi
