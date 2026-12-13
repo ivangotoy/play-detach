@@ -335,19 +335,24 @@ async function main() {
   check("reloadList: the list cannot be read, the shown marks stay",
     listApps.get("com.example.a").detached && listApps.has("com.example.gone"));
 
-  // loadAutoLog: the log of automatically detached apps comes from play-detach autolog
+  // loadAutoLog: the log of automatically detached apps comes from play-detach autolog;
+  // a failed read keeps the shown log (as loadHistory does)
   const autoCmds = [];
+  let autoRes = { errno: 0, stdout: "1700000000 com.example.a\n1700000100 skip 7\nnot a line\n", stderr: "" };
   const autoLoad = new Function(
-    "exec", "CLI", "lines", "AUTO_LOG",
+    "exec", "CLI", "lines",
     [constLine("PKG_RE"), "let autoLog = [];", fn("loadAutoLog"), "return { loadAutoLog, get: () => autoLog };"].join("\n")
   )(
-    async (cmd) => (autoCmds.push(cmd), { errno: 0, stdout: "1700000000 com.example.a\n1700000100 skip 7\nnot a line\n", stderr: "" }),
-    "CLI", (x) => x.split("\n").map((l) => l.trim()).filter(Boolean), "/data/adb/play-detach/auto.log"
+    async (cmd) => (autoCmds.push(cmd), autoRes),
+    "CLI", (x) => x.split("\n").map((l) => l.trim()).filter(Boolean)
   );
   await autoLoad.loadAutoLog();
   check("loadAutoLog: the log is read with play-detach autolog", autoCmds.join() === "CLI autolog");
-  check("loadAutoLog: an app entry and a skip entry, other lines left out",
-    JSON.stringify(autoLoad.get()) === JSON.stringify([{ time: 1700000000, pkg: "com.example.a" }, { time: 1700000100, skip: 7 }]));
+  const autoWant = JSON.stringify([{ time: 1700000000, pkg: "com.example.a" }, { time: 1700000100, skip: 7 }]);
+  check("loadAutoLog: an app entry and a skip entry, other lines left out", JSON.stringify(autoLoad.get()) === autoWant);
+  autoRes = { errno: 1, stdout: "", stderr: "cat: /data/adb/play-detach/auto.log: I/O error" };
+  await autoLoad.loadAutoLog();
+  check("loadAutoLog: the log cannot be read, the shown log stays", JSON.stringify(autoLoad.get()) === autoWant);
 
   // restore: "Restored N" only when the restored list could be read
   const toasts = [];
@@ -412,6 +417,25 @@ async function main() {
   histRes = { errno: 1, stdout: "", stderr: "Error: cannot read the history" };
   await hist.loadHistory();
   check("loadHistory: the history cannot be read, the shown history stays", hist.get().length === 1);
+
+  // askClear: once a log was cleared, nothing of it stays on screen, also when it
+  // cannot be read again right after the clear
+  for (const kind of ["auto", "hist"]) {
+    let pending = null;
+    const clr = new Function(
+      "exec", "change", "CLI", "lines", "confirmAsk", "toast", "t", "showAutoNote", "refreshStatus",
+      [constLine("PKG_RE"), 'let autoLog = [{ time: 1700000000, pkg: "com.example.a" }];',
+        'let changes = [{ time: 1700000000, what: "detach", src: "user", pkg: "com.example.a" }];',
+        fn("loadAutoLog"), fn("loadHistory"), fn("askClear"), "return { askClear, auto: () => autoLog, hist: () => changes };"].join("\n")
+    )(
+      async () => ({ errno: 1, stdout: "", stderr: "Error: cannot read" }), async () => ({ errno: 0, stdout: "", stderr: "" }), "CLI",
+      (x) => x.split("\n").map((l) => l.trim()).filter(Boolean), (a, b, c, action) => (pending = action()),
+      () => {}, (k) => k, () => {}, async () => {}
+    );
+    clr.askClear(kind);
+    await pending;
+    check(`askClear (${kind}): cleared, the log cannot be read again, nothing of it is shown`, clr[kind]().length === 0);
+  }
 
   // renderSettings: the lines of the self-check in Status and settings
   const sheetLines = (stv) => {

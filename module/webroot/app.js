@@ -1137,6 +1137,7 @@ function autoApps(entries) {
 
 async function loadAutoLog() {
   const r = await exec(`${CLI} autolog`);
+  if (r.errno !== 0) return; // keep what is shown
   autoLog = [];
   for (const l of lines(r.stdout)) {
     const m = l.match(/^(\d+) (?:skip (\d+)|([A-Za-z0-9_.]+))$/);
@@ -1233,6 +1234,9 @@ function askClear(kind) {
       toast(res.stderr.trim() || t("e_clear"), true);
       return;
     }
+    // cleared: nothing of the old log stays on screen, also when the read below fails
+    if (auto) autoLog = [];
+    else changes = [];
     try {
       if (auto) await loadAutoLog();
       else await loadHistory();

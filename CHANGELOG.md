@@ -22,6 +22,10 @@
 - New command `play-detach version` shows the installed version of the module
 - `build.sh` packs the same files into the same zip bytes (fixed times and modes, names in order); the Zygisk library itself can still differ between build folders
 
+### Fork fixes
+
+- When the log of automatically detached apps cannot be read, the WebUI keeps what it showed instead of emptying "Detached automatically"; after Clear, nothing of a cleared log stays on screen
+
 ## v1.5.2
 
 - The self-check now notices when your Zygisk undoes the module's hook in the Play Store a moment after it was placed (some ReZygisk builds do this). The status line turns red with "your Zygisk undid the hook" instead of showing a false "Active", and you get the usual notification
