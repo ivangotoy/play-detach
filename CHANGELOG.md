@@ -1,5 +1,17 @@
 # Changelog
 
+## v1.5.3
+
+- New: the app menu (long-press an app) shows the installed version, the one a detached app stays on; it is read again each time the menu opens
+- Only the Play Store's own processes get your list of detached apps: another app that names a process after the Play Store no longer receives it
+- The self-check trusts only the Play Store's own processes and the module's own log lines, so another app can no longer hide a failure, show a false one (with its notification) or make the status say "Active"
+- When your Zygisk undoes the hook later in a Play Store start that already showed "Active", the status line now turns red too; a Play Store process that closes during the check no longer turns it red by mistake
+- Turning on the automatic detach no longer detaches apps that were already installed; a new sideloaded app that could not be detached at once (list full or busy) is detached by a later scan instead of being skipped
+- `play-detach scan`, `autobackup on|off` and `autodetach on|off` report an error when they cannot finish or save the change, and the WebUI puts the switch back; `add` says "Already detached", `remove` says "Not on the list" and `import` without a file shows how to use it
+- When the status, the list, the history or a restored list cannot be read, the WebUI shows the error and keeps what it showed before, instead of "Active" from an old log line, all apps as attached, an empty Recent changes or "Restored 0 package(s)"
+- The installer relabels the backups of an existing Play-Detach folder from inside that folder, so a link put at its name is never followed
+- Thanks to Ivan Angelov (ivangotoy) for finding and fixing all of the above
+
 ## v1.5.2
 
 - The self-check now notices when your Zygisk undoes the module's hook in the Play Store a moment after it was placed (some ReZygisk builds do this). The status line turns red with "your Zygisk undid the hook" instead of showing a false "Active", and you get the usual notification
