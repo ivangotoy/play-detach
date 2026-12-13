@@ -706,6 +706,16 @@
     }
   }
 
+  // The module's folders on the phone, and the language save both pages use: the
+  // choice for the installer and the notifications, and the module description
+  // shown in the root manager
+  const MODDIR = "/data/adb/modules/play-detach";
+  const DATA_DIR = "/data/adb/play-detach";
+  function saveCommand(l) {
+    const sed = `s|^description=.*|description=${STR[l].module_description}|`.replace(/'/g, "'\\''");
+    return `mkdir -p ${DATA_DIR} && echo ${l} > ${DATA_DIR}/lang && sed -i '${sed}' ${MODDIR}/module.prop`;
+  }
+
   window.PD_I18N = {
     t,
     apply,
@@ -725,5 +735,8 @@
       }
     },
     description: (l) => STR[l].module_description,
+    moddir: MODDIR,
+    dataDir: DATA_DIR,
+    saveCommand,
   };
 })();

@@ -1,7 +1,7 @@
 // Play Detach WebUI
 // Copyright 2026 Tears Burn (nikakvo). Licensed under the Apache License 2.0.
 
-const MODDIR = "/data/adb/modules/play-detach";
+const MODDIR = window.PD_I18N.moddir;
 const CLI = `${MODDIR}/play-detach`;
 const PKG_RE = /^[A-Za-z0-9_]+(\.[A-Za-z0-9_]+)*$/;
 
@@ -880,7 +880,7 @@ async function restore(file, merge) {
 // Language (EN / RU / ZH)
 // ---------------------------------------------------------------------------
 
-const LANG_FILE = "/data/adb/play-detach/lang";
+const LANG_FILE = `${window.PD_I18N.dataDir}/lang`;
 let moduleVersion = "";
 let loaded = false; // the app list is on screen
 
@@ -899,13 +899,9 @@ function relabel() {
 }
 
 // Saves the choice for the installer, the notifications and the module
-// description shown in the root manager.
+// description shown in the root manager (the command the help page uses too).
 function saveLang(l) {
-  const desc = I18N.description(l);
-  return exec(
-    `mkdir -p /data/adb/play-detach && echo ${l} > ${LANG_FILE} && ` +
-      `sed -i ${sq("s|^description=.*|description=" + desc + "|")} ${MODDIR}/module.prop`
-  );
+  return exec(I18N.saveCommand(l));
 }
 
 async function chooseLang(l) {
@@ -1050,7 +1046,6 @@ async function refreshStatus() {
 // Status and settings sheet, automatic detach of new sideloaded apps
 // ---------------------------------------------------------------------------
 
-const AUTO_LOG = "/data/adb/play-detach/auto.log";
 const AUTO_SEEN_KEY = "pd-auto-seen";
 let autoLog = []; // [{time, pkg}] or [{time, skip}]
 
@@ -1141,7 +1136,7 @@ function autoApps(entries) {
 }
 
 async function loadAutoLog() {
-  const r = await exec(`cat ${AUTO_LOG} 2>/dev/null`);
+  const r = await exec(`${CLI} autolog`);
   autoLog = [];
   for (const l of lines(r.stdout)) {
     const m = l.match(/^(\d+) (?:skip (\d+)|([A-Za-z0-9_.]+))$/);

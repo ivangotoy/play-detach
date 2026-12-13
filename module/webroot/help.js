@@ -21,16 +21,10 @@ function chooseLang(l) {
   window.scrollTo({ top: 0 });
   const ksu = window.ksu;
   if (!ksu || typeof ksu.exec !== "function") return;
-  const desc = I18N.description(l).replace(/'/g, "'\\''");
   const cb = `pd_help_${Date.now()}`;
   window[cb] = () => delete window[cb];
   try {
-    ksu.exec(
-      `mkdir -p /data/adb/play-detach && echo ${l} > /data/adb/play-detach/lang && ` +
-        `sed -i 's|^description=.*|description=${desc}|' /data/adb/modules/play-detach/module.prop`,
-      "{}",
-      cb
-    );
+    ksu.exec(I18N.saveCommand(l), "{}", cb);
   } catch {}
 }
 

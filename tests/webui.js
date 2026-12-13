@@ -238,6 +238,24 @@ async function main() {
   const unknown = [...used].filter((k) => !(k in STR.en));
   check(`i18n: every key used by name exists${unknown.length ? ` (unknown ${unknown.join(" ")})` : ""}`, used.size > 0 && unknown.length === 0);
 
+  // the language save both pages send (i18n.js): run with the module's folders in the
+  // scratch folder, it writes the language file and only the description line
+  const I = win.PD_I18N;
+  const sw = path.join(work, "save");
+  fs.mkdirSync(path.join(sw, "mod"), { recursive: true });
+  const swProp = path.join(sw, "mod/module.prop");
+  for (const l of ["en", "ru", "zh"]) {
+    fs.writeFileSync(swProp, "id=play-detach\ndescription=old text\nversion=x\n");
+    let good = false;
+    if (I && typeof I.saveCommand === "function") {
+      const cmd = I.saveCommand(l).split(I.moddir).join(`${sw}/mod`).split(I.dataDir).join(`${sw}/data`);
+      const r = cp.spawnSync("sh", ["-c", cmd], { cwd: work, encoding: "utf8" });
+      good = r.status === 0 && fs.readFileSync(path.join(sw, "data/lang"), "utf8") === `${l}\n` &&
+        fs.readFileSync(swProp, "utf8") === `id=play-detach\ndescription=${STR[l].module_description}\nversion=x\n`;
+    }
+    check(`language save (${l}): the language file and the description line written, the rest kept`, good);
+  }
+
   // The installers the WebUI lists as never auto-detached are the ones the
   // command line skips (RESTORERS in module/play-detach)
   const cli = fs.readFileSync(path.join(root, "module/play-detach"), "utf8");
@@ -316,6 +334,20 @@ async function main() {
   await reload();
   check("reloadList: the list cannot be read, the shown marks stay",
     listApps.get("com.example.a").detached && listApps.has("com.example.gone"));
+
+  // loadAutoLog: the log of automatically detached apps comes from play-detach autolog
+  const autoCmds = [];
+  const autoLoad = new Function(
+    "exec", "CLI", "lines", "AUTO_LOG",
+    [constLine("PKG_RE"), "let autoLog = [];", fn("loadAutoLog"), "return { loadAutoLog, get: () => autoLog };"].join("\n")
+  )(
+    async (cmd) => (autoCmds.push(cmd), { errno: 0, stdout: "1700000000 com.example.a\n1700000100 skip 7\nnot a line\n", stderr: "" }),
+    "CLI", (x) => x.split("\n").map((l) => l.trim()).filter(Boolean), "/data/adb/play-detach/auto.log"
+  );
+  await autoLoad.loadAutoLog();
+  check("loadAutoLog: the log is read with play-detach autolog", autoCmds.join() === "CLI autolog");
+  check("loadAutoLog: an app entry and a skip entry, other lines left out",
+    JSON.stringify(autoLoad.get()) === JSON.stringify([{ time: 1700000000, pkg: "com.example.a" }, { time: 1700000100, skip: 7 }]));
 
   // restore: "Restored N" only when the restored list could be read
   const toasts = [];
