@@ -25,6 +25,7 @@
 ### Fork fixes
 
 - When the log of automatically detached apps cannot be read, the WebUI keeps what it showed instead of emptying "Detached automatically"; after Clear, nothing of a cleared log stays on screen
+- When the saved self-check result cannot be read, `play-detach status` no longer writes "unknown" over it, so a stored failure is not lost
 
 ## v1.5.2
 

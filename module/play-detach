@@ -636,7 +636,9 @@ read_status() {
     h=
     a=0
     if [ -f "$HOOK_FILE" ]; then
-        for kv in $(cat "$HOOK_FILE"); do
+        # a stored result that cannot be read is not written over
+        hf=$(cat "$HOOK_FILE") || return 0
+        for kv in $hf; do
             case "$kv" in
                 hook=*) h=${kv#hook=} ;;
                 api=*) a=${kv#api=} ;;

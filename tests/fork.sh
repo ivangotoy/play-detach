@@ -237,6 +237,24 @@ pd help
 check "help: autoskip list is named" grep -qF 'autoskip [list|add|remove <installer>]' "$C/out"
 
 # ---------------------------------------------------------------------------
+# A saved self-check result that cannot be read is not written over
+# (cat is built into mksh: a cat on PATH cannot fail there)
+# ---------------------------------------------------------------------------
+
+fresh
+rm -f "$LOGSTUB"
+echo "loaded=946000000 packages=1" >"$PD_DATA_DIR/status"
+echo "hook=plt api=0 at=946000000" >"$PD_DATA_DIR/hook"
+failing fail-hookcat cat "$PD_DATA_DIR/hook"
+case "$("$SH" -c 'command -v cat')" in
+    /*)
+        PATH="$STUBS/fail-hookcat:$PATH" PD_PROC=$C/noproc pd status
+        check "status, unreadable hook file: the saved result stays" grep -qx "hook=plt api=0 at=946000000" "$PD_DATA_DIR/hook"
+        ;;
+    *) skipped "status, unreadable hook file (cat is a shell builtin)" ;;
+esac
+
+# ---------------------------------------------------------------------------
 # restore without a file and no play-detach-backup.txt: the error names the
 # automatic backup when there is one (nothing is restored, the list stays)
 # ---------------------------------------------------------------------------
