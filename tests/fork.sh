@@ -237,21 +237,40 @@ pd help
 check "help: autoskip list is named" grep -qF 'autoskip [list|add|remove <installer>]' "$C/out"
 
 # ---------------------------------------------------------------------------
-# A saved self-check result that cannot be read is not written over
+# status: a file it reads that exists but cannot be read gives exit 1 with
+# the error, every key is still printed; a saved self-check result that
+# cannot be read is not written over
 # (cat is built into mksh: a cat on PATH cannot fail there)
 # ---------------------------------------------------------------------------
 
+status_keys() { [ "$(grep -c '^[a-z_]*=' "$C/out")" = 16 ] && grep -qx detached=0 "$C/out"; }
 fresh
 rm -f "$LOGSTUB"
+pd add com.example.app
 echo "loaded=946000000 packages=1" >"$PD_DATA_DIR/status"
 echo "hook=plt api=0 at=946000000" >"$PD_DATA_DIR/hook"
+failing fail-listtr tr
+PATH="$STUBS/fail-listtr:$PATH" PD_PROC=$C/noproc pd status
+check "status, unreadable list: exit 1, the error" \
+    sh -c '[ "$1" = 1 ] && grep -qxF "Error: cannot read $2/detach.list" "$3"' sh $? "$PD_DATA_DIR" "$C/err"
+check "status, unreadable list: every key, detached=0" status_keys
+PD_PROC=$C/noproc pd status
+check "status, all files readable: exit 0" [ $? = 0 ]
 failing fail-hookcat cat "$PD_DATA_DIR/hook"
+failing fail-statuscat cat "$PD_DATA_DIR/status"
 case "$("$SH" -c 'command -v cat')" in
     /*)
         PATH="$STUBS/fail-hookcat:$PATH" PD_PROC=$C/noproc pd status
+        check "status, unreadable hook file: exit 1, the error" \
+            sh -c '[ "$1" = 1 ] && grep -qxF "Error: cannot read $2/hook" "$3"' sh $? "$PD_DATA_DIR" "$C/err"
+        check "status, unreadable hook file: hook=unknown" grep -qx hook=unknown "$C/out"
         check "status, unreadable hook file: the saved result stays" grep -qx "hook=plt api=0 at=946000000" "$PD_DATA_DIR/hook"
+        PATH="$STUBS/fail-statuscat:$PATH" PD_PROC=$C/noproc pd status
+        check "status, unreadable status file: exit 1, the error" \
+            sh -c '[ "$1" = 1 ] && grep -qxF "Error: cannot read $2/status" "$3"' sh $? "$PD_DATA_DIR" "$C/err"
+        check "status, unreadable status file: loaded=0" grep -qx loaded=0 "$C/out"
         ;;
-    *) skipped "status, unreadable hook file (cat is a shell builtin)" ;;
+    *) skipped "status, unreadable hook or status file (cat is a shell builtin)" ;;
 esac
 
 # ---------------------------------------------------------------------------

@@ -622,8 +622,14 @@ read_status() {
     packages=0
     hook=unknown
     api=0
+    read_failed=
     [ -f "$DATA_DIR/status" ] || return 0
-    for kv in $(cat "$DATA_DIR/status"); do
+    sf=$(cat "$DATA_DIR/status") || {
+        echo "Error: cannot read $DATA_DIR/status" >&2
+        read_failed=1
+        return 0
+    }
+    for kv in $sf; do
         case "$kv" in
             loaded=*) loaded=${kv#loaded=} ;;
             packages=*) packages=${kv#packages=} ;;
@@ -637,7 +643,11 @@ read_status() {
     a=0
     if [ -f "$HOOK_FILE" ]; then
         # a stored result that cannot be read is not written over
-        hf=$(cat "$HOOK_FILE") || return 0
+        hf=$(cat "$HOOK_FILE") || {
+            echo "Error: cannot read $HOOK_FILE" >&2
+            read_failed=1
+            return 0
+        }
         for kv in $hf; do
             case "$kv" in
                 hook=*) h=${kv#hook=} ;;
@@ -1049,7 +1059,9 @@ $p
         read_status
         read_store
         list_time=$(stat -c %Y "$LIST" 2>/dev/null || echo 0)
-        count=$(read_list | wc -l)
+        pkgs=$(read_list) || read_failed=1
+        count=0
+        [ -z "$pkgs" ] || count=$(lines_of "$pkgs" | wc -l)
         read -r up _ </proc/uptime
         boot=$(($(date +%s) - ${up%.*}))
         started=$(store_started)
@@ -1091,6 +1103,8 @@ $p
         else
             echo "The list changed, it applies when the Play Store opens."
         fi
+        # a file that exists but cannot be read (the error is on stderr)
+        [ -z "$read_failed" ] || exit 1
         ;;
     backup)
         file="${1:-$(backup_dir)/play-detach-backup.txt}"
