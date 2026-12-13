@@ -250,11 +250,27 @@ async function main() {
     if (I && typeof I.saveCommand === "function") {
       const cmd = I.saveCommand(l).split(I.moddir).join(`${sw}/mod`).split(I.dataDir).join(`${sw}/data`);
       const r = cp.spawnSync("sh", ["-c", cmd], { cwd: work, encoding: "utf8" });
-      good = r.status === 0 && fs.readFileSync(path.join(sw, "data/lang"), "utf8") === `${l}\n` &&
+      const langOut = path.join(sw, "data/lang");
+      good = r.status === 0 && fs.existsSync(langOut) && fs.readFileSync(langOut, "utf8") === `${l}\n` &&
         fs.readFileSync(swProp, "utf8") === `id=play-detach\ndescription=${STR[l].module_description}\nversion=x\n`;
     }
     check(`language save (${l}): the language file and the description line written, the rest kept`, good);
   }
+  // both pages send that command when a language is chosen
+  const saveI18N = { lang: "en", set(l) { this.lang = l; }, saveCommand: (l) => `SAVE ${l}` };
+  const sent = [];
+  const saveLang = new Function("exec", "I18N", [fn("saveLang"), "return saveLang;"].join("\n"))(async (c) => sent.push(c), saveI18N);
+  await saveLang("ru");
+  check("language save: the main page sends the command of i18n.js", sent.join() === "SAVE ru");
+  const helpSrc = fs.readFileSync(path.join(root, "module/webroot/help.js"), "utf8");
+  const hs = helpSrc.search(/^function chooseLang\(/m);
+  const he = helpSrc.indexOf("\n}\n", hs);
+  const helpSent = [];
+  const helpWin = { scrollTo() {}, ksu: { exec: (c) => helpSent.push(c) } };
+  if (hs >= 0 && he > hs) {
+    new Function("I18N", "showLang", "window", `${helpSrc.slice(hs, he + 2)}\nreturn chooseLang;`)(saveI18N, () => {}, helpWin)("zh");
+  }
+  check("language save: the help page sends the command of i18n.js", helpSent.join() === "SAVE zh");
 
   // The installers the WebUI lists as never auto-detached are the ones the
   // command line skips (RESTORERS in module/play-detach)
@@ -468,6 +484,32 @@ async function main() {
     await pending;
     check(`askClear (${kind}): cleared, the log cannot be read again, nothing of it is shown`, clr[kind]().length === 0);
   }
+
+  // The confirm sheet: ask() with a second choice shows it and its button runs
+  // that choice; without one the button is hidden and runs nothing
+  const confirmSrc = (() => {
+    const a = src.indexOf('  const confirm = $("confirm");');
+    const b = src.indexOf("\n  };\n", a);
+    const c = src.indexOf('  $("confirm-yes").addEventListener("click"');
+    const alt = src.indexOf('  $("confirm-alt").addEventListener("click"', c);
+    const d = src.indexOf("\n  });\n", alt);
+    if (a < 0 || b < 0 || c < 0 || alt < 0 || d < 0) throw new Error("app.js: the confirm sheet code not found");
+    return `${src.slice(a, b + 5)}\n${src.slice(c, d + 6)}`;
+  })();
+  const cfEls = {};
+  const cf$ = (id) => (cfEls[id] ||= { hidden: true, textContent: "", on: {}, addEventListener(ev, h) { this.on[ev] = h; } });
+  const ask = new Function("$", `${confirmSrc}\nreturn ask;`)(cf$);
+  const ran = [];
+  ask("title", "text", "yes", () => ran.push("yes"), ["second", () => ran.push("alt")]);
+  check("confirm: a second choice is shown with its label", cfEls["confirm-alt"].hidden === false && cfEls["confirm-alt"].textContent === "second");
+  cfEls["confirm-alt"].on.click();
+  check("confirm: the second choice's button runs it and closes the sheet", ran.join() === "alt" && cfEls.confirm.hidden === true);
+  ran.length = 0;
+  ask("title", "text", "yes", () => ran.push("yes"));
+  check("confirm: without a second choice its button is hidden", cfEls["confirm-alt"].hidden === true);
+  cfEls["confirm-alt"].on.click();
+  cfEls["confirm-yes"].on.click();
+  check("confirm: without a second choice its button runs nothing, yes runs the action", ran.join() === "yes");
 
   // renderSettings: the lines of the self-check in Status and settings
   const sheetLines = (stv) => {
