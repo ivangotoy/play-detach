@@ -1,5 +1,5 @@
-// Host test of the detach core in src/zygisk/main.cpp, called by tests/fork.sh.
-// tests/fork.sh copies the list parser (parseList, isDetached, countEntries) and
+// Host test of the detach core in src/zygisk/main.cpp, called by tests/run.sh.
+// tests/run.sh copies the list parser (parseList, isDetached, countEntries) and
 // the binder check (ParcelReader, maybeDetach) with the constants and globals
 // they use out of the real main.cpp into detach_functions.inc (no Android
 // headers needed) and builds this file with the host compiler: native_detach

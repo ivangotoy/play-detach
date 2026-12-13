@@ -1,5 +1,5 @@
-// Host test of the companion in src/zygisk/main.cpp, called by tests/fork.sh.
-// tests/fork.sh copies readAll, writeAll, countEntries, writeStatus, the uid
+// Host test of the companion in src/zygisk/main.cpp, called by tests/run.sh.
+// tests/run.sh copies readAll, writeAll, countEntries, writeStatus, the uid
 // check and companionHandler out of the real main.cpp into
 // companion_functions.inc (no Android headers needed) and builds this file
 // with the host compiler: native_companion <scratch folder>
