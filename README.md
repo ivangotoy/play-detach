@@ -136,3 +136,5 @@ openssl pkeyutl -verify -pubin -inkey release-signing.pub -rawin -in play-detach
 ```
 
 It prints `Signature Verified Successfully` for a zip that was not changed. Root managers do not check this signature when they install a module; the check is by hand only.
+
+The fork's own tests run as part of `sh tests/run.sh`: it ends by sourcing `tests/fork.sh`, which checks the release pipeline (`.forgejo/`, `tests/release.sh`), the build being reproducible, and a few fork changes of the command and the WebUI. `tests/release.sh` drives the release script against a fake forge and needs bash, git, python3, unzip and sha256sum; it is skipped when one is missing. `TMPDIR` sets where the scratch folder is made, `PD_TEST_KEEP=1` keeps it, and `PD_TEST_STUBS` sets the folder of the stub commands. Every release build runs `SH=bash sh tests/run.sh` first (`.forgejo/module-ci.conf`), and one failing check stops the release.
