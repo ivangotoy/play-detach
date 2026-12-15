@@ -137,6 +137,8 @@ if [ -n "\${CURL_STATE:-}" ]; then
         "$REAL_GIT" "\$@"
         exit 1
     fi
+    # push-refused: every push is refused and nothing lands
+    [ "\${1:-}" != push ] || [ ! -e "\$CURL_STATE/push-refused" ] || exit 1
 fi
 exec "$REAL_GIT" "\$@"
 EOF
@@ -195,6 +197,7 @@ EOF2
     fi
     [ -z "${RELEASES:-}" ] || printf '%s' "$RELEASES" >"$d/state/releases.json"
     [ -z "${PUSH_LOST:-}" ] || : >"$d/state/push-lost"
+    [ -z "${PUSH_REFUSED:-}" ] || : >"$d/state/push-refused"
     # PLANT_SRC: the build leaves a source-sha file naming another commit (the build merges
     # nothing and the release reads no sha from it)
     [ -z "${PLANT_SRC:-}" ] || printf '%s\n%s\n' "$PLANT_SRC" "$PLANT_SRC" >"$d/src/.ci-out/src"
@@ -274,6 +277,12 @@ check "release, update.json push landed with its reply lost: exit 0, one update.
     sh -c '[ "$1" = 0 ] && [ "$(git --git-dir="$2" rev-list --count main)" = 2 ] && grep -q "push of update.json refused (attempt 1 of 5)" "$3"' \
     sh "$RC" "$D/forge/$REPOSITORY.git" "$D/log"
 check "release, update.json push landed with its reply lost: update.json names the release" [ "$(main_feed_vc)" = 5 ]
+# every push of the update.json commit is refused: five attempts, then the release fails on that
+PUSH_REFUSED=1 release_case pushrefused v1.0
+check "release, every update.json push refused: exit 1 after five attempts, main unchanged" \
+    sh -c '[ "$1" = 1 ] && grep -q "push of update.json failed" "$3" && [ "$(grep -c "push of update.json refused (attempt [1-5] of 5)" "$3")" = 5 ] &&
+        [ "$(grep -c "push of update.json refused" "$3")" = 5 ] && [ "$(git --git-dir="$2" rev-list --count main)" = 1 ]' \
+    sh "$RC" "$D/forge/$REPOSITORY.git" "$D/log"
 
 # The release is of the dispatched commit: a source sha the build leaves is not read
 PLANT_SRC=0123456789abcdef0123456789abcdef01234567 release_case plantsrc v1.0
