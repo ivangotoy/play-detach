@@ -278,8 +278,9 @@ trim_history() {
 # Replaces the list with stdin (sorted, unique) using an atomic rename, so the
 # Play Store never reads a half-written file. $1 = who changed it (user, auto,
 # import, restore), kept in the history. With $2 = merge the current list is
-# added to stdin here, where a failed read stops the write. Callers hold
-# list_lock and must check the result: in a pipeline die only ends this
+# added to stdin here, where a failed read stops the write. Returns 3 when the
+# new list is the same as the current one: nothing is written. Callers hold
+# list_lock and pass the result to applied: in a pipeline die only ends this
 # function's subshell.
 write_list() {
     mkdir -p "$DATA_DIR" || die "cannot create $DATA_DIR"
@@ -301,6 +302,12 @@ write_list() {
         rm -f "$tmp"
         die "too many packages: $2 (the Play Store side reads at most $MAX_PKGS, 64 KB)"
     fi
+    # The same list as now: the file, the history and the Play Store stay as
+    # they are (a new file time would make the list look not loaded yet)
+    if [ -f "$LIST" ] && cmp -s "$tmp" "$LIST"; then
+        rm -f "$tmp"
+        return 3
+    fi
     # Old list vs new one, before the new one replaces it
     if [ -f "$LIST" ]; then log_changes "$1" "$LIST" "$tmp"; else log_changes "$1" /dev/null "$tmp"; fi
     chmod 600 "$tmp"
@@ -308,6 +315,20 @@ write_list() {
         rm -f "$tmp"
         die "cannot update $LIST"
     }
+}
+
+# applied <status of write_list> [nobackup]: after a change of the list, the
+# automatic backup and a Play Store restart; a list that came out the same
+# (3) needs neither; any other status ends the command
+applied() {
+    case "$1" in
+        0)
+            [ "$2" = nobackup ] || auto_backup
+            restart_store
+            ;;
+        3) ;;
+        *) exit 1 ;;
+    esac
 }
 
 # A Play-Detach that is a link is not the installer's folder: not used.
@@ -826,12 +847,13 @@ $what "*) echo "$ts $what" ;; esac ;;
     # scan tries again
     if [ -n "$detach" ]; then
         # shellcheck disable=SC2086 # $found is a list of checked package names
-        printf '%s\n' $found | write_list auto merge || {
+        printf '%s\n' $found | write_list auto merge
+        wl=$?
+        [ "$wl" = 0 ] || [ "$wl" = 3 ] || {
             rm -f "$SEEN.tmp.$$"
             return 1
         }
-        auto_backup
-        restart_store
+        applied "$wl"
     fi
     if cmp -s "$SEEN.tmp.$$" "$SEEN"; then
         rm -f "$SEEN.tmp.$$"
@@ -991,9 +1013,8 @@ case "$cmd" in
         check_pkgs "$@"
         list_lock
         before=$(read_list) || exit 1
-        printf '%s\n' "$@" | write_list user merge || exit 1
-        auto_backup
-        restart_store
+        printf '%s\n' "$@" | write_list user merge
+        applied $?
         for p in "$@"; do
             case "
 $before
@@ -1015,9 +1036,8 @@ $p
             current=$(printf '%s\n' "$current" | grep -vxF "$p")
             [ $? -lt 2 ] || die "cannot read $LIST" # 1 = no line left
         done
-        { [ -z "$current" ] || printf '%s\n' "$current"; } | write_list user || exit 1
-        auto_backup
-        restart_store
+        { [ -z "$current" ] || printf '%s\n' "$current"; } | write_list user
+        applied $?
         for p in "$@"; do
             case "
 $before
@@ -1032,15 +1052,14 @@ $p
     set)
         check_pkgs "$@"
         list_lock
-        if [ $# -gt 0 ]; then printf '%s\n' "$@"; else :; fi | write_list user || exit 1
-        auto_backup
-        restart_store
+        if [ $# -gt 0 ]; then printf '%s\n' "$@"; else :; fi | write_list user
+        applied $?
         echo "Detached $# package(s)"
         ;;
     clear)
         list_lock
-        : | write_list user || exit 1
-        restart_store
+        : | write_list user
+        applied $? nobackup
         echo "All apps re-attached"
         ;;
     import)
@@ -1049,9 +1068,8 @@ $p
         pkgs=$(read_pkg_file "$1") || exit 1
         [ -n "$pkgs" ] || die "no packages in $1"
         list_lock
-        printf '%s\n' "$pkgs" | write_list import merge || exit 1
-        auto_backup
-        restart_store
+        printf '%s\n' "$pkgs" | write_list import merge
+        applied $?
         echo "Imported $(printf '%s\n' "$pkgs" | wc -l) package(s)"
         ;;
     status)
@@ -1122,9 +1140,8 @@ $p
         fi
         pkgs=$(read_pkg_file "$file") || exit 1
         list_lock
-        { [ -z "$pkgs" ] || printf '%s\n' "$pkgs"; } | write_list restore || exit 1
-        auto_backup
-        restart_store
+        { [ -z "$pkgs" ] || printf '%s\n' "$pkgs"; } | write_list restore
+        applied $?
         echo "Restored $(read_list | wc -l) package(s) from $file"
         ;;
     autobackup)

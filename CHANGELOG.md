@@ -21,6 +21,7 @@
 - Restore in the WebUI can also add the apps of a backup to your list instead of replacing it (Add to list, as `play-detach import` does)
 - New command `play-detach version` shows the installed version of the module
 - `build.sh` packs the same files into the same zip bytes (fixed times and modes, names in order); the Zygisk library itself can still differ between build folders
+- A command that leaves the list as it is (`add` of an app that is already detached, `remove` of one that is not on the list, `set`, `import` or `restore` of the same list, `clear` of an empty list) no longer restarts the Play Store or rewrites the list, so the status line stays as it was instead of turning orange
 
 ### Fork fixes
 

@@ -392,6 +392,54 @@ check "version without a module.prop: exit 1 with an error naming it" \
     sh -c '[ "$1" = 1 ] && [ "$(cat "$2")" = "Error: cannot read the version from $3/module.prop" ]' sh $? "$C/err" "$C/noprop"
 
 # ---------------------------------------------------------------------------
+# A command that leaves the list as it is (add of a listed app, remove of an
+# unlisted one, set, import or restore of the same list, clear of an empty
+# list) writes no list file and no history, makes no automatic backup and
+# does not restart the Play Store; a real change still does all of that.
+# (restart_store runs am in the background: each check waits a second first)
+# ---------------------------------------------------------------------------
+
+fresh
+list_id() { stat -c %i.%Y "$PD_DATA_DIR/detach.list"; }
+pd add com.example.app com.example.two
+printf 'com.example.app\ncom.example.two\n' >"$C/same.txt"
+sleep 1
+id_before=$(list_id)
+hist_before=$(wc -l <"$PD_DATA_DIR/history.log")
+rm -f "$PD_STORAGE/Play-Detach/play-detach-auto.txt"
+: >"$WORK/calls.log"
+pd add com.example.app
+check "add of a listed app: exit 0, Already detached" \
+    sh -c '[ "$1" = 0 ] && [ "$(cat "$2")" = "Already detached: com.example.app" ]' sh $? "$C/out"
+pd remove com.example.other
+check "remove of an unlisted app: exit 0, Not on the list" \
+    sh -c '[ "$1" = 0 ] && [ "$(cat "$2")" = "Not on the list: com.example.other" ]' sh $? "$C/out"
+pd set com.example.two com.example.app
+check "set of the same list: exit 0" [ $? = 0 ]
+pd import "$C/same.txt"
+check "import of listed apps only: exit 0" [ $? = 0 ]
+pd restore "$C/same.txt"
+check "restore of the same list: exit 0, Restored 2" sh -c '[ "$1" = 0 ] && grep -q "^Restored 2 package(s)" "$2"' sh $? "$C/out"
+sleep 1
+check "unchanged list: the list file is not written again" [ "$(list_id)" = "$id_before" ]
+check "unchanged list: no history line" [ "$(wc -l <"$PD_DATA_DIR/history.log")" = "$hist_before" ]
+check "unchanged list: no automatic backup written" [ ! -e "$PD_STORAGE/Play-Detach/play-detach-auto.txt" ]
+check "unchanged list: the Play Store is not restarted" not grep -q '^am force-stop' "$WORK/calls.log"
+pd add com.example.new
+sleep 1
+check "a real change after them: written, backed up, the Play Store restarted" \
+    sh -c '[ "$(cat "$1")" != "$2" ] && [ -s "$3" ] && grep -q "^am force-stop com.android.vending" "$4"' \
+    sh "$PD_DATA_DIR/detach.list" "com.example.app
+com.example.two" "$PD_STORAGE/Play-Detach/play-detach-auto.txt" "$WORK/calls.log"
+fresh
+: >"$PD_DATA_DIR/detach.list"
+: >"$WORK/calls.log"
+pd clear
+sleep 1
+check "clear of an empty list: exit 0, no restart" \
+    sh -c '[ "$1" = 0 ] && grep -qx "All apps re-attached" "$2" && ! grep -q "^am force-stop" "$3"' sh $? "$C/out" "$WORK/calls.log"
+
+# ---------------------------------------------------------------------------
 # build.sh: two builds of the same files give the same zip bytes, also with
 # another umask and time zone (ndk-build is a stub that leaves a fixed library;
 # the real library is not built here)
