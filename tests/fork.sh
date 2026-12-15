@@ -440,6 +440,20 @@ check "clear of an empty list: exit 0, no restart" \
     sh -c '[ "$1" = 0 ] && grep -qx "All apps re-attached" "$2" && ! grep -q "^am force-stop" "$3"' sh $? "$C/out" "$WORK/calls.log"
 
 # ---------------------------------------------------------------------------
+# The list the WebUI copies as text (listText, written by tests/webui.js)
+# reads back with play-detach import
+# ---------------------------------------------------------------------------
+
+if have node; then
+    fresh
+    pd import "$WORK/webui/list-copy.txt"
+    check "webui: the copied list imports back with play-detach import" \
+        sh -c '[ "$1" = 0 ] && [ "$(cat "$2")" = "$(printf "com.android.sys\ncom.example.beta\ncom.example.gone")" ]' sh $? "$PD_DATA_DIR/detach.list"
+else
+    skipped "webui: the copied list imports back (no node)"
+fi
+
+# ---------------------------------------------------------------------------
 # build.sh: two builds of the same files give the same zip bytes, also with
 # another umask and time zone (ndk-build is a stub that leaves a fixed library;
 # the real library is not built here)

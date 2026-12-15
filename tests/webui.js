@@ -529,6 +529,108 @@ async function main() {
   lns = sheetLines({ ...base, ok: false, logError: "Error: root is required" });
   check("settings: status not read = no never-started line, the error is shown",
     !lns.includes("chk_never:") && lns.includes("Error: root is required"));
+
+  // The main list (fork rows). visibleApps: the tab, the Sideloaded filter and
+  // the search (label or package name) pick the apps; not installed come
+  // first, then detached, then by name in any case
+  const listOf = () => new Map([
+    ["com.example.zeta", { pkg: "com.example.zeta", label: "Zeta", system: false, installed: true, detached: false, sideloaded: true }],
+    ["com.example.alpha", { pkg: "com.example.alpha", label: "alpha", system: false, installed: true, detached: false, sideloaded: false }],
+    ["com.example.beta", { pkg: "com.example.beta", label: "Beta", system: false, installed: true, detached: true, sideloaded: false }],
+    ["com.example.gone", { pkg: "com.example.gone", label: "com.example.gone", system: false, installed: false, detached: true, sideloaded: false }],
+    ["com.android.sys", { pkg: "com.android.sys", label: "System One", system: true, installed: true, detached: true, sideloaded: false }],
+  ]);
+  const shownApps = (tabName, q, side) =>
+    new Function("apps", "tab", "query", "sideOnly", [fn("visibleApps"), "return visibleApps();"].join("\n"))(listOf(), tabName, q, side)
+      .map((a) => a.pkg).join(" ");
+  check("list: User apps, not installed first, then detached, then by name in any case",
+    shownApps("user", "", false) === "com.example.gone com.example.beta com.example.alpha com.example.zeta");
+  check("list: User apps with Sideloaded on shows only sideloaded apps", shownApps("user", "", true) === "com.example.zeta");
+  check("list: System apps", shownApps("system", "", false) === "com.android.sys");
+  check("list: Detached shows the detached apps of both kinds", shownApps("detached", "", true) === "com.example.gone com.example.beta com.android.sys");
+  check("list: the search finds a label in any case", shownApps("user", "ZET", false) === "com.example.zeta");
+  check("list: the search finds a package name", shownApps("user", "example.al", false) === "com.example.alpha");
+
+  // toggle: the switch shows the new state at once and goes back with the
+  // error when the command fails; a re-attached app that is not installed
+  // leaves the list
+  const tg = { sent: [], toasts: [], refreshed: 0, res: { errno: 0, stdout: "", stderr: "" } };
+  const tgApps = listOf();
+  const toggleFn = new Function(
+    "apps", "change", "CLI", "toast", "t", "updateCounts", "refreshStatus", [fn("toggle"), "return toggle;"].join("\n")
+  )(
+    tgApps, async (cmd) => (tg.sent.push(cmd), tg.res), "CLI", (msg, bad) => tg.toasts.push(`${bad ? "error" : "info"}:${msg}`),
+    (k, ...a) => `${k}:${a.join(",")}`, () => {}, () => tg.refreshed++
+  );
+  const tgRow = () => ({ on: null, removed: false, classList: { toggle(c, v) { if (c === "on") this.row.on = v; } }, remove() { this.removed = true; } });
+  const mkRow = () => { const r = tgRow(); r.classList.row = r; return r; };
+  let row = mkRow();
+  let box = { checked: true, disabled: false };
+  tg.res = { errno: 1, stdout: "", stderr: "Error: cannot write the list\n" };
+  await toggleFn(tgApps.get("com.example.alpha"), box, row);
+  check("toggle: a failed add puts the switch back and shows the error, the app stays attached",
+    tg.sent.pop() === "CLI add com.example.alpha" && box.checked === false && row.on === false && box.disabled === false &&
+    tgApps.get("com.example.alpha").detached === false && tg.toasts.pop() === "error:Error: cannot write the list" && tg.refreshed === 0);
+  tg.res = { errno: 0, stdout: "", stderr: "" };
+  row = mkRow();
+  box = { checked: true, disabled: false };
+  await toggleFn(tgApps.get("com.example.alpha"), box, row);
+  check("toggle: an add that works marks the app detached",
+    tgApps.get("com.example.alpha").detached === true && row.on === true && tg.toasts.pop() === "info:t_detached:alpha" && tg.refreshed === 1);
+  row = mkRow();
+  box = { checked: false, disabled: false };
+  await toggleFn(tgApps.get("com.example.gone"), box, row);
+  check("toggle: a re-attached app that is not installed leaves the list",
+    tg.sent.pop() === "CLI remove com.example.gone" && !tgApps.has("com.example.gone") && row.removed === true);
+  row = mkRow();
+  box = { checked: false, disabled: false };
+  await toggleFn(tgApps.get("com.example.beta"), box, row);
+  check("toggle: a re-attached installed app stays on the list", tgApps.get("com.example.beta").detached === false && row.removed === false);
+
+  // Several apps at once: one command for all of them; applySelected sends only
+  // the apps that change, removeGhosts the detached apps that are not installed
+  const bk = { sent: [], toasts: [], stopped: 0, res: { errno: 0, stdout: "", stderr: "" } };
+  const bkApps = listOf();
+  bkApps.set("com.example.ghost", { pkg: "com.example.ghost", label: "com.example.ghost", system: false, installed: false, detached: true });
+  const bkSel = new Set();
+  const many = new Function(
+    "apps", "change", "CLI", "toast", "t", "selected", "stopSelect", "refreshStatus", "render",
+    [fn("bulk"), fn("applySelected"), fn("removeGhosts"), "return { bulk, applySelected, removeGhosts };"].join("\n")
+  )(
+    bkApps, async (cmd) => (bk.sent.push(cmd), bk.res), "CLI", (msg, bad) => bk.toasts.push(`${bad ? "error" : "info"}:${msg}`),
+    (k, ...a) => `${k}:${a.join(",")}`, bkSel, () => bk.stopped++, () => {}, () => {}
+  );
+  check("bulk: no apps, no command", (await many.bulk([], true)) === true && bk.sent.length === 0);
+  ["com.example.alpha", "com.example.beta", "com.example.zeta", "com.example.unknown"].forEach((p) => bkSel.add(p));
+  bk.res = { errno: 1, stdout: "", stderr: "Error: cannot write the list" };
+  await many.applySelected(true);
+  check("applySelected: a failed command changes no mark and keeps the selection",
+    bk.sent.pop() === "CLI add com.example.alpha com.example.zeta" && !bkApps.get("com.example.alpha").detached &&
+    !bkApps.get("com.example.zeta").detached && bk.stopped === 0 && bk.toasts.pop() === "error:Error: cannot write the list");
+  bk.res = { errno: 0, stdout: "", stderr: "" };
+  await many.applySelected(true);
+  check("applySelected: only the selected apps that change are sent, then marked, the selection ends",
+    bk.sent.pop() === "CLI add com.example.alpha com.example.zeta" && bkApps.get("com.example.alpha").detached &&
+    bkApps.get("com.example.zeta").detached && bk.stopped === 1 && bk.toasts.pop() === "info:t_n_detached:2");
+  await many.removeGhosts();
+  check("removeGhosts: the detached apps that are not installed are removed with one command and leave the list",
+    bk.sent.pop() === "CLI remove com.example.gone com.example.ghost" && !bkApps.has("com.example.gone") &&
+    !bkApps.has("com.example.ghost") && bkApps.has("com.example.beta") && bk.toasts.pop() === "info:t_n_removed:2");
+  await many.bulk(["com.example.beta"], false);
+  check("bulk: a re-attached installed app stays on the list", bkApps.has("com.example.beta") && !bkApps.get("com.example.beta").detached);
+
+  // cleanName: the backup file name has no folder part and ends in .txt
+  const named = (v) => new Function("$", [fn("cleanName"), "return cleanName();"].join("\n"))(() => ({ value: v }));
+  check("cleanName: slashes and backslashes are removed, .txt is added", named(" ../a/b\\c ") === "..abc.txt");
+  check("cleanName: a name that ends in .txt in any case stays", named("list.TXT") === "list.TXT");
+  check("cleanName: an empty name or only slashes stays empty", named("  ") === "" && named("/\\") === "");
+
+  // listText: the copied list names the detached apps, sorted; tests/fork.sh
+  // imports the written copy with the real play-detach
+  const copied = new Function("apps", [fn("listText"), "return listText();"].join("\n"))(listOf());
+  check("listText: a header line and the detached apps, sorted",
+    copied.n === 3 && copied.text === "# Play Detach list, 3 package(s)\ncom.android.sys\ncom.example.beta\ncom.example.gone\n");
+  fs.writeFileSync(path.join(work, "list-copy.txt"), copied.text);
 }
 
 main().then(
