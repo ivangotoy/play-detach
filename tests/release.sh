@@ -384,12 +384,14 @@ SEED_FEED=$FEED5 RELEASES=$LIST release_case vcmax v1.0
 check "release, an older release with a higher versionCode: exit 0" [ "$RC" = 0 ]
 check "release, an older release with a higher versionCode: released one above the highest" released_vc 10
 # the body's lines this script writes are above its first empty line: a versionCode line in the
-# changelog text below it (LF or CRLF), or in a hand-made release's text, is not a release's
+# changelog text below it (LF or CRLF, also after a line of only blanks), or in a hand-made
+# release's text, is not a release's
 LIST=$(python3 -I -c '
 import json,sys
 body = json.load(open(sys.argv[1]))["body"]
 print(json.dumps([{"id": 3, "draft": False, "body": body + "\n\n### Fork fixes after v1.0-ci2\nversionCode 50"},
-                  {"id": 8, "draft": False, "body": "hand-made release\r\n\r\nversionCode 60"}]))' "$W/vcfeed/state/draft.json")
+                  {"id": 8, "draft": False, "body": "hand-made release\r\n\r\nversionCode 60"},
+                  {"id": 9, "draft": False, "body": "hand-made release\r\n \t\r\nversionCode 70"}]))' "$W/vcfeed/state/draft.json")
 SEED_FEED=$FEED5 RELEASES=$LIST release_case vcnotes v1.0
 check "release, a versionCode line in a body's changelog text (after its first blank line): exit 0" [ "$RC" = 0 ]
 check "release, a versionCode line in a body's changelog text (after its first blank line): not counted" released_vc 7
@@ -744,16 +746,18 @@ check "release: prop_get of a key on 40000 lines under pipefail: the first value
 
 # module-ci.sh notes() and the body lines after it, cut from the script and run in a release clone
 # whose update.json names the last release 1.0-ci4: the changelog section headed "... after 1.0-ci4"
-# as written (backticks, $, quotes, a versionCode line) after a blank line, not the older section or
+# as written (backticks, $, quotes, a versionCode line) after a blank line, not the older section,
+# not one after a longer version (1.0-ci40) or one where the dot is another character (1x0-ci4), not
 # what follows "---"; with no such section the body stays as it was
 NTD="$W/notes"
 rm -rf "$NTD"; mkdir -p "$NTD"; git init -q "$NTD"
 printf '%s\n' '{"version": "1.0-ci4", "versionCode": 5}' > "$NTD/u.json"
-printf '%s\n' '# Changelog' '' '### Fork fixes after 1.0-ci3' '' '* an older fix' '' '### Fork fixes after 1.0-ci4' '' \
+printf '%s\n' '# Changelog' '' '### Fork fixes after 1.0-ci3' '' '* an older fix' '' '### Fork fixes after 1.0-ci40' '' '* a later release' '' \
+    '### Fork fixes after 1x0-ci4' '' '* another version' '' '### Fork fixes after 1.0-ci4' '' \
     '* a `ctl.sh` fix for $HOME "quoted"' 'versionCode 9999' '' '---' '' '## 0.9' '' '* upstream text' > "$NTD/CL.md"
 (cd "$NTD" && git add -A && git -c user.name=t -c user.email=t@example.invalid -c commit.gpgsign=false commit -qm c)
 nt_prog='/^notes() {/,/^\[ -z "$NOTES" \] || BODY=/p'
-nt_run() { (cd "$NTD" && CHANGELOG_PATH=CL.md UPDATE_JSON_PATH=u.json SRC_SHA="$(git rev-parse HEAD)" BODY="$(printf 'Built by module-release #1.\nversionCode 6')" \
+nt_run() { (cd "${NT_DIR:-$NTD}" && CHANGELOG_PATH=CL.md UPDATE_JSON_PATH=u.json SRC_SHA="$(git rev-parse "${NT_SRC:-HEAD}")" BODY="$(printf 'Built by module-release #1.\nversionCode 6')" \
     bash -c 'set -euo pipefail; eval "$(sed -n "$2" "$1")"; printf "%s" "$BODY"' _ "$ROOT/.forgejo/module-ci.sh" "$nt_prog" 2>&1); }
 nt_got=$(nt_run)
 nt_want=$(printf '%s\n' 'Built by module-release #1.' 'versionCode 6' '' '### Fork fixes after 1.0-ci4' '' '* a `ctl.sh` fix for $HOME "quoted"' 'versionCode 9999')
@@ -761,5 +765,21 @@ printf '%s\n' '{"version": "1.0-ci5", "versionCode": 6}' > "$NTD/u.json"
 (cd "$NTD" && git add -A && git -c user.name=t -c user.email=t@example.invalid -c commit.gpgsign=false commit -qm c)
 nt_none=$(nt_run)
 nt_none_want=$(printf 'Built by module-release #1.\nversionCode 6')
+# the last release is the one main's tip names (1.0-ci5 now), not the dispatched commit's update.json
+# (the first commit, 1.0-ci4): no section, although the dispatched commit's changelog has one after 1.0-ci4
+nt_old=$(NT_SRC=HEAD~1 nt_run)
+# a section longer than the cap: cut to at most 60000 characters (JSON-escaped), from its start
+NTB="$W/notes-big"
+rm -rf "$NTB"; mkdir -p "$NTB"; git init -q "$NTB"
+printf '%s\n' '{"version": "2.0-ci1", "versionCode": 7}' > "$NTB/u.json"
+{ printf '%s\n' '### Fork fixes after 2.0-ci1' ''; head -c 70000 /dev/zero | tr '\0' a; echo; } > "$NTB/CL.md"
+(cd "$NTB" && git add -A && git -c user.name=t -c user.email=t@example.invalid -c commit.gpgsign=false commit -qm c)
+nt_big=$(NT_DIR=$NTB nt_run)
 check "release body: the changelog section after the last release, as written, after a blank line; not the older one or what follows ---" [ "$nt_got" = "$nt_want" ]
 check "release body: no changelog section after the last release: the body as it was" [ "$nt_none" = "$nt_none_want" ]
+check "release body: the last release is read from main's tip, not from the dispatched commit" [ "$nt_old" = "$nt_none_want" ]
+check "release body: a section over the cap is cut to at most 60000 characters from its start" \
+    python3 -I -c 'import sys
+b = sys.argv[1]; head, sep, notes = b.partition("\n\n")
+want = "### Fork fixes after 2.0-ci1\n\n" + "a" * 70000
+sys.exit(0 if sep and 59000 < len(notes) <= 60000 and want.startswith(notes) else 1)' "$nt_big"
