@@ -439,7 +439,7 @@ rc=$?
 sleep 1
 check "clear of an empty list: exit 0, no restart" \
     sh -c '[ "$1" = 0 ] && grep -qx "All apps re-attached" "$2" && ! grep -q "^am force-stop" "$3"' sh $rc "$C/out" "$WORK/calls.log"
-pd add com.example.app
+echo com.example.app >"$PD_DATA_DIR/detach.list"
 : >"$WORK/calls.log"
 pd clear
 rc=$?
