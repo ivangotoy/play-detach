@@ -435,9 +435,48 @@ fresh
 : >"$PD_DATA_DIR/detach.list"
 : >"$WORK/calls.log"
 pd clear
+rc=$?
 sleep 1
 check "clear of an empty list: exit 0, no restart" \
-    sh -c '[ "$1" = 0 ] && grep -qx "All apps re-attached" "$2" && ! grep -q "^am force-stop" "$3"' sh $? "$C/out" "$WORK/calls.log"
+    sh -c '[ "$1" = 0 ] && grep -qx "All apps re-attached" "$2" && ! grep -q "^am force-stop" "$3"' sh $rc "$C/out" "$WORK/calls.log"
+pd add com.example.app
+: >"$WORK/calls.log"
+pd clear
+rc=$?
+sleep 1
+check "clear of a non-empty list: exit 0, emptied, the Play Store restarted" \
+    sh -c '[ "$1" = 0 ] && [ ! -s "$2" ] && grep -q "^am force-stop com.android.vending" "$3"' sh $rc "$PD_DATA_DIR/detach.list" "$WORK/calls.log"
+# A scan that detaches a new app backs up and restarts the Play Store. When
+# another command puts the same app on the list after the scan read it (here
+# a tr that runs for the auto-skip read, between that read and the list
+# lock), the list comes out the same: the app is remembered, no restart.
+fresh
+printf 'package:com.example.old  installer=com.android.vending\n' >"$PD_TEST_PM"
+pd autodetach on
+printf 'package:com.example.old  installer=com.android.vending\npackage:com.example.side  installer=com.google.android.packageinstaller\n' >"$PD_TEST_PM"
+: >"$WORK/calls.log"
+pd scan
+rc=$?
+sleep 1
+check "scan that detaches a new app: exit 0, backed up, the Play Store restarted" \
+    sh -c '[ "$1" = 0 ] && grep -qx com.example.side "$2" && grep -q "^am force-stop com.android.vending" "$3"' \
+    sh $rc "$PD_STORAGE/Play-Detach/play-detach-auto.txt" "$WORK/calls.log"
+fresh
+printf 'package:com.example.old  installer=com.android.vending\n' >"$PD_TEST_PM"
+pd autodetach on
+pd autoskip add com.example.inst
+printf 'package:com.example.old  installer=com.android.vending\npackage:com.example.side  installer=com.google.android.packageinstaller\n' >"$PD_TEST_PM"
+mkdir -p "$STUBS/race-tr"
+printf '#!/bin/sh\nif [ "$1" != -d ] && ! %s -qx com.example.side "$PD_DATA_DIR/detach.list" 2>/dev/null; then echo com.example.side >>"$PD_DATA_DIR/detach.list"; fi\nexec %s "$@"\n' \
+    "$(command -v grep)" "$(command -v tr)" >"$STUBS/race-tr/tr"
+"$REAL_CHMOD" 755 "$STUBS/race-tr/tr"
+: >"$WORK/calls.log"
+PATH="$STUBS/race-tr:$PATH" pd scan
+rc=$?
+sleep 1
+check "scan, the new app put on the list meanwhile: exit 0, remembered, no restart" \
+    sh -c '[ "$1" = 0 ] && grep -qx com.example.side "$2" && [ "$(cat "$3")" = com.example.side ] && ! grep -q "^am force-stop" "$4"' \
+    sh $rc "$PD_DATA_DIR/seen.list" "$PD_DATA_DIR/detach.list" "$WORK/calls.log"
 
 # ---------------------------------------------------------------------------
 # The list the WebUI copies as text (listText, written by tests/webui.js)
