@@ -125,6 +125,8 @@ Apache License 2.0，详见 `LICENSE`。
 
 ## 分支构建的签名
 
+本分支的构建发布在 https://git.digtvbg.com/ivangotoy/play-detach 的 Releases 页面上。从那里安装的模块从本分支（`.forgejo/update.json`）获取更新，而不是从“安装”一节链接的上游发布获取。
+
 本分支的每个发布 zip（从第一个签名的发布起）在 https://git.digtvbg.com/ivangotoy/play-detach 的 Releases 页面上都附有签名 `<zip>.sig`（Ed25519）。公钥是本仓库中的 `.forgejo/release-signing.pub`。手动检查下载的 zip（需要 OpenSSL 3 或更新版本）：
 
 ```sh
