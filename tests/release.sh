@@ -779,6 +779,10 @@ nt_none_want=$(printf 'Built by module-release #1.\nversionCode 6')
 # the warning the release log gets when no section is found (stderr, never in the body)
 nt_warn='WARNING: CL.md has no section headed "... after 1.0-ci5": the release text has no list of changes'
 nt_none=$(printf '%s\n' "$nt_none_all" | grep -vxF "$nt_warn")
+# the same with stdout and stderr apart: the warning goes to stderr only, the body on stdout is the plain one
+nt_sep_out=$(cd "$NTD" && CHANGELOG_PATH=CL.md UPDATE_JSON_PATH=u.json SRC_SHA="$(git rev-parse HEAD)" BODY="$(printf 'Built by module-release #1.\nversionCode 6')" \
+    bash -c 'set -euo pipefail; eval "$(sed -n "$2" "$1")"; printf "%s" "$BODY"' _ "$ROOT/.forgejo/module-ci.sh" "$nt_prog" 2>"$W/notes-stderr")
+nt_sep_rc=$?
 # the last release is the one main's tip names (1.0-ci5 now), not the dispatched commit's update.json
 # (the first commit, 1.0-ci4): no section, although the dispatched commit's changelog has one after 1.0-ci4
 nt_old=$(NT_SRC=HEAD~1 nt_run | grep -vxF "$nt_warn")
@@ -794,6 +798,8 @@ check "release body: no changelog section after the last release: the body as it
 check "release body: no changelog section after the last release: exit 0, one warning naming the version, not in the body" \
     sh -c '[ "$1" = 0 ] && [ "$(printf "%s\n" "$2" | grep -cxF "$3")" = 1 ] && [ "$(printf "%s\n" "$2" | grep -c "^WARNING")" = 1 ]' \
     sh "$nt_none_rc" "$nt_none_all" "$nt_warn"
+check "release body: no changelog section after the last release: the warning on stderr only, the body on stdout as it was" \
+    sh -c '[ "$1" = 0 ] && [ "$2" = "$3" ] && [ "$(cat "$4")" = "$5" ]' sh "$nt_sep_rc" "$nt_sep_out" "$nt_none_want" "$W/notes-stderr" "$nt_warn"
 check "release body: a changelog section after the last release: exit 0, no warning" \
     sh -c '[ "$1" = 0 ] && ! printf "%s\n" "$2" | grep -q "^WARNING"' sh "$nt_got_rc" "$nt_got"
 check "release body: the last release is read from main's tip, not from the dispatched commit" [ "$nt_old" = "$nt_none_want" ]
