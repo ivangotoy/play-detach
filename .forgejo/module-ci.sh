@@ -122,6 +122,26 @@ if [ "$MODE" = build ]; then
         UP_NAME="${UPSTREAM_URL#https://github.com/}"; UP_NAME="${UP_NAME%.git}"
         DESC="$UP_NAME@$UPSTREAM_BRANCH ${UP_SHA:0:12}"
     fi
+    # The runner's file-command files of this step (FORGEJO_/GITHUB_ ENV, PATH, OUTPUT, STATE,
+    # STEP_SUMMARY) are created mode 0666, and what they hold after the step becomes environment and
+    # PATH of the next steps: the Release step would get what the build user writes there (BASH_ENV,
+    # a PATH entry). They lose write for group and other before the build and must be unchanged after
+    # it; a step without a named ENV and PATH file is not a runner step this script knows: refused.
+    fc_files=() fc_marks=() fc_env="" fc_path=""
+    for fc_k in ENV PATH OUTPUT STATE STEP_SUMMARY; do
+        for fc_p in FORGEJO GITHUB; do
+            fc_n="${fc_p}_$fc_k"; fc_f="${!fc_n:-}"
+            [ -n "$fc_f" ] || continue
+            [ -f "$fc_f" ] && [ ! -L "$fc_f" ] || die "$fc_n names no regular file: $fc_f"
+            case "$fc_k" in ENV) fc_env=1 ;; PATH) fc_path=1 ;; esac
+            fc_seen=""
+            for fc_x in ${fc_files[@]+"${fc_files[@]}"}; do [ "$fc_x" != "$fc_f" ] || fc_seen=1; done
+            [ -z "$fc_seen" ] || continue
+            chmod go-w "$fc_f" || die "cannot take write access to $fc_f from the build user"
+            fc_files+=("$fc_f"); fc_marks+=("$(stat -c '%d:%i:%u:%a' "$fc_f") $(sha "$fc_f")")
+        done
+    done
+    [ -n "$fc_env" ] && [ -n "$fc_path" ] || die "FORGEJO_ENV/GITHUB_ENV or FORGEJO_PATH/GITHUB_PATH is not set: not a runner step"
     mkdir -p "$WORK/.ci-home"
     chown -R "$BUILD_UID:$BUILD_UID" "$WORK" "$OUT"
     log "building $BASE_SHA as uid $BUILD_UID"
@@ -151,6 +171,17 @@ if [ "$MODE" = build ]; then
     ) || build_rc=$?
     # nothing the build user started outlives the build, whether it failed or not
     setpriv --reuid="$BUILD_UID" --regid="$BUILD_UID" --clear-groups kill -9 -1 2>/dev/null || true
+    # a changed file-command file fails the step (the Release step then does not run); each changed
+    # one is emptied
+    fc_bad=""
+    for fc_i in "${!fc_files[@]}"; do
+        fc_f="${fc_files[$fc_i]}"
+        if [ ! -f "$fc_f" ] || [ -L "$fc_f" ] || [ "$(stat -c '%d:%i:%u:%a' "$fc_f") $(sha "$fc_f")" != "${fc_marks[$fc_i]}" ]; then
+            [ ! -f "$fc_f" ] || [ -L "$fc_f" ] || : > "$fc_f"
+            fc_bad="$fc_bad $fc_f"
+        fi
+    done
+    [ -z "$fc_bad" ] || die "the build changed the runner file(s)$fc_bad (the next steps would get what they hold)"
     [ "${build_rc:-0}" = 0 ] || die "build failed"
     # $OUT belongs to the build user: root follows no link in it (a planted link would make
     # root read or overwrite any file) and reads only a file with a single name

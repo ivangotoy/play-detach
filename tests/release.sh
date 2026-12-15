@@ -480,6 +480,21 @@ EOF2
 printf '#!/bin/sh\nexit 0\n' >"$STUBS/chown"
 chmod 755 "$STUBS/setpriv" "$STUBS/chown"
 
+# fc_setup <dir>: stand-ins for the runner's file-command files of a step (created 0666, as
+# forgejo-runner does; what they hold afterwards is applied to the next steps) in <dir>/act, and in
+# FC_ENV the FORGEJO_* and GITHUB_* names that point at them. NO_FC=1: no names (not a runner step).
+fc_setup() {
+    local f
+    FC_ENV=()
+    mkdir -p "$1/act"
+    for f in envs.txt pathcmd.txt outputcmd.txt statecmd.txt SUMMARY.md; do : >"$1/act/$f"; chmod 666 "$1/act/$f"; done
+    [ "${NO_FC:-}" = 1 ] && return 0
+    for p in FORGEJO GITHUB; do
+        FC_ENV+=("${p}_ENV=$1/act/envs.txt" "${p}_PATH=$1/act/pathcmd.txt" "${p}_OUTPUT=$1/act/outputcmd.txt" \
+            "${p}_STATE=$1/act/statecmd.txt" "${p}_STEP_SUMMARY=$1/act/SUMMARY.md")
+    done
+}
+
 # build_case <name> <body of build()> [NAME=value...]: V in the body is a
 # folder outside the build with a file "file" (content: precious) and a file
 # "secret"; NAME=value are extra variables in the environment of the build step
@@ -489,7 +504,7 @@ build_case() {
     rm -rf "$d"
     mkdir -p "$d/work/.forgejo" "$d/v"
     cp "$ROOT/.forgejo/module-ci.sh" "$d/work/.forgejo/module-ci.sh"
-    printf 'V=%s\nbuild() { %s; }\n' "$d/v" "$body" >"$d/work/.forgejo/module-ci.conf"
+    printf 'V=%s\nACT=%s\nbuild() { %s; }\n' "$d/v" "$d/act" "$body" >"$d/work/.forgejo/module-ci.conf"
     echo precious >"$d/v/file"
     echo "secret line" >"$d/v/secret"
     git -C "$d/work" init -q -b main
@@ -507,11 +522,12 @@ build_case() {
         fi
     fi
     : >"$d/setpriv.log"
+    fc_setup "$d"
     (
         cd "$d" &&
             PATH="$STUBS:$PATH" SETPRIV_LOG="$d/setpriv.log" SERVER_URL=https://forge.example.invalid REPOSITORY=$REPOSITORY \
                 BASE_SHA="$(git -C "$d/work" rev-parse HEAD)" \
-                env "$@" timeout 120 bash "$d/work/.forgejo/module-ci.sh" build "$d/work"
+                env ${FC_ENV[@]+"${FC_ENV[@]}"} "$@" timeout 120 bash "$d/work/.forgejo/module-ci.sh" build "$d/work"
     ) >"$d/log" 2>&1
     RC=$?
     D=$d
@@ -573,6 +589,40 @@ elif [ "$(PATH="$STUBS:$PATH" command -v setpriv)" = "$STUBS/setpriv" ]; then
     build_case outlink 'printf x >"$V/module.zip"; mv "$OUT" "$OUT.old"; ln -s "$V" "$OUT"'
     check "build, output folder replaced by a link: refused" [ "$RC" != 0 ]
     check "build, output folder replaced by a link: nothing written behind it" [ ! -e "$D/v/desc" ]
+    # the runner's file-command files of the Build step: what the build writes there would become
+    # environment and PATH of the Release step (it holds the token and the signing key)
+    build_case fctamper 'printf x >"$OUT/module.zip"; echo BASH_ENV=/planted >>"$ACT/envs.txt"; echo /planted >>"$ACT/pathcmd.txt"'
+    check "build, the build wrote the step's file-command files: refused, the files emptied" \
+        sh -c '[ "$1" != 0 ] && grep -q "the build changed the runner file(s) .*envs.txt .*pathcmd.txt" "$2/log" && [ ! -s "$2/act/envs.txt" ] && [ ! -s "$2/act/pathcmd.txt" ]' sh "$RC" "$D"
+    build_case fcclean 'printf x >"$OUT/module.zip"'
+    check "build, file-command files untouched: built, the files locked for group and other" \
+        sh -c '[ "$1" = 0 ] && [ "$(stat -c %a "$2/act/envs.txt")" = 644 ] && [ "$(stat -c %a "$2/act/pathcmd.txt")" = 644 ]' sh "$RC" "$D"
+    NO_FC=1 build_case fcnone 'printf x >"$OUT/module.zip"'
+    check "build, no ENV or PATH file-command file named: refused, build() not run" \
+        sh -c '[ "$1" != 0 ] && grep -q "is not set: not a runner step" "$2/log" && [ ! -e "$2/work/.ci-out/module.zip" ]' sh "$RC" "$D"
+    # The same with the real uid drop (real setpriv and chown; the tester is root in this container):
+    # the build user cannot write the 0666 stand-ins at all. A folder under /tmp, which every uid
+    # can pass through. SHARED stands for a runner cache mount owned by the host user (uid 1000).
+    if [ "$(id -u)" = 0 ]; then
+        d=$(mktemp -d /tmp/pd-realuid.XXXXXX) && chmod 755 "$d"
+        mkdir -p "$d/work/.forgejo" "$d/shared"
+        chown 1000:1000 "$d/shared" && chmod 755 "$d/shared"
+        cp "$ROOT/.forgejo/module-ci.sh" "$d/work/.forgejo/module-ci.sh"
+        printf 'ACT=%s\nSHARED=%s\nbuild() { %s; }\n' "$d/act" "$d/shared" \
+            'id -u >"$OUT/uid"; env >"$OUT/env.build"; (echo BASH_ENV=/planted >>"$ACT/envs.txt") 2>/dev/null && echo yes >"$OUT/wrote-env"; (true >"$SHARED/probe") 2>/dev/null && echo yes >"$OUT/wrote-shared"; printf x >"$OUT/module.zip"' \
+            >"$d/work/.forgejo/module-ci.conf"
+        git -C "$d/work" init -q -b main && git -C "$d/work" add -A && git -C "$d/work" commit -qm seed
+        fc_setup "$d"
+        (cd "$d" && SERVER_URL=https://forge.example.invalid REPOSITORY=$REPOSITORY BASE_SHA="$(git -C "$d/work" rev-parse HEAD)" \
+            env ${FC_ENV[@]+"${FC_ENV[@]}"} timeout 120 bash "$d/work/.forgejo/module-ci.sh" build "$d/work") >"$d/log" 2>&1
+        RC=$?
+        check "build, real uid drop: the build user cannot write the step's file-command files, they stay empty, built" \
+            sh -c '[ "$1" = 0 ] && [ -f "$2/work/.ci-out/uid" ] && [ ! -e "$2/work/.ci-out/wrote-env" ] && [ ! -s "$2/act/envs.txt" ]' sh "$RC" "$d"
+        [ "$RC" = 0 ] || sed 's/^/    /' "$d/log"
+        rm -rf "$d"
+    else
+        echo "skip build, real uid drop (needs root in the container)"
+    fi
 
     # This repo's own build() (module-ci.conf) runs tests/run.sh before it
     # builds: a failing test fails the build. The upstream check is turned off
@@ -595,11 +645,12 @@ elif [ "$(PATH="$STUBS:$PATH" command -v setpriv)" = "$STUBS/setpriv" ]; then
         git -C "$d/work" add -A
         git -C "$d/work" commit -qm seed
         : >"$d/setpriv.log"
+        fc_setup "$d"
         (
             cd "$d" &&
                 PATH="$STUBS:$PATH" SETPRIV_LOG="$d/setpriv.log" SERVER_URL=https://forge.example.invalid REPOSITORY=$REPOSITORY \
                     BASE_SHA="$(git -C "$d/work" rev-parse HEAD)" RELEASE_TOKEN=not-for-the-build RELEASE_SIGN_KEY=not-for-the-build \
-                    timeout 900 bash "$d/work/.forgejo/module-ci.sh" build "$d/work"
+                    env ${FC_ENV[@]+"${FC_ENV[@]}"} timeout 900 bash "$d/work/.forgejo/module-ci.sh" build "$d/work"
         ) >"$d/log" 2>&1
         RC=$?
         D=$d
