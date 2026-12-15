@@ -42,7 +42,7 @@ jobs:
       - name: Release (script and config from the dispatched commit)
         env:
           RELEASE_TOKEN: ${{ secrets.MODULE_RELEASE_TOKEN }}
-          # base64 of the Ed25519 private key PEM; unset or empty: the release is not signed
+          # base64 of the Ed25519 private key PEM; unset or empty: the release is refused before the draft while .forgejo/release-signing.pub is committed, and is not signed without that file
           RELEASE_SIGN_KEY: ${{ secrets.MODULE_SIGNING_KEY }}
           SERVER_URL: ${{ github.server_url }}
           REPOSITORY: ${{ github.repository }}
