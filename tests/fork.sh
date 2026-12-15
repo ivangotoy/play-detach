@@ -357,7 +357,8 @@ check "automatic backup saved again: no warning, the copy has the list" \
 
 # ---------------------------------------------------------------------------
 # set and import count each name once: a name given twice, or twice in the
-# file, is detached once and counted once
+# file, is detached once and counted once; import counts the file's names,
+# not the list it was merged into
 # ---------------------------------------------------------------------------
 
 fresh
@@ -368,6 +369,12 @@ fresh
 printf 'com.example.a\ncom.example.b\ncom.example.a\n' >"$C/dup.txt"
 pd import "$C/dup.txt"
 check "import of a file with a name twice: the count is of the names imported" \
+    sh -c '[ "$1" = 0 ] && [ "$(cat "$2")" = "Imported 2 package(s)" ]' sh $? "$C/out"
+fresh
+pd add com.example.z
+printf 'com.example.a\ncom.example.b\ncom.example.a\n' >"$C/dup.txt"
+pd import "$C/dup.txt"
+check "import onto a list with another app: the count is of the file's names, not the list" \
     sh -c '[ "$1" = 0 ] && [ "$(cat "$2")" = "Imported 2 package(s)" ]' sh $? "$C/out"
 
 # ---------------------------------------------------------------------------
