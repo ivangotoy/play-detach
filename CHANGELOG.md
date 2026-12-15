@@ -12,6 +12,10 @@
 - The installer relabels the backups of an existing Play-Detach folder from inside that folder, so a link put at its name is never followed
 - Thanks to Ivan Angelov (ivangotoy) for finding and fixing all of the above
 
+### Fork changes after v1.5.3-ci21
+
+- `play-detach set` and `play-detach import` count each app once: an app named twice (in the command or in the file) no longer makes "Detached N" or "Imported N" say one more than was detached
+
 ### Fork changes after v1.5.3-ci20
 
 - When the automatic backup (`Play-Detach/play-detach-auto.txt`) cannot be saved after a change, the command prints a warning instead of nothing; the change itself is kept and the exit status stays 0

@@ -356,6 +356,21 @@ check "automatic backup saved again: no warning, the copy has the list" \
     sh -c '[ "$1" = 0 ] && [ ! -s "$2" ] && grep -qx com.example.two "$3"' sh $? "$C/err" "$AB"
 
 # ---------------------------------------------------------------------------
+# set and import count each name once: a name given twice, or twice in the
+# file, is detached once and counted once
+# ---------------------------------------------------------------------------
+
+fresh
+pd set com.example.b com.example.a com.example.b
+check "set with a name given twice: the count is of the names detached" \
+    sh -c '[ "$1" = 0 ] && [ "$(cat "$2")" = "Detached 2 package(s)" ]' sh $? "$C/out"
+fresh
+printf 'com.example.a\ncom.example.b\ncom.example.a\n' >"$C/dup.txt"
+pd import "$C/dup.txt"
+check "import of a file with a name twice: the count is of the names imported" \
+    sh -c '[ "$1" = 0 ] && [ "$(cat "$2")" = "Imported 2 package(s)" ]' sh $? "$C/out"
+
+# ---------------------------------------------------------------------------
 # status: the active Zygisk (zygisk=), from the Zygisk modules, the SukiSU
 # built-in Zygisk or Magisk's setting (PD_FS_ROOT stands for /, magisk is a stub)
 # ---------------------------------------------------------------------------
