@@ -602,14 +602,13 @@ elif [ "$(PATH="$STUBS:$PATH" command -v setpriv)" = "$STUBS/setpriv" ]; then
         sh -c '[ "$1" != 0 ] && grep -q "is not set: not a runner step" "$2/log" && [ ! -e "$2/work/.ci-out/module.zip" ]' sh "$RC" "$D"
     # The same with the real uid drop (real setpriv and chown; the tester is root in this container):
     # the build user cannot write the 0666 stand-ins at all. A folder under /tmp, which every uid
-    # can pass through. SHARED stands for a runner cache mount owned by the host user (uid 1000).
+    # can pass through.
     if [ "$(id -u)" = 0 ]; then
         d=$(mktemp -d /tmp/pd-realuid.XXXXXX) && chmod 755 "$d"
-        mkdir -p "$d/work/.forgejo" "$d/shared"
-        chown 1000:1000 "$d/shared" && chmod 755 "$d/shared"
+        mkdir -p "$d/work/.forgejo"
         cp "$ROOT/.forgejo/module-ci.sh" "$d/work/.forgejo/module-ci.sh"
-        printf 'ACT=%s\nSHARED=%s\nbuild() { %s; }\n' "$d/act" "$d/shared" \
-            'id -u >"$OUT/uid"; env >"$OUT/env.build"; (echo BASH_ENV=/planted >>"$ACT/envs.txt") 2>/dev/null && echo yes >"$OUT/wrote-env"; (true >"$SHARED/probe") 2>/dev/null && echo yes >"$OUT/wrote-shared"; printf x >"$OUT/module.zip"' \
+        printf 'ACT=%s\nbuild() { %s; }\n' "$d/act" \
+            'id -u >"$OUT/uid"; env >"$OUT/env.build"; (echo BASH_ENV=/planted >>"$ACT/envs.txt") 2>/dev/null && echo yes >"$OUT/wrote-env"; printf x >"$OUT/module.zip"' \
             >"$d/work/.forgejo/module-ci.conf"
         git -C "$d/work" init -q -b main && git -C "$d/work" add -A && git -C "$d/work" commit -qm seed
         fc_setup "$d"
@@ -618,6 +617,8 @@ elif [ "$(PATH="$STUBS:$PATH" command -v setpriv)" = "$STUBS/setpriv" ]; then
         RC=$?
         check "build, real uid drop: the build user cannot write the step's file-command files, they stay empty, built" \
             sh -c '[ "$1" = 0 ] && [ -f "$2/work/.ci-out/uid" ] && [ ! -e "$2/work/.ci-out/wrote-env" ] && [ ! -s "$2/act/envs.txt" ]' sh "$RC" "$d"
+        check "build, real uid drop: no GRADLE_USER_HOME is handed to the build user" \
+            sh -c '[ -s "$1/work/.ci-out/env.build" ] && ! grep -q "^GRADLE_USER_HOME=" "$1/work/.ci-out/env.build"' sh "$d"
         [ "$RC" = 0 ] || sed 's/^/    /' "$d/log"
         rm -rf "$d"
     else
