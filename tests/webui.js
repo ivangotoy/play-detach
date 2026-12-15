@@ -550,6 +550,7 @@ async function main() {
   check("list: Detached shows the detached apps of both kinds", shownApps("detached", "", true) === "com.example.gone com.example.beta com.android.sys");
   check("list: the search finds a label in any case", shownApps("user", "ZET", false) === "com.example.zeta");
   check("list: the search finds a package name", shownApps("user", "example.al", false) === "com.example.alpha");
+  check("list: the search finds a label that is not in the package name", shownApps("system", "one", false) === "com.android.sys");
 
   // toggle: the switch shows the new state at once and goes back with the
   // error when the command fails; a re-attached app that is not installed
