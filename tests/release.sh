@@ -769,14 +769,19 @@ nt_prog='/^notes() {/,/^\[ -z "$NOTES" \] || BODY=/p'
 nt_run() { (cd "${NT_DIR:-$NTD}" && CHANGELOG_PATH=CL.md UPDATE_JSON_PATH=u.json SRC_SHA="$(git rev-parse "${NT_SRC:-HEAD}")" BODY="$(printf 'Built by module-release #1.\nversionCode 6')" \
     bash -c 'set -euo pipefail; eval "$(sed -n "$2" "$1")"; printf "%s" "$BODY"' _ "$ROOT/.forgejo/module-ci.sh" "$nt_prog" 2>&1); }
 nt_got=$(nt_run)
+nt_got_rc=$?
 nt_want=$(printf '%s\n' 'Built by module-release #1.' 'versionCode 6' '' '### Fork fixes after 1.0-ci4' '' '* a `ctl.sh` fix for $HOME "quoted"' 'versionCode 9999')
 printf '%s\n' '{"version": "1.0-ci5", "versionCode": 6}' > "$NTD/u.json"
 (cd "$NTD" && git add -A && git -c user.name=t -c user.email=t@example.invalid -c commit.gpgsign=false commit -qm c)
-nt_none=$(nt_run)
+nt_none_all=$(nt_run)
+nt_none_rc=$?
 nt_none_want=$(printf 'Built by module-release #1.\nversionCode 6')
+# the warning the release log gets when no section is found (stderr, never in the body)
+nt_warn='WARNING: CL.md has no section headed "... after 1.0-ci5": the release text has no list of changes'
+nt_none=$(printf '%s\n' "$nt_none_all" | grep -vxF "$nt_warn")
 # the last release is the one main's tip names (1.0-ci5 now), not the dispatched commit's update.json
 # (the first commit, 1.0-ci4): no section, although the dispatched commit's changelog has one after 1.0-ci4
-nt_old=$(NT_SRC=HEAD~1 nt_run)
+nt_old=$(NT_SRC=HEAD~1 nt_run | grep -vxF "$nt_warn")
 # a section longer than the cap: cut to at most 60000 characters (JSON-escaped), from its start
 NTB="$W/notes-big"
 rm -rf "$NTB"; mkdir -p "$NTB"; git init -q "$NTB"
@@ -786,6 +791,11 @@ printf '%s\n' '{"version": "2.0-ci1", "versionCode": 7}' > "$NTB/u.json"
 nt_big=$(NT_DIR=$NTB nt_run)
 check "release body: the changelog section after the last release, as written, after a blank line; not the older one or what follows ---" [ "$nt_got" = "$nt_want" ]
 check "release body: no changelog section after the last release: the body as it was" [ "$nt_none" = "$nt_none_want" ]
+check "release body: no changelog section after the last release: exit 0, one warning naming the version, not in the body" \
+    sh -c '[ "$1" = 0 ] && [ "$(printf "%s\n" "$2" | grep -cxF "$3")" = 1 ] && [ "$(printf "%s\n" "$2" | grep -c "^WARNING")" = 1 ]' \
+    sh "$nt_none_rc" "$nt_none_all" "$nt_warn"
+check "release body: a changelog section after the last release: exit 0, no warning" \
+    sh -c '[ "$1" = 0 ] && ! printf "%s\n" "$2" | grep -q "^WARNING"' sh "$nt_got_rc" "$nt_got"
 check "release body: the last release is read from main's tip, not from the dispatched commit" [ "$nt_old" = "$nt_none_want" ]
 check "release body: a section over the cap is cut to at most 60000 characters from its start" \
     python3 -I -c 'import sys

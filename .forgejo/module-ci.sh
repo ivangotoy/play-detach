@@ -383,7 +383,8 @@ BODY="$(printf 'Built by module-release #%s from %s (%s).\nversionCode %s\nsha25
 # (at a whole character) where it would take more than 60000 characters JSON-escaped:
 # the body goes to python3 and, escaped in the request, to curl as one argument each, and
 # Linux refuses one over 128 KiB (a non-ASCII character is 6 escaped, 3 UTF-8 bytes);
-# nothing when there is no such section or it cannot be read
+# nothing when there is no such section or it cannot be read, and then a warning on stderr
+# (the release log; the release still goes ahead, with no list of changes)
 notes() {
     local prev
     [ -n "$CHANGELOG_PATH" ] || return 0
@@ -404,7 +405,9 @@ if out:
     for i,c in enumerate(s):
         n+=len(json.dumps(c))-2
         if n>60000: s=s[:i]; break
-    print(s)' "$prev"
+    print(s)
+else:
+    print("WARNING: %s has no section headed \"... after %s\": the release text has no list of changes" % (sys.argv[2], sys.argv[1]), file=sys.stderr)' "$prev" "$CHANGELOG_PATH"
 }
 # this release's changelog section after a blank line (the release list's versionCode lines are read
 # only above it)
