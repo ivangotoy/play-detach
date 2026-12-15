@@ -38,7 +38,7 @@ The Play Store updates apps on its own, even when auto-update is turned off for 
 
 1. Download the zip from [Releases](https://github.com/nikakvo/play-detach/releases).
 2. Install it in your root manager and reboot.
-3. Open the module WebUI and turn on the switch next to the apps you want to detach.
+3. Open the module WebUI and turn on the switch next to the apps you want to detach. Magisk has no WebUI of its own: open it with KSU WebUI Standalone or WebUI X, or use the command line below.
 
 Careful with apps that check Play Integrity: banking apps and apps with strict anti-spam checks (for example Discord) ask the Play Store whether they are genuine. Detaching them can make that check fail and, in rare cases, lock your account. Detach such apps only if you really need to.
 

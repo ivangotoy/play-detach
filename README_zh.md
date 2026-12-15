@@ -38,7 +38,7 @@ Play 商店会自行更新应用，即使你已经为它们关闭了自动更新
 
 1. 从 [Releases](https://github.com/nikakvo/play-detach/releases) 下载 zip 包。
 2. 在你的 root 管理器中安装它，然后重启设备。
-3. 打开模块的 WebUI，打开你想分离的应用旁边的开关。
+3. 打开模块的 WebUI，打开你想分离的应用旁边的开关。Magisk 没有自带的 WebUI：请用 KSU WebUI Standalone 或 WebUI X 打开它，或使用下方的命令行。
 
 注意会检查 Play Integrity 的应用：银行应用以及反垃圾检查严格的应用（例如 Discord）会向 Play 商店确认自己是否为正版。分离这些应用可能导致检查失败，极少数情况下还会导致账号被锁定。除非确有需要，请不要分离这类应用。
 
