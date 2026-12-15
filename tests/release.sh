@@ -347,6 +347,16 @@ print(json.dumps([{"id": 3, "draft": False, "body": body.replace("\nversionCode 
 SEED_FEED=$FEED5 RELEASES=$LIST release_case vcmax v1.0
 check "release, an older release with a higher versionCode: exit 0" [ "$RC" = 0 ]
 check "release, an older release with a higher versionCode: released one above the highest" released_vc 10
+# the body's lines this script writes are above its first empty line: a versionCode line in the
+# changelog text below it (LF or CRLF), or in a hand-made release's text, is not a release's
+LIST=$(python3 -I -c '
+import json,sys
+body = json.load(open(sys.argv[1]))["body"]
+print(json.dumps([{"id": 3, "draft": False, "body": body + "\n\n### Fork fixes after v1.0-ci2\nversionCode 50"},
+                  {"id": 8, "draft": False, "body": "hand-made release\r\n\r\nversionCode 60"}]))' "$W/vcfeed/state/draft.json")
+SEED_FEED=$FEED5 RELEASES=$LIST release_case vcnotes v1.0
+check "release, a versionCode line in a body's changelog text (after its first blank line): exit 0" [ "$RC" = 0 ]
+check "release, a versionCode line in a body's changelog text (after its first blank line): not counted" released_vc 7
 SEED_FEED='not json' release_case vcbadfeed v1.0
 check "release, update.json on main not JSON: refused before the draft" no_draft_request ".forgejo/update.json on main has no integer versionCode"
 SEED_FEED='{"versionCode": "7"}' release_case vcstrfeed v1.0
@@ -643,3 +653,25 @@ PGD="$W/pipefail"; mkdir -p "$PGD"
 { printf 'id=x\nversion=v1-first\n'; awk 'BEGIN { for (i = 0; i < 40000; i++) print "version=v0-dup" }'; } > "$PGD/module.prop"
 pg_out=$(bash -c 'set -euo pipefail; eval "$(sed -n "/^prop_get() /p" "$1")"; v="$(prop_get version "$2")"; echo "v=$v"' _ "$ROOT/.forgejo/module-ci.sh" "$PGD/module.prop" 2>&1); pg_rc=$?
 check "release: prop_get of a key on 40000 lines under pipefail: the first value, no SIGPIPE exit" [ "$pg_rc:$pg_out" = "0:v=v1-first" ]
+
+# module-ci.sh notes() and the body lines after it, cut from the script and run in a release clone
+# whose update.json names the last release 1.0-ci4: the changelog section headed "... after 1.0-ci4"
+# as written (backticks, $, quotes, a versionCode line) after a blank line, not the older section or
+# what follows "---"; with no such section the body stays as it was
+NTD="$W/notes"
+rm -rf "$NTD"; mkdir -p "$NTD"; git init -q "$NTD"
+printf '%s\n' '{"version": "1.0-ci4", "versionCode": 5}' > "$NTD/u.json"
+printf '%s\n' '# Changelog' '' '### Fork fixes after 1.0-ci3' '' '* an older fix' '' '### Fork fixes after 1.0-ci4' '' \
+    '* a `ctl.sh` fix for $HOME "quoted"' 'versionCode 9999' '' '---' '' '## 0.9' '' '* upstream text' > "$NTD/CL.md"
+(cd "$NTD" && git add -A && git -c user.name=t -c user.email=t@example.invalid -c commit.gpgsign=false commit -qm c)
+nt_prog='/^notes() {/,/^\[ -z "$NOTES" \] || BODY=/p'
+nt_run() { (cd "$NTD" && CHANGELOG_PATH=CL.md UPDATE_JSON_PATH=u.json SRC_SHA="$(git rev-parse HEAD)" BODY="$(printf 'Built by module-release #1.\nversionCode 6')" \
+    bash -c 'set -euo pipefail; eval "$(sed -n "$2" "$1")"; printf "%s" "$BODY"' _ "$ROOT/.forgejo/module-ci.sh" "$nt_prog" 2>&1); }
+nt_got=$(nt_run)
+nt_want=$(printf '%s\n' 'Built by module-release #1.' 'versionCode 6' '' '### Fork fixes after 1.0-ci4' '' '* a `ctl.sh` fix for $HOME "quoted"' 'versionCode 9999')
+printf '%s\n' '{"version": "1.0-ci5", "versionCode": 6}' > "$NTD/u.json"
+(cd "$NTD" && git add -A && git -c user.name=t -c user.email=t@example.invalid -c commit.gpgsign=false commit -qm c)
+nt_none=$(nt_run)
+nt_none_want=$(printf 'Built by module-release #1.\nversionCode 6')
+check "release body: the changelog section after the last release, as written, after a blank line; not the older one or what follows ---" [ "$nt_got" = "$nt_want" ]
+check "release body: no changelog section after the last release: the body as it was" [ "$nt_none" = "$nt_none_want" ]

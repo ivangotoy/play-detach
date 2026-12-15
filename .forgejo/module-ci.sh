@@ -29,7 +29,8 @@
 #                                   published release (their body line "versionCode N") when not above them
 #   UPDATE_JSON_PATH                update.json path in main (default .forgejo/update.json)
 #   SYNC_ROOT_PROP                  fork-owned module.prop in main kept at the released version
-#   CHANGELOG_PATH                  changelog file in the tree ("" = none)
+#   CHANGELOG_PATH                  changelog file in the tree ("" = none); its section headed
+#                                   "... after <last released version>" goes into the release body
 #   build()                         runs in the tree, leaves the module zip at "$OUT/module.zip"
 #   prebuilt()                      instead of the upstream check + build: puts an upstream release zip at
 #                                   "$OUT/module.zip" and a one-line source note in "$OUT/upstream-desc"
@@ -83,7 +84,7 @@ if not isinstance(d,list): sys.exit("release list is not a list")
 best=0
 for r in d:
     if not isinstance(r,dict) or r.get("draft") is not False: continue
-    m=re.search(r"^versionCode ([0-9]+)\r?$", str(r.get("body") or ""), re.M)
+    m=re.search(r"^versionCode ([0-9]+)\r?$", re.split(r"\r?\n[ \t]*\r?\n", str(r.get("body") or ""), maxsplit=1)[0], re.M)
     if m: best=max(best,int(m.group(1)))
 print(best)'; }
 pack_paths() { (cd "$WORK" && zip -qr9 -X "$OUT/module.zip" "$@" -x '*/.gitkeep'); }
@@ -346,6 +347,38 @@ trap cleanup EXIT
 BODY="$(printf 'Built by module-release #%s from %s (%s).\nversionCode %s\nsha256 %s  %s\nupdateJson %s' \
     "$RUN_NUMBER" "${SRC_SHA:0:12}" "${DESC:-fork main}" "$VC" "$ZIP_SHA" "$ZIP_NAME" "$UPDATE_URL")"
 [ -z "$SIG" ] || BODY="$(printf '%s\nsignature %s.sig  ed25519, public key .forgejo/release-signing.pub' "$BODY" "$ZIP_NAME")"
+# notes - the section of CHANGELOG_PATH at SRC_SHA headed "... after <V>", V the version
+# main's UPDATE_JSON_PATH names (the last release), up to the next heading or "---", cut
+# (at a whole character) where it would take more than 60000 characters JSON-escaped:
+# the body goes to python3 and, escaped in the request, to curl as one argument each, and
+# Linux refuses one over 128 KiB (a non-ASCII character is 6 escaped, 3 UTF-8 bytes);
+# nothing when there is no such section or it cannot be read
+notes() {
+    local prev
+    [ -n "$CHANGELOG_PATH" ] || return 0
+    prev="$(git show "HEAD:$UPDATE_JSON_PATH" 2>/dev/null | python3 -I -c 'import json,sys
+d=json.load(sys.stdin); v=d.get("version") if isinstance(d,dict) else None
+print(v if isinstance(v,str) else "")')" || return 0
+    [ -n "$prev" ] || return 0
+    git show "$SRC_SHA:$CHANGELOG_PATH" 2>/dev/null | python3 -I -c 'import json,re,sys
+want=re.compile(r"#{2,6} .* after "+re.escape(sys.argv[1])+r"[ \t]*")
+out=None
+for line in sys.stdin.read().splitlines():
+    if out is None:
+        if want.fullmatch(line): out=[line]
+    elif re.match(r"#{1,6} |---[ \t]*$", line): break
+    else: out.append(line)
+if out:
+    s="\n".join(out).strip(); n=0
+    for i,c in enumerate(s):
+        n+=len(json.dumps(c))-2
+        if n>60000: s=s[:i]; break
+    print(s)' "$prev"
+}
+# this release's changelog section after a blank line (the release list's versionCode lines are read
+# only above it)
+NOTES="$(notes)" || NOTES=""
+[ -z "$NOTES" ] || BODY="$BODY"$'\n\n'"$NOTES"
 REQ="$(python3 -I -c 'import json,sys;print(json.dumps({"tag_name":sys.argv[1],"target_commitish":"main","name":sys.argv[2],"body":sys.argv[3],"draft":True}))' "$TAG" "$ZIP_PREFIX $VERSION" "$BODY")"
 DRAFT_REQUESTED=1
 RELEASE_ID="$(api POST /releases -H 'Content-Type: application/json' -d "$REQ" | jget id)"
