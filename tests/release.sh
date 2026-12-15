@@ -131,6 +131,12 @@ if [ -n "\${CURL_STATE:-}" ]; then
         [ "\${!k}" = http.extraHeader ] && [ "\${!v}" = "Authorization: token \$CURL_SECRET" ] && envauth=yes
     done
     printf '%s\\t%s\\t%s\\n' "\${1:-}" "\$envauth" "\${GIT_HTTP_LOW_SPEED_LIMIT:--}/\${GIT_HTTP_LOW_SPEED_TIME:--}" >>"\$CURL_STATE/git-env.tsv"
+    # push-lost: the first push lands on the forge but reports a failure (its reply was lost)
+    if [ "\${1:-}" = push ] && [ -e "\$CURL_STATE/push-lost" ]; then
+        rm -f "\$CURL_STATE/push-lost"
+        "$REAL_GIT" "\$@"
+        exit 1
+    fi
 fi
 exec "$REAL_GIT" "\$@"
 EOF
@@ -150,6 +156,17 @@ release_case() {
     git init -q --bare -b main "$d/forge/$REPOSITORY.git"
     printf 'id=mod\nname=Mod\nversion=v1.0\nversionCode=5\nupdateJson=https://example.invalid/update.json\n' >"$d/seed/module.prop"
     printf 'ZIP_PREFIX=mod\nVERSION_CODE_FLOOR=1\nSYNC_ROOT_PROP=module.prop\n' >"$d/seed/.forgejo/module-ci.conf"
+    # RACE: release_files (run between the fetch of main and the push of the update.json commit)
+    # pushes one foreign commit to main, once: main moved while the release ran
+    [ -z "${RACE:-}" ] || cat >>"$d/seed/.forgejo/module-ci.conf" <<'EOF2'
+release_files() {
+    [ ! -e "$CURL_STATE/race-done" ] || return 0
+    : >"$CURL_STATE/race-done"
+    git clone -q --branch main "$SERVER_URL/$REPOSITORY.git" "$CURL_STATE/race" && echo foreign >"$CURL_STATE/race/foreign.txt" &&
+        git -C "$CURL_STATE/race" add foreign.txt && git -C "$CURL_STATE/race" commit -qm foreign &&
+        git -C "$CURL_STATE/race" push -q origin HEAD:refs/heads/main
+}
+EOF2
     [ -z "${SIGN_PUB:-}" ] || cp "$SIGN_PUB" "$d/seed/.forgejo/release-signing.pub"
     git -C "$d/seed" init -q -b main
     git -C "$d/seed" add -A
@@ -177,6 +194,7 @@ release_case() {
         git -C "$d/seed" push -q "$d/forge/$REPOSITORY.git" main
     fi
     [ -z "${RELEASES:-}" ] || printf '%s' "$RELEASES" >"$d/state/releases.json"
+    [ -z "${PUSH_LOST:-}" ] || : >"$d/state/push-lost"
     # PLANT_SRC: the build leaves a source-sha file naming another commit (the build merges
     # nothing and the release reads no sha from it)
     [ -z "${PLANT_SRC:-}" ] || printf '%s\n%s\n' "$PLANT_SRC" "$PLANT_SRC" >"$d/src/.ci-out/src"
@@ -238,6 +256,24 @@ check "release, version with a sed command: module.prop synced as text" synced "
 release_case special 'v1.0&b\\c|d'
 check "release, version with & \\ |: exit 0" [ "$RC" = 0 ]
 check "release, version with & \\ |: module.prop synced as text" synced 'v1.0&b\\c|d-ci3'
+
+# main moves between the fetch of main and the push of the update.json commit (a push while the
+# release ran): the commit is redone on the new tip, which keeps the commit that landed in between
+main_feed_vc() {
+    git --git-dir="$D/forge/$REPOSITORY.git" show main:.forgejo/update.json | python3 -I -c 'import json,sys;print(json.load(sys.stdin)["versionCode"])'
+}
+RACE=1 release_case race v1.0
+check "release, main moved before the update.json push: exit 0, update.json in main, the commit in between kept" \
+    sh -c '[ "$1" = 0 ] && [ "$(git --git-dir="$2" rev-list --count main)" = 3 ] && git --git-dir="$2" cat-file -e main:foreign.txt && grep -q "push of update.json refused (attempt 1 of 5)" "$3"' \
+    sh "$RC" "$D/forge/$REPOSITORY.git" "$D/log"
+check "release, main moved before the update.json push: update.json names the release" [ "$(main_feed_vc)" = 5 ]
+[ "$RC" = 0 ] || sed 's/^/    /' "$D/log"
+# the push landed but its reply was lost: the retry finds the files on main and stops, no second commit
+PUSH_LOST=1 release_case pushlost v1.0
+check "release, update.json push landed with its reply lost: exit 0, one update.json commit" \
+    sh -c '[ "$1" = 0 ] && [ "$(git --git-dir="$2" rev-list --count main)" = 2 ] && grep -q "push of update.json refused (attempt 1 of 5)" "$3"' \
+    sh "$RC" "$D/forge/$REPOSITORY.git" "$D/log"
+check "release, update.json push landed with its reply lost: update.json names the release" [ "$(main_feed_vc)" = 5 ]
 
 # The release is of the dispatched commit: a source sha the build leaves is not read
 PLANT_SRC=0123456789abcdef0123456789abcdef01234567 release_case plantsrc v1.0
