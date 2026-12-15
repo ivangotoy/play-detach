@@ -80,7 +80,8 @@ Commands:
   help              Show this help
 
 Changes apply right away. The Play Store is restarted, no reboot needed.
-Each change also saves Play-Detach/play-detach-auto.txt (automatic backup).
+Each change also saves Play-Detach/play-detach-auto.txt (automatic backup);
+when it cannot be saved, the command prints a warning.
 EOF
 }
 
@@ -446,7 +447,9 @@ auto_backup() {
     [ "$(read_list | wc -l)" -gt 0 ] || return 0
     # nobody asked for this file: never through a linked folder
     [ ! -L "$(backup_dir)" ] || return 0
-    save_backup "$(backup_dir)/$AUTO_NAME" 2>/dev/null
+    # the change itself worked (exit 0), but the copy is now out of date
+    save_backup "$(backup_dir)/$AUTO_NAME" 2>/dev/null ||
+        echo "Warning: the automatic backup could not be saved to $(backup_dir)/$AUTO_NAME" >&2
     return 0
 }
 

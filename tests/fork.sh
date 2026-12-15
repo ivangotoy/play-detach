@@ -334,6 +334,28 @@ check "restore of a named missing file: the plain error" \
     sh -c '[ "$1" = 1 ] && [ "$(cat "$2")" = "Error: backup not found: $3" ]' sh $? "$C/err" "$C/missing.txt"
 
 # ---------------------------------------------------------------------------
+# A change whose automatic backup cannot be saved (here a folder has its
+# name): the change is kept, exit 0, and a warning names the file; once it
+# can be saved again, no warning
+# ---------------------------------------------------------------------------
+
+fresh
+AB=$PD_STORAGE/Play-Detach/play-detach-auto.txt
+mkdir "$AB"
+pd add com.example.app
+check "automatic backup not saved: exit 0, the list changed, a warning names the file" \
+    sh -c '[ "$1" = 0 ] && [ "$(cat "$2")" = com.example.app ] && [ "$(cat "$3")" = "Warning: the automatic backup could not be saved to $4" ]' \
+    sh $? "$PD_DATA_DIR/detach.list" "$C/err" "$AB"
+pd autobackup on
+check "autobackup on, the backup not saved: exit 0, on, a warning names the file" \
+    sh -c '[ "$1" = 0 ] && grep -qx "Automatic backup: on, $4" "$2" && [ "$(cat "$3")" = "Warning: the automatic backup could not be saved to $4" ]' \
+    sh $? "$C/out" "$C/err" "$AB"
+rmdir "$AB"
+pd add com.example.two
+check "automatic backup saved again: no warning, the copy has the list" \
+    sh -c '[ "$1" = 0 ] && [ ! -s "$2" ] && grep -qx com.example.two "$3"' sh $? "$C/err" "$AB"
+
+# ---------------------------------------------------------------------------
 # status: the active Zygisk (zygisk=), from the Zygisk modules, the SukiSU
 # built-in Zygisk or Magisk's setting (PD_FS_ROOT stands for /, magisk is a stub)
 # ---------------------------------------------------------------------------

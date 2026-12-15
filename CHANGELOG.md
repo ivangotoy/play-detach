@@ -12,6 +12,10 @@
 - The installer relabels the backups of an existing Play-Detach folder from inside that folder, so a link put at its name is never followed
 - Thanks to Ivan Angelov (ivangotoy) for finding and fixing all of the above
 
+### Fork changes after v1.5.3-ci20
+
+- When the automatic backup (`Play-Detach/play-detach-auto.txt`) cannot be saved after a change, the command prints a warning instead of nothing; the change itself is kept and the exit status stays 0
+
 ### Fork additions
 
 - `play-detach autoskip add` or `remove` without an installer shows how to use it, and the help names `autoskip list`

@@ -69,7 +69,7 @@ The list is stored in `/data/adb/play-detach/detach.list`, one package per line.
 
 A small background script (`service.sh`) sleeps on Linux inotify events (busybox or toybox `inotifyd`, or a check every 3 seconds without it or when it keeps ending at once) and notices new apps and Play Store updates, so it does no work while nothing changes. With `autodetach on`, new apps installed from outside the Play Store are detached right away; apps restored by a backup app are left alone.
 
-Backups go to `/sdcard/Play-Detach`, which the installer creates (or to `Download` if that folder was deleted). After every change the list is also saved there as `play-detach-auto.txt`.
+Backups go to `/sdcard/Play-Detach`, which the installer creates (or to `Download` if that folder was deleted). After every change the list is also saved there as `play-detach-auto.txt`; when that copy cannot be saved, the command prints a warning (the change itself is kept).
 
 To check that the module works:
 
