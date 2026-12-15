@@ -1638,8 +1638,9 @@ async function main() {
   await ready();
   syncLangFromFile();
 
-  exec(`sed -n 's/^version=//p' ${MODDIR}/module.prop`).then((r) => {
-    const v = r.stdout.trim();
+  // "<version> (versionCode N)"; the page shows the version only
+  exec(`${CLI} version`).then((r) => {
+    const v = r.errno === 0 ? r.stdout.trim().replace(/ \(versionCode \d+\)$/, "") : "";
     if (v) {
       moduleVersion = v;
       showVersion();

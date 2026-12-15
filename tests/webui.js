@@ -632,6 +632,27 @@ async function main() {
   check("listText: a header line and the detached apps, sorted",
     copied.n === 3 && copied.text === "# Play Detach list, 3 package(s)\ncom.android.sys\ncom.example.beta\ncom.example.gone\n");
   fs.writeFileSync(path.join(work, "list-copy.txt"), copied.text);
+
+  // The module version in the header: read with `play-detach version` (which prints
+  // "<version> (versionCode N)"), shown as the version only; nothing shown when it fails.
+  // The start code between the language sync and the app list is run with a fake exec.
+  const vStart = src.indexOf("\n  syncLangFromFile();\n");
+  const vEnd = src.indexOf("\n  // The app list from the root manager", vStart);
+  const vSrc = vStart >= 0 && vEnd > vStart ? src.slice(vStart + "\n  syncLangFromFile();\n".length, vEnd) : "";
+  const headerVersion = async (res) => {
+    const sent = [];
+    let shown = 0;
+    const get = new Function("exec", "CLI", "MODDIR", "showVersion", `let moduleVersion = "";\n${vSrc}\nreturn () => moduleVersion;`)(
+      async (cmd) => (sent.push(cmd), res), "CLI", "/mod", () => shown++
+    );
+    await new Promise((r) => setTimeout(r, 0));
+    return { sent: sent.join("|"), version: get(), shown };
+  };
+  let hv = await headerVersion({ errno: 0, stdout: "v1.5.3-ci21 (versionCode 30)\n", stderr: "" });
+  check("version: read with play-detach version, the version shown without its versionCode",
+    hv.sent === "CLI version" && hv.version === "v1.5.3-ci21" && hv.shown === 1);
+  hv = await headerVersion({ errno: 1, stdout: "", stderr: "Error: cannot read the version from /mod/module.prop" });
+  check("version: play-detach version fails, no version shown", hv.version === "" && hv.shown === 0);
 }
 
 main().then(

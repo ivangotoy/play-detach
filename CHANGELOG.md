@@ -15,6 +15,7 @@
 ### Fork changes after v1.5.3-ci20
 
 - When the automatic backup (`Play-Detach/play-detach-auto.txt`) cannot be saved after a change, the command prints a warning instead of nothing; the change itself is kept and the exit status stays 0
+- The WebUI reads the module version shown at the top with `play-detach version` instead of reading `module.prop` itself; the text shown stays the same
 
 ### Fork additions
 
