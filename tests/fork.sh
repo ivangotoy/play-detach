@@ -436,6 +436,32 @@ check "version without a module.prop: exit 1 with an error naming it" \
     sh -c '[ "$1" = 1 ] && [ "$(cat "$2")" = "Error: cannot read the version from $3/module.prop" ]' sh $? "$C/err" "$C/noprop"
 
 # ---------------------------------------------------------------------------
+# The Termux command passes each argument as it was given. su (Magisk,
+# KernelSU, APatch) joins the words after -c with spaces into one command
+# line for root's sh, so a space, quote, $ or ; in an argument must reach
+# that sh quoted. The su here does the same, with a command that prints its
+# arguments in place of the module's; the command runs under sh, as in
+# Termux (dash there and in the release build, whatever $SH is).
+# ---------------------------------------------------------------------------
+
+fresh
+mkdir -p "$C/termux/bin" "$C/sujoin"
+install_module
+printf '#!/bin/sh\nfor a in "$@"; do printf "[%%s]\\n" "$a"; done\n' >"$C/sujoin/argv"
+printf '#!/bin/sh\n[ "$1" = -c ] || exit 9\nshift\nc="$*"\ncase "$c" in /data/adb/modules/play-detach/play-detach*) ;; *) exit 9 ;; esac\nexec sh -c "'"'"'%s'"'"'${c#/data/adb/modules/play-detach/play-detach}"\n' \
+    "$C/sujoin/argv" >"$C/sujoin/su"
+"$REAL_CHMOD" 755 "$C/sujoin/argv" "$C/sujoin/su"
+termux_pd() { PATH="$C/sujoin:$PATH" sh "$C/termux/bin/play-detach" "$@" >"$C/out" 2>"$C/err"; }
+termux_pd backup "/sdcard/My list.txt"
+check "Termux command: an argument with a space stays one argument" \
+    sh -c '[ "$1" = 0 ] && [ "$(cat "$2")" = "$(printf "[backup]\n[/sdcard/My list.txt]")" ]' sh $? "$C/out"
+termux_pd import "it's here.txt" '$HOME;*' '' 'a\b'
+check "Termux command: quotes, \$, ;, *, a backslash and an empty argument reach the command as given" \
+    sh -c '[ "$1" = 0 ] && [ "$(cat "$2")" = "$3" ]' sh $? "$C/out" "$(printf '[import]\n[%s]\n[%s]\n[]\n[%s]' "it's here.txt" '$HOME;*' 'a\b')"
+termux_pd
+check "Termux command without arguments: the command runs with none" sh -c '[ "$1" = 0 ] && [ ! -s "$2" ]' sh $? "$C/out"
+
+# ---------------------------------------------------------------------------
 # A command that leaves the list as it is (add of a listed app, remove of an
 # unlisted one, set, import or restore of the same list, clear of an empty
 # list) writes no list file and no history, makes no automatic backup and

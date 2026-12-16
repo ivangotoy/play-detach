@@ -12,6 +12,10 @@
 - The installer relabels the backups of an existing Play-Detach folder from inside that folder, so a link put at its name is never followed
 - Thanks to Ivan Angelov (ivangotoy) for finding and fixing all of the above
 
+### Fork changes after v1.5.3-ci22
+
+- The `play-detach` command in Termux passes each argument as it was given: a file name with a space (`play-detach backup "/sdcard/My list.txt"`) is no longer split in two, and a quote, `$` or `;` in an argument is no longer read as shell syntax by root's shell (su joins the words after `-c` into one command line)
+
 ### Fork changes after v1.5.3-ci21
 
 - `play-detach set` and `play-detach import` count each app once: an app named twice (in the command or in the file) no longer makes "Detached N" or "Imported N" say one more than was detached

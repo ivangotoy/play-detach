@@ -219,6 +219,19 @@ if [ -d "$TERMUX_BIN" ]; then
         if cd -P "$stage" && [ "$(pwd -P)" = "$bin/$stage" ] && [ -O . ] && [ "$(stat -c %a .)" = 700 ]; then
             cat >play-detach <<'EOF' &&
 #!/data/data/com.termux/files/usr/bin/sh
+# su joins the words after -c into one command line for root's sh: each
+# argument goes as one word in single quotes (a ' in it as '\'')
+for a in "$@"; do
+    q=
+    while :; do
+        case $a in
+            *"'"*) q=$q${a%%"'"*}"'\\''"; a=${a#*"'"} ;;
+            *) break ;;
+        esac
+    done
+    shift
+    set -- "$@" "'$q$a'"
+done
 exec su -c /data/adb/modules/play-detach/play-detach "$@"
 EOF
                 chown "$owner" play-detach && chmod 755 play-detach &&
