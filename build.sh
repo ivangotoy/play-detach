@@ -1,14 +1,14 @@
 #!/usr/bin/env bash
 # Builds the Play Detach module zip (arm64 only).
 #
-# Requirements: Android NDK (r29 tested), zip
-#   ANDROID_NDK_HOME  path to the NDK (default: ~/android-ndk-r29)
+# Requirements: Android NDK (r30 tested), zip
+#   ANDROID_NDK_HOME  path to the NDK (default: ~/android-ndk-r30)
 #   OUT_DIR           where the zip is copied (default: ./out)
 
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")" && pwd)"
-NDK="${ANDROID_NDK_HOME:-$HOME/android-ndk-r29}"
+NDK="${ANDROID_NDK_HOME:-$HOME/android-ndk-r30}"
 OUT_DIR="${OUT_DIR:-$ROOT/out}"
 BUILD="$ROOT/out/build"
 STAGE="$ROOT/out/stage"

@@ -89,21 +89,21 @@ su -c 'logcat -d -v uid -s PlayDetach'
 
 ## Сборка из исходников
 
-Требования: Linux или WSL, [Android NDK](https://developer.android.com/ndk/downloads) (проверено на r29) и утилита `zip`.
+Требования: Linux или WSL, [Android NDK](https://developer.android.com/ndk/downloads) (проверено на r30) и утилита `zip`.
 
 ```
 git clone https://github.com/nikakvo/play-detach
 cd play-detach
-ANDROID_NDK_HOME=/path/to/android-ndk-r29 ./build.sh
+ANDROID_NDK_HOME=/path/to/android-ndk-r30 ./build.sh
 ```
 
-Zip-архив модуля записывается в папку `out/`. Если переменная `ANDROID_NDK_HOME` не задана, `build.sh` ищет NDK в `~/android-ndk-r29`.
+Zip-архив модуля записывается в папку `out/`. Если переменная `ANDROID_NDK_HOME` не задана, `build.sh` ищет NDK в `~/android-ndk-r30`.
 
 Тесты: `sh tests/run.sh` запускает настоящие скрипты с заглушками команд Android и тестовой папкой данных (телефон и root не нужны). Задайте `SH` другой оболочкой (например `SH=mksh`), чтобы проверить с оболочкой, которую использует телефон. Нативные тесты собирают разбор списка и компаньон компилятором C++ компьютера и пропускаются, если его нет. Тесты не входят в zip модуля.
 
 | Часть | Исходный код | Собрано с помощью |
 |---|---|---|
-| Библиотека Zygisk | `src/zygisk/` | C++20, NDK r29, arm64-v8a, Zygisk API v4, без сторонних библиотек |
+| Библиотека Zygisk | `src/zygisk/` | C++20, NDK r30, arm64-v8a, Zygisk API v4, без сторонних библиотек |
 | Инструмент командной строки | `module/play-detach` | POSIX shell |
 | Веб-интерфейс (WebUI) | `module/webroot/` | Чистый HTML, CSS и JavaScript, без этапа сборки, встроенные шрифты; тексты в `i18n.js` (английский, русский и упрощённый китайский) |
 | Баннер | `module/banner.png` | Нарисован по `src/banner.svg` |

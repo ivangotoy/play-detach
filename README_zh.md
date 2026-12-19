@@ -89,21 +89,21 @@ su -c 'logcat -d -v uid -s PlayDetach'
 
 ## 从源码构建
 
-要求：Linux 或 WSL、[Android NDK](https://developer.android.com/ndk/downloads)（已在 r29 上测试）以及 `zip`。
+要求：Linux 或 WSL、[Android NDK](https://developer.android.com/ndk/downloads)（已在 r30 上测试）以及 `zip`。
 
 ```
 git clone https://github.com/nikakvo/play-detach
 cd play-detach
-ANDROID_NDK_HOME=/path/to/android-ndk-r29 ./build.sh
+ANDROID_NDK_HOME=/path/to/android-ndk-r30 ./build.sh
 ```
 
-模块 zip 会输出到 `out/` 目录。如果没有设置 `ANDROID_NDK_HOME`，`build.sh` 会在 `~/android-ndk-r29` 中查找 NDK。
+模块 zip 会输出到 `out/` 目录。如果没有设置 `ANDROID_NDK_HOME`，`build.sh` 会在 `~/android-ndk-r30` 中查找 NDK。
 
 测试：`sh tests/run.sh` 会用模拟的 Android 命令和一个测试数据文件夹运行真实的脚本（不需要手机，也不需要 root）。把 `SH` 设为其他 shell（例如 `SH=mksh`），即可用手机使用的 shell 进行测试。原生测试会用电脑上的 C++ 编译器构建列表解析器和 companion，没有编译器时会跳过。测试不包含在模块 zip 中。
 
 | 部分 | 源码 | 构建方式 |
 |---|---|---|
-| Zygisk 库 | `src/zygisk/` | C++20，NDK r29，arm64-v8a，Zygisk API v4，无第三方库 |
+| Zygisk 库 | `src/zygisk/` | C++20，NDK r30，arm64-v8a，Zygisk API v4，无第三方库 |
 | 命令行工具 | `module/play-detach` | POSIX shell |
 | WebUI | `module/webroot/` | 纯 HTML、CSS 和 JavaScript，无构建步骤，内置字体；文本位于 `i18n.js`（中文、英文和俄文） |
 | 横幅图片 | `module/banner.png` | 由 `src/banner.svg` 绘制 |

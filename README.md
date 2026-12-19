@@ -89,21 +89,21 @@ Every read from the binder data is bounds-checked. If the data does not look exa
 
 ## Building from source
 
-Requirements: Linux or WSL, [Android NDK](https://developer.android.com/ndk/downloads) (r29 tested) and `zip`.
+Requirements: Linux or WSL, [Android NDK](https://developer.android.com/ndk/downloads) (r30 tested) and `zip`.
 
 ```
 git clone https://github.com/nikakvo/play-detach
 cd play-detach
-ANDROID_NDK_HOME=/path/to/android-ndk-r29 ./build.sh
+ANDROID_NDK_HOME=/path/to/android-ndk-r30 ./build.sh
 ```
 
-The module zip is written to `out/`. Without `ANDROID_NDK_HOME`, `build.sh` looks for the NDK in `~/android-ndk-r29`.
+The module zip is written to `out/`. Without `ANDROID_NDK_HOME`, `build.sh` looks for the NDK in `~/android-ndk-r30`.
 
 Tests: `sh tests/run.sh` runs the real scripts with stub Android commands and a fake data folder (no phone and no root needed). Set `SH` to another shell (for example `SH=mksh`) to test with the shell the phone uses. The native tests build the list parser and the companion with the host C++ compiler and are skipped without one. The tests are not part of the module zip.
 
 | Part | Source | Built with |
 |---|---|---|
-| Zygisk library | `src/zygisk/` | C++20, NDK r29, arm64-v8a, Zygisk API v4, no third-party libraries |
+| Zygisk library | `src/zygisk/` | C++20, NDK r30, arm64-v8a, Zygisk API v4, no third-party libraries |
 | Command line tool | `module/play-detach` | POSIX shell |
 | WebUI | `module/webroot/` | Plain HTML, CSS and JavaScript, no build step, bundled fonts; texts in `i18n.js` (English, Russian and Simplified Chinese) |
 | Banner | `module/banner.png` | Drawn from `src/banner.svg` |
