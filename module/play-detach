@@ -1010,6 +1010,8 @@ check_hook() {
 cmd="$1"
 [ $# -gt 0 ] && shift
 
+# A command that changes something refuses arguments it would drop, before it
+# does anything: "clear <app>" must not re-attach every app
 case "$cmd" in
     list)
         read_list
@@ -1063,13 +1065,14 @@ $p
         echo "Detached $(read_list | wc -l) package(s)"
         ;;
     clear)
+        [ -z "$*" ] || die "use: clear"
         list_lock
         : | write_list user
         applied $? nobackup
         echo "All apps re-attached"
         ;;
     import)
-        [ -n "$1" ] || die "use: import <file>"
+        [ $# = 1 ] && [ -n "$1" ] || die "use: import <file>"
         [ -f "$1" ] || die "file not found: $1"
         pkgs=$(read_pkg_file "$1") || exit 1
         [ -n "$pkgs" ] || die "no packages in $1"
@@ -1131,11 +1134,13 @@ $p
         [ -z "$read_failed" ] || exit 1
         ;;
     backup)
+        [ $# -le 1 ] || die "use: backup [file]"
         file="${1:-$(backup_dir)/play-detach-backup.txt}"
         save_backup "$file" || exit 1
         echo "Saved $(read_list | wc -l) package(s) to $file"
         ;;
     restore)
+        [ $# -le 1 ] || die "use: restore [file]"
         file="${1:-$(backup_dir)/play-detach-backup.txt}"
         if [ ! -f "$file" ]; then
             # no file given and no default backup: name the automatic one
@@ -1151,6 +1156,7 @@ $p
         echo "Restored $(read_list | wc -l) package(s) from $file"
         ;;
     autobackup)
+        [ $# -le 1 ] || die "use: autobackup [on|off]"
         case "$1" in
             on)
                 rm -f "$DATA_DIR/no-auto-backup" || die "autobackup on: cannot remove $DATA_DIR/no-auto-backup"
@@ -1167,6 +1173,7 @@ $p
         fi
         ;;
     autodetach)
+        [ $# -le 1 ] || die "use: autodetach [on|off]"
         case "$1" in
             on)
                 # Remember the apps installed now: only apps installed from
@@ -1189,6 +1196,7 @@ $p
         fi
         ;;
     history)
+        [ $# -le 1 ] || die "use: history [count|clear]"
         if [ "$1" = clear ]; then
             # list changes append to the history under the list lock
             list_lock
@@ -1201,6 +1209,7 @@ $p
         [ ! -f "$HISTORY" ] || tail -n "$n" "$HISTORY"
         ;;
     autolog)
+        [ $# -le 1 ] || die "use: autolog [clear]"
         case "$1" in
             clear)
                 # a scan writes the log under the scan lock
@@ -1215,7 +1224,7 @@ $p
     autoskip)
         case "$1" in
             add | remove)
-                [ -n "$2" ] || die "use: autoskip [list|add|remove <installer>]"
+                [ $# = 2 ] && [ -n "$2" ] || die "use: autoskip [list|add|remove <installer>]"
                 valid_pkg "$2" || die "invalid installer name: '$2'"
                 take_lock "$DATA_DIR/skip.lock" 50 30 || die "busy, try again"
                 # a failed stage is reported on fd 3 (the next one cannot see
@@ -1238,6 +1247,7 @@ $p
                 [ -z "$new" ] || printf '%s\n' "$new"
                 ;;
             '' | list)
+                [ $# -le 1 ] || die "use: autoskip [list|add|remove <installer>]"
                 [ ! -f "$SKIP_FILE" ] || cat "$SKIP_FILE" 2>/dev/null || die "cannot read $SKIP_FILE"
                 ;;
             *) die "use: autoskip [list|add|remove <installer>]" ;;
@@ -1245,6 +1255,7 @@ $p
         exit 0
         ;;
     scan)
+        [ -z "$*" ] || die "use: scan"
         mkdir -p "$DATA_DIR"
         scan_lock || die "a scan is already running"
         scan_store
