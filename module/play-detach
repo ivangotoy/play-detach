@@ -1151,7 +1151,34 @@ $p
                 die "backup not found: $file (automatic backup: $auto; restore it with: play-detach restore $auto)"
             die "backup not found: $file"
         fi
+        [ -s "$file" ] || die "$file is empty (0 bytes), nothing was restored"
         pkgs=$(read_pkg_file "$file") || exit 1
+        # The first line of a backup says how many packages it holds. A file
+        # without that line is a plain list and is never checked.
+        mark="# Play Detach backup, "
+        said=0
+        # read fails when the file has no line end at all: a part of that line
+        # alone is a cut off file too, whatever number it said
+        IFS= read -r first <"$file" || case "$first" in
+            "$mark"*) said=1 ;;
+            *) case "$mark" in "$first"*) said=1 ;; esac ;;
+        esac
+        case "$first" in
+            "$mark"*" package(s)"*)
+                said=${first%%" package(s)"*}
+                said=${said##* }
+                # mksh would evaluate anything but digits as an expression
+                case "$said" in '' | *[!0-9]*) said=0 ;; esac
+                ;;
+        esac
+        held=0
+        [ -z "$pkgs" ] || held=$(lines_of "$pkgs" | wc -l)
+        if [ "$held" -lt "$said" ]; then
+            # A copy that broke off ends inside a line. Whole lines can also
+            # be taken out on purpose, so that is only a warning.
+            [ -z "$(tail -c 1 <"$file")" ] || die "$file is cut off in the middle of a line, nothing was restored"
+            echo "Warning: $file holds $held package(s), but its first line says $said" >&2
+        fi
         list_lock
         { [ -z "$pkgs" ] || printf '%s\n' "$pkgs"; } | write_list restore
         applied $?
