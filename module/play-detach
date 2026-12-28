@@ -321,14 +321,16 @@ write_list() {
     }
 }
 
-# applied <status of write_list> [nobackup]: after a change of the list, the
-# automatic backup and a Play Store restart; a list that came out the same
+# applied <status of write_list> [nobackup]: after a change of the list, a
+# Play Store restart and the automatic backup; a list that came out the same
 # (3) needs neither; any other status ends the command
 applied() {
     case "$1" in
         0)
-            [ "$2" = nobackup ] || auto_backup
+            # restarted first: a command ended during the backup leaves no
+            # changed list that the running Play Store does not have
             restart_store
+            [ "$2" = nobackup ] || auto_backup
             ;;
         3) ;;
         *) exit 1 ;;
@@ -457,10 +459,10 @@ auto_backup() {
 }
 
 # Runs in the background so the caller (WebUI or terminal) is not kept waiting.
-# The hangup is ignored before am starts: su can close the terminal of this
+# The signals are ignored before am starts: su can close the terminal of this
 # command the moment it ends, which would end am too.
 restart_store() {
-    (trap '' HUP; am force-stop "$STORE" >/dev/null 2>&1 &)
+    (trap '' INT TERM HUP; am force-stop "$STORE" >/dev/null 2>&1 &)
 }
 
 # Prints a variable line by line without passing it as a command argument
