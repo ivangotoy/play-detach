@@ -1005,7 +1005,7 @@ async function readState() {
   // status could not be read: the counters of the last read, no self-check
   if (!s.ok && lastStatus) Object.assign(s, lastStatus, { ok: false, hook: "unknown", detached: -1, logActive: false });
 
-  // state: idle | ok | warn | error, phase: none | fail | log | store | ok | pending
+  // state: idle | ok | warn | error, phase: none | fail | log | notloaded | store | ok | pending
   const count = updateCounts();
   if (!s.ok) Object.assign(s, { state: "error", phase: "log", logError: res.stderr.trim() || "play-detach status gave no result" });
   else if (count === 0) Object.assign(s, { state: "idle", phase: "none" });

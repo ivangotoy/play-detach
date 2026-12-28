@@ -12,7 +12,7 @@
 #     "play-detach check" notifies if the module could not start in it
 # A full scan also runs once an hour in case a change was missed. Without
 # inotifyd (busybox or toybox), or when it keeps ending at once, it falls
-# back to a check every 3 seconds.
+# back to a check every 3 seconds and a full scan every 10 minutes.
 
 MODDIR=${0%/*}
 CLI="$MODDIR/play-detach"

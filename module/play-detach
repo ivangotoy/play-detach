@@ -934,9 +934,6 @@ store_started() {
     echo $((boot + ${22} / 100))
 }
 
-# Name and version of the active Zygisk, "none" if none was found.
-# rezygisk = ReZygisk; zygisksu = Zygisk Next and NeoZygisk (same module id,
-# the name comes from their module.prop); zygisknextsu = a Zygisk Next fork.
 # Prints "name version" from a module.prop (first name= / version= line),
 # or nothing when the file is missing or has no name.
 prop_name() {
@@ -953,6 +950,9 @@ prop_name() {
     echo "$n $v"
 }
 
+# Name and version of the active Zygisk, "none" if none was found.
+# rezygisk = ReZygisk; zygisksu = Zygisk Next and NeoZygisk (same module id,
+# the name comes from their module.prop); zygisknextsu = a Zygisk Next fork.
 zygisk_name() {
     r=${PD_FS_ROOT:-} # a test folder standing for /
     for id in rezygisk zygisksu zygisknextsu; do
