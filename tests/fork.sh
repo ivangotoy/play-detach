@@ -1476,3 +1476,337 @@ else
     skipped "add, import and autoskip add, files that cannot be opened (runs as root)"
 fi
 "$REAL_CHMOD" 600 "$PD_DATA_DIR/detach.list" "$PD_DATA_DIR/auto-skip"
+
+# ---------------------------------------------------------------------------
+# More arguments than a command takes: a command that changes something ends
+# with exit 1 and its usage line on stderr, before it reads, locks, changes or
+# restarts anything. Each command starts from the same state, whose files and
+# folders all have an old time: a write, or a lock made and removed again,
+# leaves a new time, inode or size behind.
+# ---------------------------------------------------------------------------
+
+fresh
+rm -f "$LOGSTUB"
+extra_state() {
+    rm -rf "$C/data" "$C/storage" "$C/in"
+    mkdir -p "$C/data" "$C/storage/Download" "$C/storage/Play-Detach" "$C/in"
+    printf 'com.example.a\ncom.example.b\n' >"$C/data/detach.list"
+    printf '1700000000 detach user com.example.a\n1700000001 detach user com.example.b\n' >"$C/data/history.log"
+    echo '1700000001 com.example.b' >"$C/data/auto.log"
+    echo com.example.inst >"$C/data/auto-skip"
+    echo com.example.a >"$C/data/seen.list"
+    : >"$C/data/auto-detach"
+    echo com.example.saved >"$C/storage/Play-Detach/play-detach-backup.txt"
+    echo com.example.saved >"$C/storage/Play-Detach/play-detach-auto.txt"
+    echo com.example.apps >"$C/storage/Download/apps.txt"
+    echo com.example.one >"$C/in/one.txt"
+    echo com.example.two >"$C/in/two.txt"
+    echo com.example.my >"$C/in/My"
+    for x_p in com.example.a com.example.new; do
+        echo "package:$x_p  installer=com.google.android.packageinstaller"
+    done >"$PD_TEST_PM"
+    find "$C/data" "$C/storage" "$C/in" -exec touch -t 202001010000 {} +
+}
+extra_files() { find "$C/data" "$C/storage" "$C/in" -exec stat -c '%n %i %s %Y' {} + | sort; }
+# extra_usage <command>: exit 1, the usage line of that command (not one that
+# only names the word, as "history [count|clear]" does for clear), no output
+extra_usage() {
+    [ "$x_rc" = 1 ] && [ ! -s "$C/out" ] && grep -qE "^Error: use: (play-detach )?$1" "$C/err" && return 0
+    echo "     came: exit $x_rc, $(head -n 1 "$C/out") $(head -n 1 "$C/err")"
+    return 1
+}
+extra_same() {
+    [ "$(extra_files)" = "$x_before" ] && return 0
+    echo "     files changed"
+    return 1
+}
+extra_ok() { extra_usage "$1" && extra_same; }
+# extra_refused <row name> <command> <arguments...>
+extra_refused() {
+    x_name=$1
+    shift
+    extra_state
+    x_before=$(extra_files)
+    pd "$@"
+    x_rc=$?
+    check "$x_name: usage, exit 1, nothing changed" extra_ok "$1"
+}
+
+# (the am of an earlier command runs in the background: a second first)
+sleep 1
+: >"$WORK/calls.log"
+extra_refused "clear with an app name" clear com.example.a
+extra_refused "clear with an empty argument and an app name" clear "" com.example.a
+extra_refused "import with two files" import "$C/in/one.txt" "$C/in/two.txt"
+extra_refused "import with two files, the first one missing" import "$C/in/missing.txt" "$C/in/two.txt"
+extra_refused "import of a name with a space given as two words" import "$C/in/My" list.txt
+extra_refused "restore with two files" restore "$C/in/one.txt" "$C/in/two.txt"
+extra_refused "restore with two files, the first one missing" restore "$C/in/missing.txt" "$C/in/two.txt"
+extra_refused "restore with an empty argument and a file" restore "" "$C/in/two.txt"
+extra_refused "backup with two files" backup "$C/storage/Download/one.txt" "$C/storage/Download/two.txt"
+extra_refused "backup to a name with a space given as two words" backup "$C/storage/Download/My" list.txt
+extra_refused "backup with an empty argument and a file" backup "" "$C/storage/Download/two.txt"
+extra_refused "autobackup on with another word" autobackup on off
+extra_refused "autobackup off with another word" autobackup off now
+extra_refused "autodetach on with another word" autodetach on com.example.a
+extra_refused "autodetach off with another word" autodetach off now
+extra_refused "autoskip add with two installers" autoskip add com.example.store1 com.example.store2
+extra_refused "autoskip remove with two installers" autoskip remove com.example.inst com.example.store2
+extra_refused "autoskip list with another word" autoskip list com.example.inst
+extra_refused "history with two counts" history 5 6
+extra_refused "history clear with another word" history clear all
+extra_refused "autolog clear with another word" autolog clear all
+extra_refused "scan with an app name" scan com.example.new
+# an empty argument counts: the words after it are not dropped either
+extra_refused "clear with two empty arguments and an app name" clear "" "" com.example.a
+extra_refused "import with an empty argument between two files" import "$C/in/one.txt" "" "$C/in/two.txt"
+extra_refused "restore with an empty argument between two files" restore "$C/in/one.txt" "" "$C/in/two.txt"
+extra_refused "backup with an empty argument between two files" backup "$C/storage/Download/one.txt" "" "$C/storage/Download/two.txt"
+extra_refused "autoskip add with an empty argument between two installers" autoskip add com.example.store1 "" com.example.store2
+extra_refused "autoskip with an empty argument before add" autoskip "" add com.example.store1
+extra_refused "autobackup with an empty argument before off" autobackup "" off
+extra_refused "autodetach with an empty argument before off" autodetach "" off
+extra_refused "history with an empty argument before clear" history "" clear
+extra_refused "autolog with an empty argument before clear" autolog "" clear
+extra_refused "scan with two empty arguments and an app name" scan "" "" com.example.new
+
+# (restart_store runs am in the background: a second first)
+extra_quiet() {
+    sleep 1
+    x_calls=$(grep -E '^(am|cmd|su|pm|dumpsys|magisk) ' "$WORK/calls.log" | sort -u)
+    [ -z "$x_calls" ] || { echo "     called: $(echo "$x_calls" | head -n 3 | tr '\n' ';')"; return 1; }
+}
+check "commands with too many arguments: no app list read, no Play Store restart, no notification" extra_quiet
+
+extra_state
+mkdir "$C/data/scan.lock"
+x_before=$(extra_files)
+pd scan now
+x_rc=$?
+check "scan with another word while a scan runs: usage, exit 1, the lock of that scan stays" extra_ok scan
+
+extra_nofolder() {
+    for x_c in "clear all" "scan now" "autobackup off now" "autodetach on now" "autoskip add com.example.a com.example.b"; do
+        rm -rf "$C/data"
+        # shellcheck disable=SC2086 # words of the command
+        pd $x_c
+        x_rc=$?
+        extra_usage "${x_c%% *}" || return 1
+        [ ! -e "$C/data" ] || { echo "     data folder made by: $x_c"; return 1; }
+    done
+}
+check "commands with too many arguments and no data folder: usage, exit 1, no data folder made" extra_nofolder
+
+# The Termux command hands every argument on, and its caller sees the exit
+# status and the error. The su here joins the words after -c into one line for
+# sh, as su of the root managers does; the real play-detach runs in it.
+extra_state
+mkdir -p "$C/termux/bin" "$C/sureal"
+install_module
+{
+    echo '#!/bin/sh'
+    echo "PATH=\"$STUBS:\$PATH\" PD_BB=1 exec $SH \"$ROOT/module/play-detach\" \"\$@\""
+} >"$C/sureal/real"
+printf '#!/bin/sh\n[ "$1" = -c ] || exit 9\nshift\nc="$*"\ncase "$c" in /data/adb/modules/play-detach/play-detach*) ;; *) exit 9 ;; esac\nexec sh -c "'"'"'%s'"'"'${c#/data/adb/modules/play-detach/play-detach}"\n' \
+    "$C/sureal/real" >"$C/sureal/su"
+"$REAL_CHMOD" 755 "$C/sureal/real" "$C/sureal/su"
+extra_termux() { PATH="$C/sureal:$PATH" sh "$C/termux/bin/play-detach" "$@" >"$C/out" 2>"$C/err"; }
+for x_c in "clear com.example.a" "import $C/in/one.txt $C/in/two.txt"; do
+    extra_state
+    x_before=$(extra_files)
+    # shellcheck disable=SC2086 # words of the command
+    extra_termux $x_c
+    x_rc=$?
+    check "Termux command, ${x_c%% *} with too many arguments: usage, exit 1, nothing changed" extra_ok "${x_c%% *}"
+done
+
+# ---------------------------------------------------------------------------
+# The calls that take as many arguments as given, an empty argument that
+# means none, and the usage texts stay as they are
+# ---------------------------------------------------------------------------
+
+extra_state
+extra_termux add com.example.c com.example.d
+check "Termux command, add with two apps: both detached" \
+    sh -c '[ "$1" = 0 ] && [ "$(cat "$2")" = "$3" ]' sh $? "$C/data/detach.list" "com.example.a
+com.example.b
+com.example.c
+com.example.d"
+echo com.example.spaced >"$C/in/My list.txt"
+extra_termux import "$C/in/My list.txt"
+check "Termux command, import of a file name with a space: imported" \
+    sh -c '[ "$1" = 0 ] && grep -qx com.example.spaced "$2"' sh $? "$C/data/detach.list"
+extra_termux restore ""
+check "Termux command, restore with an empty argument: the default backup" \
+    sh -c '[ "$1" = 0 ] && [ "$(cat "$2")" = com.example.saved ]' sh $? "$C/data/detach.list"
+extra_termux set
+check "Termux command, set without an app: the list is emptied" \
+    sh -c '[ "$1" = 0 ] && [ "$(cat "$2")" = "Detached 0 package(s)" ] && [ ! -s "$3" ]' sh $? "$C/out" "$C/data/detach.list"
+
+extra_state
+set --
+x_i=10
+while [ $x_i -lt 50 ]; do
+    set -- "$@" "com.example.n$x_i"
+    x_i=$((x_i + 1))
+done
+pd set "$@"
+check "set with forty apps: all of them, nothing else" \
+    sh -c '[ "$1" = 0 ] && [ "$(wc -l <"$2")" -eq 40 ] && [ "$(grep -c "^com.example.n" "$2")" = 40 ]' sh $? "$C/data/detach.list"
+pd remove "$@"
+check "remove with forty apps: all of them" sh -c '[ "$1" = 0 ] && [ ! -s "$2" ]' sh $? "$C/data/detach.list"
+pd add "$@"
+check "add with forty apps: all of them" sh -c '[ "$1" = 0 ] && [ "$(wc -l <"$2")" -eq 40 ]' sh $? "$C/data/detach.list"
+set --
+pd set
+check "set without an app: the list is emptied" sh -c '[ "$1" = 0 ] && [ ! -s "$2" ]' sh $? "$C/data/detach.list"
+extra_state
+pd set ""
+check "set with an empty name: refused, the list stays" \
+    sh -c '[ "$1" = 1 ] && [ "$(cat "$2")" = "$3" ]' sh $? "$C/data/detach.list" "com.example.a
+com.example.b"
+
+extra_state
+PATH="$STUBS:$PATH" PD_BB=1 "$SH" "$ROOT/module/play-detach" add com.example.c com.example.d >/dev/null 2>&1 &
+x_p1=$!
+PATH="$STUBS:$PATH" PD_BB=1 "$SH" "$ROOT/module/play-detach" add com.example.e com.example.f >/dev/null 2>&1 &
+x_p2=$!
+wait $x_p1
+x_rc=$?
+wait $x_p2
+check "two adds with two apps each at the same moment: all four detached" \
+    sh -c '[ "$1$2" = 00 ] && [ "$(tr "\n" " " <"$3")" = "com.example.a com.example.b com.example.c com.example.d com.example.e com.example.f " ]' \
+    sh $x_rc $? "$C/data/detach.list"
+
+extra_state
+pd import "$C/in/one.txt" "$C/in/two.txt"
+pd import "$C/in/one.txt"
+x_rc=$?
+pd import "$C/in/two.txt"
+check "import of two files one after the other, after both at once: both imported" \
+    sh -c '[ "$1$2" = 00 ] && grep -qx com.example.one "$3" && grep -qx com.example.two "$3" && [ ! -e "$4" ]' \
+    sh $x_rc $? "$C/data/detach.list" "$C/data/list.lock"
+
+# a file name with spaces is one argument
+extra_state
+x_file="$C/storage/Download/My saved list.txt"
+pd backup "$x_file"
+x_rc=$?
+pd clear
+pd restore "$x_file"
+check "backup to and restore from a file name with spaces" \
+    sh -c '[ "$1$2" = 00 ] && [ "$(cat "$3")" = "$4" ]' sh $x_rc $? "$C/data/detach.list" "com.example.a
+com.example.b"
+pd clear
+pd import "$x_file"
+check "import of a file name with spaces" sh -c '[ "$1" = 0 ] && [ "$(wc -l <"$2")" -eq 2 ]' sh $? "$C/data/detach.list"
+
+# an empty argument means none given
+extra_state
+printf 'com.example.old\r\n\r\n# note\r\ncom.example.older\r\n' >"$C/storage/Play-Detach/play-detach-backup.txt"
+pd restore ""
+check "restore with an empty argument: the default backup, also one without a header and with CR line ends" \
+    sh -c '[ "$1" = 0 ] && [ "$(cat "$2")" = "$3" ]' sh $? "$C/data/detach.list" "com.example.old
+com.example.older"
+pd backup ""
+check "backup with an empty argument: the default backup is written" \
+    sh -c '[ "$1" = 0 ] && [ "$(cat "$2")" = "Saved 2 package(s) to $3" ] && grep -q "^# Play Detach backup" "$3"' \
+    sh $? "$C/out" "$C/storage/Play-Detach/play-detach-backup.txt"
+extra_state
+x_i=10
+while [ $x_i -lt 31 ]; do
+    echo "17000000$x_i detach user com.example.n$x_i"
+    x_i=$((x_i + 1))
+done >"$C/data/history.log"
+for x_c in none empty; do
+    if [ $x_c = none ]; then pd history; else pd history ""; fi
+    check "history, count $x_c: the last twenty of twenty-one lines" \
+        sh -c '[ "$1" = 0 ] && [ "$(wc -l <"$2")" -eq 20 ] && [ "$(head -n 1 "$2")" = "1700000011 detach user com.example.n11" ]' sh $? "$C/out"
+done
+for x_c in 1 20 21 22; do
+    pd history $x_c
+    x_rc=$?
+    x_want=$x_c
+    [ $x_c -lt 22 ] || x_want=21
+    check "history $x_c of twenty-one lines: $x_want" sh -c '[ "$1" = 0 ] && [ "$(wc -l <"$2")" -eq "$3" ]' sh $x_rc "$C/out" $x_want
+done
+extra_state
+x_before=$(extra_files)
+extra_shows() { # extra_shows <command> <output>: with an empty argument it only shows
+    pd "$1" ""
+    x_rc=$?
+    [ $x_rc = 0 ] && [ "$(cat "$C/out")" = "$2" ] && extra_same
+}
+check "autobackup with an empty argument: shown, nothing changed" extra_shows autobackup \
+    "Automatic backup: on, $C/storage/Play-Detach/play-detach-auto.txt"
+check "autodetach with an empty argument: shown, nothing changed" extra_shows autodetach "Auto-detach: on"
+check "autoskip with an empty argument: shown, nothing changed" extra_shows autoskip com.example.inst
+check "autolog with an empty argument: shown, nothing changed" extra_shows autolog "1700000001 com.example.b"
+
+# the usage texts, for a wrong or missing argument
+extra_text() { # extra_text <usage> <command and arguments...>
+    x_want=$1
+    shift
+    pd "$@"
+    x_rc=$?
+    [ $x_rc = 1 ] && [ ! -s "$C/out" ] && grep -qxF "Error: use: $x_want" "$C/err" && extra_same
+}
+check "usage text of import, with an empty argument" extra_text "import <file>" import ""
+check "usage text of autobackup" extra_text "autobackup [on|off]" autobackup maybe
+check "usage text of autodetach" extra_text "autodetach [on|off]" autodetach maybe
+check "usage text of history" extra_text "history [count|clear]" history many
+check "usage text of autolog" extra_text "autolog [clear]" autolog frob
+check "usage text of autoskip, with an empty installer" \
+    extra_text "autoskip [list|add|remove <installer>]" autoskip add ""
+
+# a command that does not exist is named, however many words follow it
+extra_unknown() {
+    for x_c in "frob" "frob com.example.a" "frob com.example.a com.example.b"; do
+        # shellcheck disable=SC2086 # words of the command
+        pd $x_c
+        x_rc=$?
+        [ $x_rc = 1 ] && [ ! -s "$C/out" ] && grep -q '^Usage: play-detach' "$C/err" &&
+            grep -qxF "Error: unknown command: frob" "$C/err" && extra_same && continue
+        echo "     came for $x_c: exit $x_rc, $(tail -n 1 "$C/err")"
+        return 1
+    done
+}
+check "unknown command with no, one and two words after it: the help and its name, exit 1" extra_unknown
+
+# with as many arguments as they take, the commands work
+extra_state
+pd autoskip add com.example.store
+x_rc=$?
+pd autoskip remove com.example.inst
+check "autoskip add and remove with one installer each" \
+    sh -c '[ "$1$2" = 00 ] && [ "$(cat "$3")" = com.example.store ]' sh $x_rc $? "$C/data/auto-skip"
+pd scan
+x_rc=$?
+pd check
+check "scan and check without an argument, as the background watcher calls them: exit 0, the new app detached" \
+    sh -c '[ "$1$2" = 00 ] && grep -qx com.example.new "$3"' sh $x_rc $? "$C/data/detach.list"
+extra_state
+rm -f "$C/storage/Play-Detach/play-detach-auto.txt"
+echo com.example.zip >"$C/detach.txt"
+install_module
+rm -f "$C/detach.txt"
+check "install over a list with a detach.txt: imported, and the list saved as the automatic backup" \
+    sh -c 'for p in a b zip; do grep -qx "com.example.$p" "$1" && grep -qx "com.example.$p" "$2" || exit 1; done' \
+    sh "$C/data/detach.list" "$C/storage/Play-Detach/play-detach-auto.txt"
+
+# every command line that README.md and the help page show
+if [ -f "$ROOT/README.md" ]; then
+    sed -n "s/.*su -c '\/data\/adb\/modules\/play-detach\/play-detach \([^']*\)'.*/\1/p" \
+        "$ROOT/README.md" "$ROOT/module/webroot/help.html" | sort -u >"$C/shown.txt"
+    extra_shown() {
+        [ "$(wc -l <"$C/shown.txt")" -ge 15 ] || { echo "     command lines not found"; return 1; }
+        while read -r x_c; do
+            extra_state
+            # shellcheck disable=SC2046 # words of the command
+            pd $(echo "$x_c" | sed "s#/sdcard/#$C/storage/#") </dev/null || { echo "     failed: $x_c"; return 1; }
+        done <"$C/shown.txt"
+    }
+    check "every command line shown in README.md and the help page: exit 0" extra_shown
+else
+    skipped "command lines shown in README.md (no README.md)"
+fi
