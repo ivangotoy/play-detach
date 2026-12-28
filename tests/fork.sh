@@ -1010,3 +1010,469 @@ check "move without shared storage: nothing is made in its place, the old files 
 
 stub getevent </dev/null
 rm -rf "$MV_ROOT"
+
+# ---------------------------------------------------------------------------
+# A detach.list or auto-skip file edited by hand can lack the line end after
+# its last line (tr, sed and cat hand such a line on as it is). That name
+# stays a name of its own when another one is added, by add, import, the
+# automatic detach or autoskip add; everything else reads such a file as it
+# reads any other
+# ---------------------------------------------------------------------------
+
+# hand_list <text>: detach.list as an editor could leave it (printf %b), with
+# a copy to compare it with
+hand_list() {
+    printf '%b' "$1" >"$PD_DATA_DIR/detach.list"
+    cp "$PD_DATA_DIR/detach.list" "$C/as-edited"
+}
+# the list file is still that one, byte for byte
+as_edited() { cmp -s "$C/as-edited" "$PD_DATA_DIR/detach.list"; }
+# the file has exactly these lines, each with its line end
+lines_are() { printf '%s\n' "$2" | cmp -s - "$1"; }
+list_lines_are() { lines_are "$PD_DATA_DIR/detach.list" "$1"; }
+# the names in the list file, however they are written there
+names_are() {
+    [ "$(awk '{ gsub(/\r/, ""); gsub(/^[ \t]+|[ \t]+$/, "") } $0 != "" && !/^#/' "$PD_DATA_DIR/detach.list" | "$REAL_SORT")" = "$1" ]
+}
+# the history without its times
+history_is() { [ "$(sed 's/^[0-9]* //' "$PD_DATA_DIR/history.log" 2>/dev/null | "$REAL_SORT")" = "$1" ]; }
+# nothing in the data folder but the files that stay there, whatever name a
+# temporary file or a lock has
+no_leftovers() { [ -z "$(ls -A "$PD_DATA_DIR" | grep -vx -e 'detach\.list' -e 'auto-skip' -e 'history\.log')" ]; }
+rc_is() { [ "$rc" = "$1" ]; }
+out_is() { [ "$(cat "$C/out")" = "$1" ]; }
+all() { # all <command line>...: every one of them is true
+    for a; do eval "$a" || return 1; done
+}
+# restart_store runs am in the background: wait for its call (at most 5 s)
+store_restarted() {
+    i=0
+    while ! grep -q '^am force-stop com.android.vending' "$WORK/calls.log" && [ $i -lt 50 ]; do sleep 0.1; i=$((i + 1)); done
+    [ $i -lt 50 ]
+}
+# as pd, in the background, stopped at its sort while <flag>.wait is there
+pd_held() {
+    flag=$1
+    shift
+    : >"$flag.wait"
+    PATH="$STUBS:$PATH" PD_BB=1 PD_TEST_SORT_FLAG=$flag "$SH" "$ROOT/module/play-detach" "$@" >"$flag.out" 2>&1 &
+    held=$!
+    i=0
+    while [ ! -s "$flag.reached" ] && kill -0 "$held" 2>/dev/null && [ $i -lt 100 ]; do sleep 0.1; i=$((i + 1)); done
+}
+BANK_OLD="com.example.bank
+com.example.old"
+BANK_OLD_ZOO="$BANK_OLD
+com.example.zoo"
+
+# add
+for e in "no line end=" "a CR and no line end=\\r" "spaces and no line end=  \\t"; do
+    fresh
+    hand_list "com.example.bank\\ncom.example.old${e#*=}"
+    pd add com.example.zoo
+    rc=$?
+    check "add to a list that ends with ${e%%=*}: the last name and the new one are both on it" \
+        all 'rc_is 0' 'out_is "Detached: com.example.zoo"' 'list_lines_are "$BANK_OLD_ZOO"'
+done
+check "add to a list without a line end at its end: the history names the new app only" history_is "detach user com.example.zoo"
+check "add to a list without a line end at its end: the automatic backup has every name" \
+    sh -c '[ "$(grep -v "^#" "$1")" = "$2" ] && grep -qF "3 package(s)" "$1"' sh "$PD_STORAGE/Play-Detach/play-detach-auto.txt" "$BANK_OLD_ZOO"
+pd list
+check "add to a list without a line end at its end: list prints every name" out_is "$BANK_OLD_ZOO"
+fresh
+hand_list 'com.example.old'
+pd add com.example.zoo com.example.bank
+rc=$?
+check "add of two apps to a list of one name without a line end: all three on it" \
+    all 'rc_is 0' 'list_lines_are "$BANK_OLD_ZOO"' 'history_is "detach user com.example.bank
+detach user com.example.zoo"'
+fresh
+hand_list 'com.example.bank\ncom.example.old'
+pd add com.example.old
+rc=$?
+check "add of the last name of a list without a line end: already detached, the names stay, no history line" \
+    all 'rc_is 0' 'out_is "Already detached: com.example.old"' 'names_are "$BANK_OLD"' 'history_is ""'
+check "add of the last name of a list without a line end: written anew, backed up, the Play Store restarted" \
+    all 'list_lines_are "$BANK_OLD"' '[ -s "$PD_STORAGE/Play-Detach/play-detach-auto.txt" ]' store_restarted
+
+# import, also the one of the installer
+fresh
+hand_list 'com.example.bank\ncom.example.old'
+printf 'com.example.zoo' >"$C/in.txt"
+pd import "$C/in.txt"
+rc=$?
+check "import into a list without a line end at its end: every name on it, the history names the new app only" \
+    all 'rc_is 0' 'out_is "Imported 1 package(s)"' 'list_lines_are "$BANK_OLD_ZOO"' 'history_is "detach import com.example.zoo"'
+fresh
+mkdir -p "$C/termux/bin"
+hand_list 'com.example.bank\ncom.example.old'
+printf 'com.example.zoo\n' >"$C/detach.txt"
+install_module
+check "install with a detach.txt over a list without a line end at its end: every name on it" list_lines_are "$BANK_OLD_ZOO"
+
+# the automatic detach
+fresh
+ad_apps com.example.bank com.example.old
+pd autodetach on
+hand_list 'com.example.bank\ncom.example.old'
+ad_apps com.example.bank com.example.old com.example.zoo
+pd scan
+rc=$?
+check "automatic detach with a list without a line end at its end: every name on it, the history names the new app only" \
+    all 'rc_is 0' 'list_lines_are "$BANK_OLD_ZOO"' 'history_is "detach auto com.example.zoo"' 'grep -qx com.example.zoo "$PD_DATA_DIR/seen.list"'
+
+# autoskip add
+fresh
+SKIPS=$PD_DATA_DIR/auto-skip
+printf 'com.example.bank\ncom.example.old' >"$SKIPS"
+pd autoskip add com.example.zoo
+rc=$?
+check "autoskip add to a file without a line end at its end: every installer kept and printed" \
+    all 'rc_is 0' 'out_is "$BANK_OLD_ZOO"' 'lines_are "$SKIPS" "$BANK_OLD_ZOO"'
+ad_apps com.example.app
+pd autodetach on
+printf 'package:com.example.app  installer=com.google.android.packageinstaller\npackage:com.example.x  installer=com.example.old\npackage:com.example.y  installer=com.example.zoo\n' >"$PD_TEST_PM"
+pd scan
+rc=$?
+check "autoskip add to a file without a line end at its end: apps of the old and the new installer are not detached" \
+    all 'rc_is 0' '[ ! -s "$PD_DATA_DIR/detach.list" ]'
+printf 'com.example.bank\ncom.example.old' >"$SKIPS"
+pd autoskip add com.example.old
+rc=$?
+check "autoskip add of the last installer of a file without a line end: the installers stay as they are" \
+    all 'rc_is 0' 'out_is "$BANK_OLD"' 'lines_are "$SKIPS" "$BANK_OLD"'
+
+# two commands at the same moment (the first holds the lock, stopped in its
+# change; the result is the same whichever comes first)
+fresh
+hand_list 'com.example.bank\ncom.example.old'
+pd_held "$C/one" add com.example.zoo
+PATH="$STUBS:$PATH" PD_BB=1 "$SH" "$ROOT/module/play-detach" add com.example.zulu >"$C/two.out" 2>&1 &
+two=$!
+sleep 0.3
+"$REAL_RM" -f "$C/one.wait"
+wait "$held"
+rc=$?
+wait "$two"
+rc2=$?
+check "two adds at the same moment to a list without a line end at its end: every name on it" \
+    all 'rc_is 0' '[ "$rc2" = 0 ]' 'no_leftovers' 'list_lines_are "$BANK_OLD_ZOO
+com.example.zulu"'
+fresh
+hand_list 'com.example.bank\ncom.example.old'
+pd_held "$C/one" remove com.example.bank
+PATH="$STUBS:$PATH" PD_BB=1 "$SH" "$ROOT/module/play-detach" add com.example.zoo >"$C/two.out" 2>&1 &
+two=$!
+sleep 0.3
+"$REAL_RM" -f "$C/one.wait"
+wait "$held"
+rc=$?
+wait "$two"
+rc2=$?
+check "remove, and an add at the same moment, with a list without a line end at its end: both changes made" \
+    all 'rc_is 0' '[ "$rc2" = 0 ]' 'no_leftovers' 'list_lines_are "com.example.old
+com.example.zoo"'
+
+# an add ended by a signal in its change (made or not made, never a part of
+# it), then another one
+BANK_GONE_OLD="com.example.bank
+com.example.gone
+com.example.old"
+for e in "with a line end at its end=\\n" "without a line end at its end="; do
+    fresh
+    hand_list "com.example.bank\\ncom.example.old${e#*=}"
+    pd_held "$C/one" add com.example.gone
+    kill -TERM "$held" 2>/dev/null
+    "$REAL_RM" -f "$C/one.wait"
+    wait "$held"
+    check "add ended by a signal, a list ${e%%=*}: no name lost, nothing left behind" \
+        all '[ -e "$C/one.reached" ]' 'names_are "$BANK_OLD" || names_are "$BANK_GONE_OLD"' no_leftovers
+    pd add com.example.zoo
+    rc=$?
+    check "add after an add ended by a signal, a list ${e%%=*}: every name on it" \
+        all 'rc_is 0' 'names_are "$BANK_OLD_ZOO" || names_are "$BANK_GONE_OLD
+com.example.zoo"'
+done
+
+# The same signal to every process of the command, as Ctrl-C or a terminal
+# that is closed sends it: the part that writes the file ends at once and
+# cannot tidy up, only the command's own cleanup can
+family() { # family <pid>: that process and all it started
+    echo "$1"
+    for kid in $(grep -lx "PPid:[[:space:]]*$1" /proc/[0-9]*/status 2>/dev/null); do
+        kid=${kid#/proc/}
+        family "${kid%/status}"
+    done
+}
+for cmd in "add" "import" "autoskip add"; do
+    fresh
+    hand_list 'com.example.bank\ncom.example.old'
+    cp "$C/as-edited" "$PD_DATA_DIR/auto-skip"
+    echo com.example.zoo >"$C/in.txt"
+    case "$cmd" in import) what=$C/in.txt ;; *) what=com.example.zoo ;; esac
+    # shellcheck disable=SC2086 # one or two words
+    pd_held "$C/one" $cmd "$what"
+    # shellcheck disable=SC2046 # a list of numbers
+    kill -TERM $(family "$held") 2>/dev/null
+    "$REAL_RM" -f "$C/one.wait"
+    wait "$held" 2>/dev/null
+    check "$cmd ended with all its processes, a file without a line end at its end: the file stays as it was, nothing left behind" \
+        all '[ -e "$C/one.reached" ]' as_edited 'cmp -s "$C/as-edited" "$PD_DATA_DIR/auto-skip"' 'history_is ""' no_leftovers
+done
+
+# The limits, 2048 names and 65536 bytes, count the names as they are written
+# after the change: just below, on and just above
+many_names() { awk -v n="$1" 'BEGIN { for (i = 1; i <= n; i++) printf "com.example.n%04d\n", i }'; }
+# 1023 lines of 64 bytes: 65472
+many_bytes() { awk 'BEGIN { for (i = 1; i <= 1023; i++) printf "com.example.n%050d\n", i }'; }
+cut_end() { awk 'NR > 1 { printf "\n" } { printf "%s", $0 }'; }
+# at_limit <names in the list> <line end at the end: yes|no> <expected exit status>
+at_limit() {
+    fresh
+    many_names "$1" >"$C/full"
+    if [ "$2" = yes ]; then cat "$C/full"; else cut_end <"$C/full"; fi >"$PD_DATA_DIR/detach.list"
+    cp "$PD_DATA_DIR/detach.list" "$C/as-edited"
+    [ "$3" != 0 ] || echo com.example.zoo >>"$C/full"
+    pd add com.example.zoo
+    rc=$?
+    rc_is "$3" && names_are "$(cat "$C/full")" && no_leftovers && { rc_is 0 || { as_edited && err_has "too many packages: $(($1 + 1)) "; }; }
+}
+# at_bytes <digits of the new name> <line end at the end: yes|no> <expected exit status>
+at_bytes() {
+    fresh
+    many_bytes >"$C/full"
+    if [ "$2" = yes ]; then cat "$C/full"; else cut_end <"$C/full"; fi >"$PD_DATA_DIR/detach.list"
+    cp "$PD_DATA_DIR/detach.list" "$C/as-edited"
+    new=$(printf "com.example.z%0$1d" 0)
+    [ "$3" != 0 ] || echo "$new" >>"$C/full"
+    pd add "$new"
+    rc=$?
+    rc_is "$3" && names_are "$(cat "$C/full")" && no_leftovers && { rc_is 0 || { as_edited && err_has "too many packages: 1024 "; }; }
+}
+check "add of the 2048th name to a list without a line end at its end: every name on it" at_limit 2047 no 0
+check "add of a name to a full list without a line end at its end: refused, the file stays as it was" at_limit 2048 no 1
+check "add up to 65536 bytes, a list without a line end at its end: every name on it" at_bytes 50 no 0
+check "add over 65536 bytes, a list without a line end at its end: refused, the file stays as it was" at_bytes 51 no 1
+check "add of the 2047th name: every name on the list" at_limit 2046 yes 0
+check "add of the 2048th name: every name on the list" at_limit 2047 yes 0
+check "add of the 2049th name: refused, the file stays as it was" at_limit 2048 yes 1
+pd add com.example.n0001 com.example.n2048
+rc=$?
+check "add of listed names to a full list: exit 0, the names stay" all 'rc_is 0' 'list_lines_are "$(many_names 2048)"'
+check "add up to 65535 bytes: every name on the list" at_bytes 49 yes 0
+check "add up to 65536 bytes: every name on the list" at_bytes 50 yes 0
+check "add over 65536 bytes: refused, the file stays as it was" at_bytes 51 yes 1
+
+# What only reads the list reads the last name too, and leaves the file alone
+fresh
+ad_apps com.example.bank com.example.old
+pd autodetach on
+hand_list '# by hand\n\n  com.example.bank \r\ncom.example.old'
+pd list
+rc=$?
+check "list, a file edited by hand without a line end at its end: the names only" all 'rc_is 0' 'out_is "$BANK_OLD"'
+PD_PROC=$C/noproc pd status
+rc=$?
+check "status, a list without a line end at its end: the last name counted" all 'rc_is 0' 'grep -qx detached=2 "$C/out"'
+pd backup "$C/saved.txt"
+rc=$?
+check "backup of a list without a line end at its end: every name saved" \
+    all 'rc_is 0' '[ "$(grep -v "^#" "$C/saved.txt")" = "$BANK_OLD" ]'
+pd scan
+rc=$?
+check "scan without a new app, a list without a line end at its end: exit 0" rc_is 0
+ad_apps com.example.bank
+pd scan
+ad_apps com.example.bank com.example.old
+pd scan
+rc=$?
+check "scan, the last app of a list without a line end installed again: still detached, no history line" \
+    all 'rc_is 0' 'out_has "Still detached: com.example.old"' 'history_is ""'
+check "list, status, backup and scan leave a list edited by hand as it is" as_edited
+
+# What takes names off or replaces the list
+pd remove com.example.bank
+rc=$?
+check "remove of the first name, a list without a line end at its end: the last one stays" \
+    all 'rc_is 0' 'out_is "Re-attached: com.example.bank"' 'list_lines_are com.example.old' 'history_is "reattach user com.example.bank"'
+fresh
+hand_list 'com.example.bank\ncom.example.old'
+pd remove com.example.old
+rc=$?
+check "remove of the last name, a list without a line end at its end: only that one is taken off" \
+    all 'rc_is 0' 'out_is "Re-attached: com.example.old"' 'list_lines_are com.example.bank' 'history_is "reattach user com.example.old"'
+fresh
+hand_list 'com.example.bank\ncom.example.old'
+pd set com.example.old com.example.zoo
+rc=$?
+check "set over a list without a line end at its end: the history names what changed" \
+    all 'rc_is 0' 'list_lines_are "com.example.old
+com.example.zoo"' 'history_is "detach user com.example.zoo
+reattach user com.example.bank"'
+fresh
+hand_list 'com.example.bank\ncom.example.old'
+printf '# saved\ncom.example.old\ncom.example.zoo' >"$C/in.txt"
+pd restore "$C/in.txt"
+rc=$?
+check "restore of a file without a line end over a list without one: the file's names, the history names what changed" \
+    all 'rc_is 0' 'out_has "Restored 2 package(s)"' 'list_lines_are "com.example.old
+com.example.zoo"' 'history_is "detach restore com.example.zoo
+reattach restore com.example.bank"'
+fresh
+hand_list 'com.example.bank\ncom.example.old'
+pd clear
+rc=$?
+check "clear of a list without a line end at its end: empty, every name in the history" \
+    all 'rc_is 0' '[ ! -s "$PD_DATA_DIR/detach.list" ]' 'history_is "reattach user com.example.bank
+reattach user com.example.old"'
+
+# The same names in a file that is written differently: the file is written
+# anew, with a backup and a restart, and nothing is in the history
+fresh
+hand_list 'com.example.bank\ncom.example.old'
+pd set com.example.old com.example.bank
+rc=$?
+check "set of the same names over a list without a line end at its end: written anew, backed up, the Play Store restarted, no history line" \
+    all 'rc_is 0' 'list_lines_are "$BANK_OLD"' 'history_is ""' '[ -s "$PD_STORAGE/Play-Detach/play-detach-auto.txt" ]' store_restarted
+fresh
+hand_list '# by hand\r\n com.example.old \r\n\ncom.example.bank\n'
+pd add com.example.old
+rc=$?
+check "add of a listed name to a list with comments and spaces: written anew, backed up, the Play Store restarted, no history line" \
+    all 'rc_is 0' 'out_is "Already detached: com.example.old"' 'list_lines_are "$BANK_OLD"' 'history_is ""' \
+    '[ -s "$PD_STORAGE/Play-Detach/play-detach-auto.txt" ]' store_restarted
+
+# A last line that is no name, and lists without any name (older versions
+# wrote an empty list as one blank line): no blank line gets on the list
+for e in "a comment without a line end=com.example.old\\n# com.example.no" "spaces without a line end=com.example.old\\n  " \
+    "blank lines=com.example.old\\n\\n\\n"; do
+    fresh
+    hand_list "${e#*=}"
+    pd add com.example.zoo
+    rc=$?
+    check "add to a list that ends with ${e%%=*}: both names, nothing else" \
+        all 'rc_is 0' 'list_lines_are "com.example.old
+com.example.zoo"' 'history_is "detach user com.example.zoo"'
+done
+for e in "an empty list=" "a list of one blank line=\\n" "a list of one comment without a line end=# none"; do
+    fresh
+    hand_list "${e#*=}"
+    pd add com.example.zoo
+    rc=$?
+    check "add to ${e%%=*}: the new name only" \
+        all 'rc_is 0' 'list_lines_are com.example.zoo' 'history_is "detach user com.example.zoo"'
+done
+
+# autoskip: the rest of what it does with such a file
+fresh
+SKIPS=$PD_DATA_DIR/auto-skip
+printf 'com.example.bank\ncom.example.old' >"$SKIPS"
+pd autoskip list
+rc=$?
+check "autoskip list, a file without a line end at its end: every installer" all 'rc_is 0' 'out_is "$BANK_OLD"'
+ad_apps com.example.app
+pd autodetach on
+printf 'package:com.example.app  installer=com.google.android.packageinstaller\npackage:com.example.x  installer=com.example.old\n' >"$PD_TEST_PM"
+pd scan
+rc=$?
+check "scan, an auto-skip file without a line end at its end: an app of the last installer is not detached" \
+    all 'rc_is 0' '[ ! -s "$PD_DATA_DIR/detach.list" ]'
+pd autoskip remove com.example.bank
+rc=$?
+check "autoskip remove of the first installer, a file without a line end at its end: the last one stays" \
+    all 'rc_is 0' 'out_is com.example.old' 'lines_are "$SKIPS" com.example.old'
+printf 'com.example.bank\ncom.example.old' >"$SKIPS"
+pd autoskip remove com.example.old
+rc=$?
+check "autoskip remove of the last installer, a file without a line end at its end: the first one stays" \
+    all 'rc_is 0' 'out_is com.example.bank' 'lines_are "$SKIPS" com.example.bank'
+for e in "an empty auto-skip file=" "an auto-skip file with blank lines=\\n\\n"; do
+    printf '%b' "${e#*=}" >"$SKIPS"
+    pd autoskip add com.example.zoo
+    rc=$?
+    check "autoskip add to ${e%%=*}: the new installer only" all 'rc_is 0' 'out_is com.example.zoo' 'lines_are "$SKIPS" com.example.zoo'
+done
+
+# A failed read or write is noticed with such a file too: the names stay.
+# tr_cut: the call of tr with that number prints a part of its input and ends
+# as tr does after a read error (message, status 1); the others run the real
+# tr. add and import read the list more than once, so each read can be cut
+mkdir -p "$STUBS/tr_cut"
+cat >"$STUBS/tr_cut/tr" <<STUB
+#!/bin/sh
+echo call >>"\$PD_TEST_TR_CALLS"
+if [ "\$(grep -c call "\$PD_TEST_TR_CALLS")" = "\$PD_TEST_TR_CUT" ]; then
+    head -c 25
+    echo "tr: read error: Input/output error" >&2
+    exit 1
+fi
+exec $(command -v tr) "\$@"
+STUB
+"$REAL_CHMOD" 755 "$STUBS/tr_cut/tr"
+# never less than the old names: a command that failed changed nothing (the
+# file is the same byte for byte: no line end added on the way), one
+# that went on without the cut read has every name
+cut_read() { # cut_read <number of the call> <command...>
+    fresh
+    hand_list 'com.example.bank\ncom.example.old'
+    printf 'com.example.zoo\n' >"$C/in.txt"
+    n=$1
+    shift
+    (
+        PD_TEST_TR_CALLS=$C/tr.calls PD_TEST_TR_CUT=$n
+        export PD_TEST_TR_CALLS PD_TEST_TR_CUT
+        PATH="$STUBS/tr_cut:$PATH" pd "$@"
+    )
+    rc=$?
+    if rc_is 0; then names_are "$BANK_OLD_ZOO"; else as_edited && history_is "" && no_leftovers && [ -s "$C/err" ]; fi
+}
+for n in 1 2; do
+    check "add, read $n cut off, a list without a line end at its end: no name lost" cut_read "$n" add com.example.zoo
+    check "import, read $n cut off, a list without a line end at its end: no name lost" cut_read "$n" import "$C/in.txt"
+done
+fresh
+hand_list 'com.example.bank\ncom.example.old'
+cp "$PD_DATA_DIR/detach.list" "$PD_DATA_DIR/auto-skip"
+PD_TEST_SORT_FAIL=1 pd add com.example.zoo
+rc=$?
+check "add, failed sort, a list without a line end at its end: exit 1, the file stays as it was" \
+    all 'rc_is 1' as_edited 'history_is ""' no_leftovers
+PD_TEST_SORT_FAIL=1 pd autoskip add com.example.zoo
+rc=$?
+check "autoskip add, failed sort, a file without a line end at its end: exit 1, the file stays as it was" \
+    all 'rc_is 1' 'cmp -s "$C/as-edited" "$PD_DATA_DIR/auto-skip"' no_leftovers
+if (trap '' XFSZ && ulimit -f 0) 2>/dev/null; then
+    # (a full /data; output to /dev/null, where it can still be written)
+    full_data() {
+        (trap '' XFSZ && ulimit -f 0 && PATH="$STUBS:$PATH" PD_BB=1 "$SH" "$ROOT/module/play-detach" "$@" >/dev/null 2>&1)
+    }
+    full_data add com.example.zoo
+    rc=$?
+    check "add, no space, a list without a line end at its end: exit 1, the names stay" all 'rc_is 1' 'names_are "$BANK_OLD"' no_leftovers
+    full_data autoskip add com.example.zoo
+    rc=$?
+    check "autoskip add, no space, a file without a line end at its end: exit 1, the installers stay" \
+        all 'rc_is 1' '[ "$(cat "$PD_DATA_DIR/auto-skip")" = "$BANK_OLD" ]' no_leftovers
+else
+    skipped "add and autoskip add, no space, no line end at the end (no ulimit -f or trap XFSZ)"
+fi
+# files that cannot be opened (root opens them all the same)
+"$REAL_CHMOD" 000 "$PD_DATA_DIR/detach.list" "$PD_DATA_DIR/auto-skip"
+if ! cat "$PD_DATA_DIR/detach.list" >/dev/null 2>&1; then
+    pd add com.example.zoo
+    rc=$?
+    check "add, the list cannot be opened: exit 1, the error" all 'rc_is 1' 'err_has "Error: cannot read $PD_DATA_DIR/detach.list"'
+    printf 'com.example.zoo\n' >"$C/in.txt"
+    pd import "$C/in.txt"
+    rc=$?
+    check "import, the list cannot be opened: exit 1, the error" all 'rc_is 1' 'err_has "Error: cannot read $PD_DATA_DIR/detach.list"'
+    pd autoskip add com.example.zoo
+    rc=$?
+    check "autoskip add, the file cannot be opened: exit 1, the error" all 'rc_is 1' 'err_has "Error: cannot read $PD_DATA_DIR/auto-skip"'
+    "$REAL_CHMOD" 600 "$PD_DATA_DIR/detach.list" "$PD_DATA_DIR/auto-skip"
+    check "add, import and autoskip add, files that cannot be opened: both kept as they were" \
+        all 'names_are "$BANK_OLD"' '[ "$(cat "$PD_DATA_DIR/auto-skip")" = "$BANK_OLD" ]' no_leftovers
+else
+    skipped "add, import and autoskip add, files that cannot be opened (runs as root)"
+fi
+"$REAL_CHMOD" 600 "$PD_DATA_DIR/detach.list" "$PD_DATA_DIR/auto-skip"
