@@ -2471,3 +2471,368 @@ wait "$bk_apid"
 check "restore and add in the same moment: both work, no app is lost" \
     sh -c '[ "$1" = 0 ] && [ "$2" = 0 ] && [ "$(cat "$3")" = "$4" ]' sh $src $? "$PD_DATA_DIR/detach.list" "$abc
 com.example.new"
+
+# ---------------------------------------------------------------------------
+# A change of the list, its automatic backup and the restart of the Play
+# Store. The running Play Store keeps the list it read when it started, so a
+# change that is on the list is in force only after a restart that came after
+# it, also when the command is ended while it makes the backup. Every change
+# restarts the Play Store once and has its backup complete when it ends.
+# Each case has its own folder: data, storage, out, err, rc, am.log (one line
+# per call, with the list as it was then) and at-end (the automatic backup
+# right after the command ended).
+# ---------------------------------------------------------------------------
+
+RS=$WORK/restart
+RS_AUTO=Play-Detach/play-detach-auto.txt
+mkdir -p "$RS/bin" "$RS/noam"
+# PD_TEST_AM_FLAG: an am that does not come back: it waits (hold), and after
+# 10 s it leaves <flag>.late and ends
+cat >"$RS/bin/am" <<'EOF'
+#!/bin/sh
+echo "am $* [$(tr '\n' ' ' <"$PD_DATA_DIR/detach.list" 2>/dev/null)]" >>"${PD_DATA_DIR%/data}/am.log"
+[ -n "$PD_TEST_AM_FLAG" ] || exit 0
+i=0
+while [ -e "$PD_TEST_AM_FLAG.wait" ] && [ $i -lt 100 ]; do sleep 0.1; i=$((i + 1)); done
+[ $i -lt 100 ] || : >"$PD_TEST_AM_FLAG.late"
+EOF
+# an am without a running system: what cmd prints and returns then
+cat >"$RS/noam/am" <<'EOF'
+#!/bin/sh
+echo "cmd: Can't find service: activity" >&2
+exit 20
+EOF
+# mv that stops (PD_TEST_AUTO_FLAG, as the hold of the other stubs) or takes
+# a second (PD_TEST_AUTO_SLOW) when it puts the automatic backup in place,
+# and fails when it puts the list in place (PD_TEST_LIST_FAIL)
+cat >"$RS/bin/mv" <<EOF
+#!/bin/sh
+for a; do :; done
+case "\$a" in */play-detach-auto.txt)
+    [ -z "\$PD_TEST_AUTO_SLOW" ] || sleep 1
+    if [ -n "\$PD_TEST_AUTO_FLAG" ]; then
+        : >"\$PD_TEST_AUTO_FLAG.reached"; i=0
+        while [ -e "\$PD_TEST_AUTO_FLAG.wait" ] && [ \$i -lt 300 ]; do sleep 0.1; i=\$((i + 1)); done
+    fi ;;
+*/detach.list) [ -z "\$PD_TEST_LIST_FAIL" ] || exit 1 ;;
+esac
+exec $REAL_MV "\$@"
+EOF
+"$REAL_CHMOD" 755 "$RS/bin/am" "$RS/bin/mv" "$RS/noam/am"
+
+# rs_phone <case>: com.example.old and com.example.two are on the list
+rs_phone() {
+    D=$RS/$1
+    mkdir -p "$D/data" "$D/storage/Download" "$D/storage/Play-Detach"
+    : >"$D/am.log"
+    printf 'com.example.old\ncom.example.two\n' >"$D/data/detach.list"
+}
+# rs_start [VAR=value...] <command...>: play-detach for the case in $D, in
+# the background; RS_SETSID=setsid: as the first process of its own group
+rs_start() {
+    (
+        while :; do case "$1" in [A-Z]*=*) export "$1"; shift ;; *) break ;; esac; done
+        exec env PATH="${RS_PRE:+$RS_PRE:}$RS/bin:$STUBS:$PATH" PD_BB=1 PD_DATA_DIR="$D/data" PD_STORAGE="$D/storage" \
+            PD_TEST_PM="$D/pm.txt" $RS_SETSID "$SH" "$ROOT/module/play-detach" "$@" >"$D/out" 2>"$D/err"
+    ) &
+    echo $! >"$D/pid"
+}
+# rs_wait <case>: until its command ended; keeps the exit status and the
+# automatic backup as it is at that moment
+rs_wait() {
+    wait "$(cat "$RS/$1/pid")" 2>/dev/null
+    echo $? >"$RS/$1/rc"
+    cp "$RS/$1/storage/$RS_AUTO" "$RS/$1/at-end" 2>/dev/null
+}
+rs_run() {
+    rs_start "$@"
+    rs_wait "${D##*/}"
+}
+# rs_change <kind> [VAR=value]: one change of each kind; rs_new <kind>: the
+# list after it
+rs_change() {
+    rs_k=$1
+    shift
+    printf 'com.example.new\ncom.example.old\n' >"$D/file.txt"
+    case "$rs_k" in
+        add) rs_start "$@" add com.example.new ;;
+        remove) rs_start "$@" remove com.example.two ;;
+        set) rs_start "$@" set com.example.old com.example.new ;;
+        import | restore) rs_start "$@" "$rs_k" "$D/file.txt" ;;
+        scan)
+            rs_sideloaded new
+            rs_start "$@" scan
+            ;;
+    esac
+}
+rs_new() {
+    case "$1" in
+        remove) echo "com.example.old " ;;
+        set | restore) echo "com.example.new com.example.old " ;;
+        *) echo "com.example.new com.example.old com.example.two " ;;
+    esac
+}
+# rs_sideloaded <name...>: automatic detach is on, com.example.<name> are new
+rs_sideloaded() {
+    : >"$D/data/auto-detach"
+    echo com.example.old >"$D/data/seen.list"
+    echo "package:com.example.old  installer=com.android.vending" >"$D/pm.txt"
+    for a; do echo "package:com.example.$a  installer=com.google.android.packageinstaller"; done >>"$D/pm.txt"
+}
+rs_list() { tr '\n' ' ' <"$RS/$1/data/detach.list"; }
+rs_rc() { [ "$(cat "$RS/$1/rc")" = "$2" ]; }
+rs_restarts() { [ "$(grep -c '^am force-stop com\.android\.vending' "$RS/$1/am.log")" = "$2" ]; }
+# rs_in_force <case> <list before>: the last restart came after the list got
+# as it is now, or the command left the list as it was
+rs_in_force() {
+    now=$(rs_list "$1")
+    [ "$now" != "$2" ] || return 0
+    case "$(grep '^am force-stop com\.android\.vending' "$RS/$1/am.log" | tail -n 1)" in *" [$now]") return 0 ;; esac
+    return 1
+}
+# rs_once <case> <list>: one restart, and it came with that list in place
+rs_once() { rs_restarts "$1" 1 && rs_in_force "$1" none && [ "$(rs_list "$1")" = "$2" ]; }
+# rs_saved <case> <list>: the automatic backup had that list when the command ended
+rs_saved() { [ "$(grep -v '^#' "$RS/$1/at-end" 2>/dev/null | tr '\n' ' ')" = "$2" ]; }
+# rs_until <seconds> <command...>: until the command is true, or that long
+rs_until() {
+    rs_end=$(($(date +%s) + $1))
+    shift
+    until "$@"; do
+        [ "$(date +%s)" -lt "$rs_end" ] || return 1
+        sleep 0.1
+    done
+}
+rs_clean() { [ -z "$(ls -A "$RS/$1/data" | grep -e lock -e '\.tmp\.')" ] && [ -z "$(ls -A "$RS/$1/storage/Play-Detach" | grep '^\.')" ]; }
+
+# Changes ended while the automatic backup is made: killed (each kind of
+# change), ended by a signal, and by the hangup a closed terminal sends to
+# all processes of the command. All are stopped there at the same time.
+# "whole" is killed with all its processes, and its backup is not let go
+# before the check: nothing of the command is left to restart anything.
+RS_OLD="com.example.old com.example.two "
+RS_KINDS="add remove set import restore scan"
+RS_STOPPED="term hup"
+if have setsid; then RS_STOPPED="$RS_STOPPED group"; fi
+for k in $RS_KINDS; do
+    rs_phone "kill-$k"
+    : >"$D/hold.wait"
+    rs_change "$k" "PD_TEST_AUTO_FLAG=$D/hold"
+done
+for k in $RS_STOPPED whole; do
+    rs_phone "$k"
+    : >"$D/hold.wait"
+    RS_SETSID=
+    case "$k" in group | whole) if have setsid; then RS_SETSID=setsid; fi ;; esac
+    rs_change add "PD_TEST_AUTO_FLAG=$D/hold"
+done
+RS_SETSID=
+rs_all_there() { for k in $RS_KINDS; do [ -e "$RS/kill-$k/hold.reached" ] || return 1; done; for k in $RS_STOPPED whole; do [ -e "$RS/$k/hold.reached" ] || return 1; done; }
+rs_until 15 rs_all_there
+check "change ended during its automatic backup: every command was stopped there" rs_all_there
+rs_kills_in_force() { for k in $RS_KINDS; do rs_in_force "kill-$k" "$RS_OLD" || return 1; done; }
+rs_stops_in_force() { for k in $RS_STOPPED; do rs_in_force "$k" "$RS_OLD" || return 1; done; }
+# (a shell may name the killed jobs on stderr)
+{
+    for k in $RS_KINDS; do
+        kill -9 "$(cat "$RS/kill-$k/pid")"
+        "$REAL_RM" -f "$RS/kill-$k/hold.wait"
+        rs_wait "kill-$k"
+    done
+} 2>/dev/null
+# a restart that was asked for before the terminal is closed gets this time too
+rs_until 3 eval 'rs_kills_in_force && rs_stops_in_force && rs_in_force whole "$RS_OLD"'
+{
+    if have setsid; then kill -9 "-$(cat "$RS/whole/pid")"; else kill -9 "$(cat "$RS/whole/pid")"; fi
+    rs_wait whole
+} 2>/dev/null
+kill -TERM "$(cat "$RS/term/pid")"
+kill -HUP "$(cat "$RS/hup/pid")"
+if have setsid; then kill -HUP "-$(cat "$RS/group/pid")"; fi
+for k in $RS_STOPPED; do
+    "$REAL_RM" -f "$RS/$k/hold.wait"
+    rs_wait "$k"
+done
+rs_until 3 rs_stops_in_force
+check "add killed with all its processes during its automatic backup: the Play Store is restarted with the new list" rs_in_force whole "$RS_OLD"
+"$REAL_RM" -f "$RS/whole/hold.wait"
+for k in $RS_KINDS; do
+    check "$k killed during its automatic backup: the Play Store is restarted with the new list" rs_in_force "kill-$k" "$RS_OLD"
+done
+check "add ended by a signal during its automatic backup: the Play Store is restarted with the new list" rs_in_force term "$RS_OLD"
+check "add ended by a hangup during its automatic backup: the Play Store is restarted with the new list" rs_in_force hup "$RS_OLD"
+if have setsid; then
+    check "add in a terminal closed during its automatic backup: the Play Store is restarted with the new list" rs_in_force group "$RS_OLD"
+else
+    skipped "add in a terminal closed during its automatic backup (no setsid)"
+fi
+rs_ended() { rs_rc "$1" 1 && rs_clean "$1"; }
+check "add ended by a signal during its automatic backup: exit 1, no lock or temporary file left" rs_ended term
+check "add ended by a hangup during its automatic backup: exit 1, no lock or temporary file left" rs_ended hup
+if have setsid; then
+    check "add in a terminal closed during its automatic backup: exit 1, no lock or temporary file left" rs_ended group
+fi
+# the same command again, then another change
+D=$RS/term
+rs_run add com.example.new
+check "the same add after a stopped one: exit 0, the app is on the list" \
+    sh -c '[ "$1" = 0 ] && grep -qx com.example.new "$2"' sh "$(cat "$D/rc")" "$D/data/detach.list"
+rs_until 2 rs_in_force term "$RS_OLD"
+check "the same add after a stopped one: the Play Store was restarted with the new list by then" rs_in_force term "$RS_OLD"
+rs_run add com.example.more
+rs_until 5 rs_in_force term none
+rs_more="com.example.more $(rs_new add)"
+check "another change after a stopped one: backed up with both, the Play Store restarted" \
+    sh -c '[ "$1" = 0 ] && [ "$2" = "$3" ]' sh "$(cat "$D/rc")" "$(rs_list term)" "$rs_more"
+check "another change after a stopped one: its automatic backup has both, the restart too" \
+    eval 'rs_saved term "$rs_more" && rs_in_force term none'
+
+# Changes that run to their end. All are started first; the restarts are
+# counted once every one came and a second more for one too many.
+for k in $RS_KINDS; do
+    rs_phone "end-$k"
+    rs_change "$k"
+    rs_wait "end-$k"
+done
+rs_phone clear
+printf '# a backup\ncom.example.old\ncom.example.two\n' >"$D/storage/$RS_AUTO"
+rs_run clear
+rs_phone last
+printf 'com.example.old\n' >"$D/data/detach.list"
+printf '# a backup\ncom.example.old\n' >"$D/storage/$RS_AUTO"
+rs_run remove com.example.old
+rs_phone first
+"$REAL_RM" -f "$D/data/detach.list"
+rs_run add com.example.new
+rs_phone off
+: >"$D/data/no-auto-backup"
+rs_run add com.example.new
+rs_phone nofolder
+rmdir "$D/storage/Play-Detach"
+rs_run add com.example.new
+rs_phone unsaved
+mkdir "$D/storage/$RS_AUTO"
+rs_run add com.example.new
+rs_phone slow
+rs_run PD_TEST_AUTO_SLOW=1 add com.example.new
+rs_phone noam
+RS_PRE=$RS/noam
+rs_run add com.example.new
+RS_PRE=
+# an am that does not come back
+rs_phone stuckam
+: >"$D/hold.wait"
+rs_run "PD_TEST_AM_FLAG=$D/hold" add com.example.new
+rs_kept_waiting=
+[ ! -e "$D/hold.late" ] || rs_kept_waiting=1
+"$REAL_RM" -f "$D/hold.wait"
+# a backup without a change of the list
+rs_phone turnon
+: >"$D/data/no-auto-backup"
+rs_run autobackup on
+rs_phone copy
+rs_run backup
+# a list as an older version or a hand left it: comment, blank line, CR, not sorted
+rs_phone older
+printf '# my apps\r\ncom.example.two\r\n\r\ncom.example.old\r\n' >"$D/data/detach.list"
+rs_run add com.example.old
+# the automatic detach takes five new apps at once, not six
+rs_phone five
+rs_sideloaded a b c d e
+rs_run scan
+rs_phone six
+rs_sideloaded a b c d e f
+rs_run scan
+# the list holds 2048 apps, not 2049
+awk 'BEGIN { for (i = 1; i <= 2049; i++) print "com.example.n" i }' >"$RS/names.txt"
+rs_phone full
+sed 2049d "$RS/names.txt" >"$D/file.txt"
+rs_run restore "$D/file.txt"
+rs_phone overfull
+rs_run restore "$RS/names.txt"
+rs_phone unwritten
+rs_run PD_TEST_SORT_FAIL=1 add com.example.new
+rs_phone unplaced
+rs_run PD_TEST_LIST_FAIL=1 add com.example.new
+# ended before the list is written (while the list lock is made)
+rs_phone early
+: >"$D/hold.wait"
+rs_start "PD_TEST_MKDIR_FLAG=$D/hold" add com.example.new
+rs_until 10 [ -e "$D/hold.reached" ]
+kill -TERM "$(cat "$D/pid")"
+"$REAL_RM" -f "$D/hold.wait"
+rs_wait early
+# two changes at once: the second comes while the first makes its backup
+rs_phone both
+: >"$D/hold.wait"
+rs_start "PD_TEST_AUTO_FLAG=$D/hold" add com.example.a
+rs_until 10 [ -e "$D/hold.reached" ]
+rs_first=$(cat "$D/pid")
+rs_start add com.example.b
+rs_second=$(cat "$D/pid")
+rs_gone() { ! kill -0 "$1" 2>/dev/null; }
+rs_until 1 rs_gone "$rs_second"
+"$REAL_RM" -f "$D/hold.wait"
+wait "$rs_first"
+rs_first=$?
+rs_wait both
+
+rs_all_restarted() {
+    for k in end-add end-remove end-set end-import end-restore end-scan clear last first off nofolder unsaved slow stuckam older five full; do
+        rs_restarts "$k" 0 && return 1
+    done
+    ! rs_restarts both 0 && ! rs_restarts both 1
+}
+rs_until 5 rs_all_restarted
+sleep 1
+rs_done() { rs_rc "$1" 0 && [ "$(cat "$RS/$1/out")" = "$2" ] && [ ! -s "$RS/$1/err" ]; }
+for k in $RS_KINDS; do
+    check "$k: exit 0, the automatic backup has the new list when it ends" \
+        eval 'rs_rc "end-$k" 0 && rs_saved "end-$k" "$(rs_new "$k")"'
+    check "$k: the Play Store is restarted once, with the new list in place" rs_once "end-$k" "$(rs_new "$k")"
+done
+check "clear: exit 0, the automatic backup keeps the old list" eval 'rs_done clear "All apps re-attached" && rs_saved clear "$RS_OLD"'
+check "clear: the Play Store is restarted once, with the empty list in place" rs_once clear ""
+check "remove of the last app: exit 0, the automatic backup keeps the old list" \
+    eval 'rs_done last "Re-attached: com.example.old" && rs_saved last "com.example.old "'
+check "remove of the last app: the Play Store is restarted once, with the empty list in place" rs_once last ""
+check "add of the first app: backed up, the Play Store restarted once with it" \
+    eval 'rs_done first "Detached: com.example.new" && rs_saved first "com.example.new " && rs_once first "com.example.new "'
+check "add with the automatic backup off: no backup, no warning, the Play Store restarted once" \
+    eval 'rs_done off "Detached: com.example.new" && [ ! -e "$RS/off/storage/$RS_AUTO" ] && rs_once off "$(rs_new add)"'
+check "add without the Play-Detach folder: backed up to Download, the Play Store restarted once" \
+    eval 'rs_done nofolder "Detached: com.example.new" && grep -qx com.example.new "$RS/nofolder/storage/Download/play-detach-auto.txt" && rs_once nofolder "$(rs_new add)"'
+check "add, the automatic backup not saved: exit 0, its message, the warning on stderr" \
+    eval 'rs_rc unsaved 0 && [ "$(cat "$RS/unsaved/out")" = "Detached: com.example.new" ] &&
+        [ "$(cat "$RS/unsaved/err")" = "Warning: the automatic backup could not be saved to $RS/unsaved/storage/$RS_AUTO" ]'
+check "add, the automatic backup not saved: the Play Store is restarted once" rs_once unsaved "$(rs_new add)"
+check "add, a backup that takes its time: complete when the command ends" \
+    eval 'rs_done slow "Detached: com.example.new" && rs_saved slow "$(rs_new add)" && rs_once slow "$(rs_new add)"'
+check "add, the Play Store cannot be restarted: exit 0, its message, no error of am" \
+    eval 'rs_done noam "Detached: com.example.new" && rs_saved noam "$(rs_new add)"'
+check "add, the restart of the Play Store does not come back: the command does not wait for it, backed up" \
+    eval '[ -z "$rs_kept_waiting" ] && rs_done stuckam "Detached: com.example.new" && rs_saved stuckam "$(rs_new add)" && rs_once stuckam "$(rs_new add)"'
+check "autobackup on: the list is saved, the Play Store is not restarted" \
+    eval 'rs_done turnon "Automatic backup: on, $RS/turnon/storage/$RS_AUTO" && rs_saved turnon "$RS_OLD" && rs_restarts turnon 0'
+check "backup: the list is saved, the Play Store is not restarted" \
+    eval 'rs_rc copy 0 && grep -qx com.example.two "$RS/copy/storage/Play-Detach/play-detach-backup.txt" && rs_restarts copy 0'
+check "add of a listed app to a list of an older version: the list written clean, backed up, the Play Store restarted once" \
+    eval 'rs_done older "Already detached: com.example.old" && rs_saved older "$RS_OLD" && rs_once older "$RS_OLD"'
+check "scan, as many new apps as are detached at once: backed up, the Play Store restarted once" \
+    eval 'rs_rc five 0 && rs_saved five "$(rs_list five)" && grep -qx com.example.e "$RS/five/data/detach.list" && rs_once five "$(rs_list five)"'
+check "scan, one new app more than that: the list stays, no backup, no restart" \
+    eval 'rs_rc six 0 && [ "$(rs_list six)" = "$RS_OLD" ] && [ ! -e "$RS/six/at-end" ] && rs_restarts six 0'
+check "restore of as many apps as the list holds: backed up, the Play Store restarted once" \
+    eval 'rs_rc full 0 && rs_saved full "$(rs_list full)" && [ "$(wc -l <"$RS/full/data/detach.list")" = 2048 ] && rs_once full "$(rs_list full)"'
+check "restore of one app more than that: exit 1, the list stays, no backup, no restart" \
+    eval 'rs_rc overfull 1 && [ "$(rs_list overfull)" = "$RS_OLD" ] && [ ! -e "$RS/overfull/at-end" ] && rs_restarts overfull 0'
+check "add, the list cannot be written: exit 1, the list stays, no backup, no restart" \
+    eval 'rs_rc unwritten 1 && [ "$(rs_list unwritten)" = "$RS_OLD" ] && [ ! -e "$RS/unwritten/at-end" ] && rs_restarts unwritten 0'
+check "add, the new list cannot be put in place: exit 1, the list stays, no backup, no restart" \
+    eval 'rs_rc unplaced 1 && rs_clean unplaced && [ "$(rs_list unplaced)" = "$RS_OLD" ] && [ ! -e "$RS/unplaced/at-end" ] && rs_restarts unplaced 0'
+check "add ended by a signal before the list is written: exit 1, the list stays, no backup, no restart" \
+    eval 'rs_rc early 1 && rs_clean early && [ "$(rs_list early)" = "$RS_OLD" ] && [ ! -e "$RS/early/at-end" ] && rs_restarts early 0'
+check "two changes at once: both exit 0, both on the list and in the automatic backup" \
+    eval '[ "$rs_first" = 0 ] && rs_rc both 0 && [ "$(rs_list both)" = "com.example.a com.example.b $RS_OLD" ] && rs_saved both "$(rs_list both)"'
+check "two changes at once: one restart each, the last with both on the list" eval 'rs_restarts both 2 && rs_in_force both none'
+"$REAL_RM" -rf "$RS"
