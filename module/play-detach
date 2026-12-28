@@ -457,8 +457,10 @@ auto_backup() {
 }
 
 # Runs in the background so the caller (WebUI or terminal) is not kept waiting.
+# The hangup is ignored before am starts: su can close the terminal of this
+# command the moment it ends, which would end am too.
 restart_store() {
-    am force-stop "$STORE" >/dev/null 2>&1 &
+    (trap '' HUP; am force-stop "$STORE" >/dev/null 2>&1 &)
 }
 
 # Prints a variable line by line without passing it as a command argument
