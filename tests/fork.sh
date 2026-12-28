@@ -604,3 +604,409 @@ sys.exit(not ok)' "$C/rb2-out/$RBZ"
 else
     skipped "build.sh zip bytes (needs bash, zip and python3)"
 fi
+
+# ---------------------------------------------------------------------------
+# The move from zygisk-detach: its list is taken over once, one bad entry
+# does not stop the others, its files go only when the list has arrived, and
+# the automatic backup lies in Play-Detach. The real customize.sh runs from a
+# copy of module/ in which only the fixed folders /data/adb and /data/data
+# point into the case folder.
+# ---------------------------------------------------------------------------
+
+# (move_phone runs in a pipeline: the folders of the case are named here)
+fresh
+MV_ROOT=$WORK/move
+mkdir -p "$MV_ROOT"
+cp -R "$ROOT/module" "$MV_ROOT/module"
+for f in customize.sh play-detach; do
+    sed -e "s|/data/adb|$WORK/case/adb|g" -e "s|/data/data|$WORK/case/dd|g" "$ROOT/module/$f" >"$MV_ROOT/module/$f"
+done
+# reached only when the script neither ended the installer nor set -e in it
+printf '%s\n' 'case $- in *e*) ;; *) ui_print "the installer goes on" ;; esac' >>"$MV_ROOT/module/customize.sh"
+MV_OLD=$WORK/case/adb/modules/zygisk-detach
+MV_FILES=$WORK/case/adb/zygisk-detach
+MV_AUTO=play-detach-auto.txt
+
+# getevent -lq while a volume key is pressed and released (PD_TEST_KEY: up or
+# down), or with no key at all; PD_TEST_KEY=end: the installer is killed while
+# it waits for the key
+stub getevent <<'STUB'
+ev() { printf '/dev/input/event2: %-12.12s %-20.20s %-20.20s\n' "$@"; }
+case "$PD_TEST_KEY" in
+    up) k=KEY_VOLUMEUP ;;
+    down) k=KEY_VOLUMEDOWN ;;
+    end) kill -9 "$(cat "$PD_TEST_INSTALLER")"; exit 0 ;;
+    *) exit 0 ;;
+esac
+ev EV_KEY "$k" DOWN
+ev EV_SYN SYN_REPORT 00000000
+ev EV_KEY "$k" UP
+ev EV_SYN SYN_REPORT 00000000
+STUB
+
+# A phone with zygisk-detach and the list on stdin. Its command here keeps the
+# names as text; like the real one, `detach list` makes its folder when it is
+# missing, prints one name a line, prints nothing with status 0 when there is
+# no list or an empty one, and only an error with status 1 for a damaged one.
+move_phone() {
+    fresh
+    mkdir -p "$C/tmp" "$MV_OLD" "$MV_FILES"
+    cat >"$MV_FILES/detach.bin"
+    cat >"$MV_OLD/detach" <<STUB
+#!/bin/sh
+[ -d "$MV_FILES" ] || mkdir "$MV_FILES" || exit 101
+[ "\$1" = list ] || { echo "Unexpected command: \$1" >&2; exit 1; }
+[ -z "\$PD_TEST_LISTED" ] || rm -f "\$PD_TEST_LISTED"
+[ -e "$MV_FILES/detach.bin" ] || exit 0
+if [ "\$(cat "$MV_FILES/detach.bin")" = damaged ]; then
+    echo "Corrupted detach.bin. Reset and try again." >&2
+    exit 1
+fi
+cat "$MV_FILES/detach.bin"
+STUB
+    "$REAL_CHMOD" 755 "$MV_OLD/detach"
+}
+# move_install [up|down|end]: installs Play Detach, with that key when asked
+move_install() {
+    rm -f "$C/installer.pid"
+    (
+        # the first chmod comes from the installer's own shell
+        chmod() {
+            [ -s "$C/installer.pid" ] || sh -c 'echo "$PPID"' >"$C/installer.pid"
+            command chmod "$@"
+        }
+        ROOT=$MV_ROOT TMPDIR=${MV_TMP:-$C/tmp} PD_TEST_KEY=$1 PD_TEST_INSTALLER=$C/installer.pid
+        export TMPDIR PD_TEST_KEY PD_TEST_INSTALLER
+        install_module
+    ) 2>/dev/null
+}
+# What the root manager does at a restart: a module marked for removal goes
+move_restart() { [ ! -e "$MV_OLD/remove" ] || rm -rf "$MV_OLD"; }
+move_ended() { ! grep -q ABORT "$C/install.log" && grep -q 'Manage apps from' "$C/install.log" && grep -qx 'the installer goes on' "$C/install.log"; }
+move_list() { move_ended && list_is "$1"; }
+move_has() { grep -qx -- "$1" "$PD_DATA_DIR/detach.list"; }
+move_names() { for w; do grep -qF -- "$w" "$C/install.log" || return 1; done; }
+MV_TWO="com.example.keep
+com.example.more"
+
+# --- a first move, for each answer ---
+
+printf '%s\n' "$MV_TWO" com.example.keep | move_phone
+mkdir -p "$C/dd/com.termux/files/usr/bin"
+echo 'su -c /data/adb/modules/zygisk-detach/detach "$@"' >"$C/dd/com.termux/files/usr/bin/detach"
+pd add com.example.own com.example.keep
+move_install up
+check "move, Vol+: the list is merged into the own one" move_list "com.example.keep
+com.example.more
+com.example.own"
+check "move, Vol+: the old module is marked for removal, its files and its Termux command are gone" \
+    sh -c '[ -e "$1/remove" ] && [ ! -e "$2" ] && [ ! -e "$3" ]' sh "$MV_OLD" "$MV_FILES" "$C/dd/com.termux/files/usr/bin/detach"
+pd remove com.example.more
+move_install
+check "move, Vol+, installed again before the restart: nothing comes back" move_list "com.example.keep
+com.example.own"
+
+echo "$MV_TWO" | move_phone
+mkdir -p "$C/dd/com.termux/files/usr/bin"
+echo 'echo another command' >"$C/dd/com.termux/files/usr/bin/detach"
+pd add com.example.keep com.example.more com.example.own
+move_install up
+check "move, Vol+, every app already on the own list: list as before, marked for removal, the old files gone" \
+    sh -c '[ "$(cat "$1")" = "$2" ] && [ -e "$3/remove" ] && [ ! -e "$4" ]' sh "$PD_DATA_DIR/detach.list" "$MV_TWO
+com.example.own" "$MV_OLD" "$MV_FILES"
+check "move, Vol+: a Termux command detach of something else stays" [ -e "$C/dd/com.termux/files/usr/bin/detach" ]
+
+echo "$MV_TWO" | move_phone
+move_install down
+check "move, Vol-: the list is copied" move_list "$MV_TWO"
+check "move, Vol-: the old module stays switched on, with its files" \
+    sh -c '[ ! -e "$1/remove" ] && [ ! -e "$1/disable" ] && [ -s "$2/detach.bin" ]' sh "$MV_OLD" "$MV_FILES"
+echo com.example.later >>"$MV_FILES/detach.bin"
+move_install down
+check "move, Vol-, the old module used on: the next install copies its list again" move_has com.example.later
+
+# The longest name zygisk-detach can hold (its length byte counts two for each
+# letter but the last)
+MV_LONG=com.example.$(printf '%0116d' 0 | tr 0 x)
+printf '%s\n' com.example.keep "$MV_LONG" | move_phone
+move_install
+check "move, no key: the list is copied, the longest name too" move_list "com.example.keep
+$MV_LONG"
+check "move, no key: the old module is switched off, not removed, with its files" \
+    sh -c '[ -e "$1/disable" ] && [ ! -e "$1/remove" ] && [ -s "$2/detach.bin" ]' sh "$MV_OLD" "$MV_FILES"
+
+# --- taken over once ---
+
+for how in "switched off by the move" "switched off before the move" "marked for removal before the move"; do
+    echo "$MV_TWO" | move_phone
+    case "$how" in
+        *off\ before*) : >"$MV_OLD/disable" ;;
+        *removal*) : >"$MV_OLD/remove" ;;
+    esac
+    move_install
+    check "move, old module $how: the list is copied" move_list "$MV_TWO"
+    pd remove com.example.more
+    move_install
+    check "update after the move, old module $how: a re-attached app stays re-attached" move_list com.example.keep
+    pd clear
+    move_install
+    check "one more update, old module $how: an emptied list stays empty" move_list ""
+done
+
+echo "$MV_TWO" | move_phone
+move_install
+pd remove com.example.more
+: >"$MV_OLD/remove"
+move_install
+check "update after the move, the old module marked for removal since: a re-attached app stays re-attached" move_list com.example.keep
+
+# A move made by an older version left an empty file disable and nothing else.
+# One last copy is allowed at the first update, none after it.
+echo "$MV_TWO" | move_phone
+: >"$MV_OLD/disable"
+printf 'com.example.keep\ncom.example.own\n' >"$PD_DATA_DIR/detach.list"
+move_install
+check "first update after a move by an older version: no app of the own list is lost, the old files stay" \
+    sh -c 'grep -qx com.example.keep "$1" && grep -qx com.example.own "$1" && [ -s "$2/detach.bin" ]' sh "$PD_DATA_DIR/detach.list" "$MV_FILES"
+pd remove com.example.more
+move_install
+check "second update after a move by an older version: a re-attached app stays re-attached" move_list "com.example.keep
+com.example.own"
+
+# Switched on again and used: a new move (the pause: the list is written in a
+# later second than the move, as in real use)
+echo "$MV_TWO" | move_phone
+move_install
+pd remove com.example.more
+sleep 1
+rm -f "$MV_OLD/disable"
+echo com.example.later >>"$MV_FILES/detach.bin"
+move_install
+check "old module switched on again and used: its list is copied again, own apps stay" \
+    sh -c '[ "$(grep -cx -e com.example.keep -e com.example.later "$1")" = 2 ] && [ -e "$2/disable" ]' sh "$PD_DATA_DIR/detach.list" "$MV_OLD"
+pd remove com.example.later
+move_install
+check "update after that second move: a re-attached app stays re-attached" not move_has com.example.later
+
+# Switched on again with the list it had: it works again, so this is a new
+# move too, whatever was taken over before
+echo "$MV_TWO" | move_phone
+move_install
+pd remove com.example.more
+rm -f "$MV_OLD/disable"
+move_install
+check "old module switched on again, its list as before: it is copied again" move_list "$MV_TWO"
+
+echo "$MV_TWO" | move_phone
+move_install
+sleep 1
+rm -f "$MV_OLD/disable"
+echo com.example.later >>"$MV_FILES/detach.bin"
+: >"$MV_OLD/disable"
+move_install
+check "old module switched on again, used and switched off by hand: its list is copied again" move_has com.example.later
+
+# Play Detach removed (its data folder goes) and installed anew: a first move
+echo "$MV_TWO" | move_phone
+move_install
+rm -rf "$PD_DATA_DIR"
+move_install
+check "Play Detach removed and installed for the first time again: the list of the switched off module is copied" move_list "$MV_TWO"
+
+# --- entries that are no package name ---
+
+printf '%s\n' 'package:com.example.first' com.example.keep 'com.example.two com.example.three' com.example.more 'com.example.last # note' | move_phone
+move_install
+check "move, entries that are no package name: the valid ones come over, no part of the others" move_list "$MV_TWO"
+check "move, entries that are no package name: each one left out is named" \
+    move_names package:com.example.first 'com.example.two com.example.three' 'com.example.last # note'
+# Only letters, digits, dots and _ are not enough for a package name, and a
+# name needs no dot
+printf '%s\n' com.example.keep com..example.dots android .com.example.dot com.example.more | move_phone
+move_install
+check "move, names with a dot too many: the valid ones come over, one without a dot too" move_list "android
+$MV_TWO"
+check "move, names with a dot too many: each one left out is named" move_names com..example.dots .com.example.dot
+printf '%s\n' com.example.keep 'package:com.example.first' com.example.more | move_phone
+pd add com.example.own
+move_install up
+check "move, Vol+, an entry that is no package name: the valid ones come over, own apps stay" move_list "$MV_TWO
+com.example.own"
+printf '%s\n' 'package:com.example.first' | move_phone
+move_install up
+check "move, Vol+, no entry is a package name: the old files stay" [ -s "$MV_FILES/detach.bin" ]
+check "move, Vol+, no entry is a package name: the installer ends well and names it" \
+    sh -c 'grep -qx "the installer goes on" "$1" && grep -qF package:com.example.first "$1"' sh "$C/install.log"
+
+# play-detach import itself still takes a file whole or not at all, and so
+# does detach.txt of the zip
+printf 'com.example.a\npackage:com.example.b\n' >"$C/bad.txt"
+pd add com.example.own
+pd import "$C/bad.txt"
+check "import of a file with an invalid name: exit 1, the error names it, nothing on standard output" \
+    sh -c '[ "$1" = 1 ] && [ ! -s "$2" ] && grep -qF "invalid package name" "$3" && grep -qF package:com.example.b "$3"' sh $? "$C/out" "$C/err"
+check "import of a file with an invalid name: the list stays" list_is com.example.own
+echo "$MV_TWO" | move_phone
+printf 'com.example.a\npackage:com.example.b\n' >"$C/detach.txt"
+move_install
+check "move with a detach.txt that has an invalid name: the old list comes over, detach.txt is refused whole" move_list "$MV_TWO"
+printf 'com.example.zip\n' >"$C/detach.txt"
+move_install
+check "update after the move with a detach.txt: its apps are detached, it is removed" \
+    sh -c 'grep -qx com.example.zip "$1" && [ ! -e "$2" ]' sh "$PD_DATA_DIR/detach.list" "$C/mp/detach.txt"
+
+# --- the old list did not arrive ---
+
+# move_again: after a restart, one more install without the fault
+move_again() {
+    move_restart
+    move_install
+    move_ended && move_has com.example.keep && move_has com.example.more
+}
+
+# An empty old list and one that is missing: nothing can be lost
+: | move_phone
+move_install up
+check "move, Vol+, the old list is empty: marked for removal, the old files gone, list empty" \
+    sh -c '[ -e "$1/remove" ] && [ ! -e "$2" ] && [ ! -s "$3" ]' sh "$MV_OLD" "$MV_FILES" "$PD_DATA_DIR/detach.list"
+check "move, Vol+, the old list is empty: the installer ends well" move_ended
+cp "$C/install.log" "$MV_ROOT/empty.log"
+: | move_phone
+rm -f "$MV_FILES/detach.bin"
+pd add com.example.own
+move_install
+check "move, no old list there: the own list stays, the installer ends well" move_list com.example.own
+
+echo damaged | move_phone
+move_install up
+check "move, Vol+, the old list is damaged: the old files stay" [ -s "$MV_FILES/detach.bin" ]
+check "move, Vol+, the old list is damaged: the user is told (not the messages of an empty list)" \
+    not cmp -s "$C/install.log" "$MV_ROOT/empty.log"
+check "move, Vol+, the old list is damaged: the installer ends well" move_ended
+
+# The old command cannot be started (its interpreter is missing)
+echo "$MV_TWO" | move_phone
+cp "$MV_OLD/detach" "$C/detach.good"
+printf '#!%s/nowhere/sh\n' "$C" >"$MV_OLD/detach"
+move_install up
+check "move, Vol+, the old command does not start: the old files stay" [ -s "$MV_FILES/detach.bin" ]
+check "move, Vol+, the old command does not start: the user is told" not cmp -s "$C/install.log" "$MV_ROOT/empty.log"
+check "move, Vol+, the old command does not start: the installer ends well" move_ended
+cp "$C/detach.good" "$MV_OLD/detach"
+check "move, Vol+, the old command does not start: once it works, after a restart, the next install brings the apps" move_again
+echo "$MV_TWO" | move_phone
+rm -f "$MV_OLD/detach"
+move_install up
+check "move, Vol+, the old command is missing: the old files stay" [ -s "$MV_FILES/detach.bin" ]
+check "move, Vol+, the old command is missing: the installer ends well" move_ended
+
+# The list cannot be written (sort fails, as with a full memory)
+echo "$MV_TWO" | move_phone
+pd add com.example.own
+(
+    PD_TEST_SORT_FAIL=1
+    export PD_TEST_SORT_FAIL
+    move_install up
+)
+check "move, Vol+, the list cannot be written: the old files stay" [ -s "$MV_FILES/detach.bin" ]
+check "move, Vol+, the list cannot be written: the own list stays, the installer ends well" move_list com.example.own
+check "move, Vol+, the list cannot be written: after a restart the next install brings the apps" move_again
+echo "$MV_TWO" | move_phone
+(
+    PD_TEST_SORT_FAIL=1
+    export PD_TEST_SORT_FAIL
+    move_install
+)
+check "move, no key, the list cannot be written: the old files stay" [ -s "$MV_FILES/detach.bin" ]
+check "move, no key, the list cannot be written: after a restart the next install brings the apps" move_again
+
+# No folder for temporary files: the apps arrive or the old files stay
+echo "$MV_TWO" | move_phone
+MV_TMP=$C/nowhere move_install up
+MV_TMP=
+check "move, Vol+, no folder for temporary files: no app is lost" \
+    sh -c '[ "$(cat "$1")" = "$2" ] || [ "$(cat "$3" 2>/dev/null)" = "$2" ]' sh "$PD_DATA_DIR/detach.list" "$MV_TWO" "$MV_FILES/detach.bin"
+
+# As many packages as a list may have (own and old ones together), and one more
+move_own() { awk -v n="$1" 'BEGIN { for (i = 0; i < n; i++) printf "com.a%04d\n", i }' >"$PD_DATA_DIR/detach.list"; }
+echo "$MV_TWO" | move_phone
+move_own 2046
+move_install up
+check "move, Vol+, the list is full to the last place: every app arrives, the old files are gone" \
+    sh -c '[ "$(wc -l <"$1")" -eq 2048 ] && grep -qx com.example.more "$1" && [ ! -e "$2" ]' sh "$PD_DATA_DIR/detach.list" "$MV_FILES"
+echo "$MV_TWO" | move_phone
+move_own 2047
+move_install up
+check "move, Vol+, one app too many for the list: the old files stay" [ -s "$MV_FILES/detach.bin" ]
+check "move, Vol+, one app too many for the list: no own app is lost, the installer ends well" \
+    sh -c '[ "$(grep -c "^com\.a" "$1")" -eq 2047 ] && [ "$(wc -l <"$1")" -le 2048 ] && grep -qx "the installer goes on" "$2"' sh "$PD_DATA_DIR/detach.list" "$C/install.log"
+
+# The installer is killed while it waits for the key
+echo "$MV_TWO" | move_phone
+move_install end
+check "move, installer killed at the question: the old files stay" [ -s "$MV_FILES/detach.bin" ]
+move_install up
+check "move, installer killed at the question: the next install brings the apps" move_list "$MV_TWO"
+
+# Another command changes the list in the same moment: it holds the lock of
+# the list until the installer has asked zygisk-detach for its list
+echo "$MV_TWO" | move_phone
+: >"$C/now.wait"
+PATH="$STUBS:$PATH" PD_BB=1 PD_TEST_SORT_FLAG=$C/now "$SH" "$ROOT/module/play-detach" add com.example.now >/dev/null 2>&1 &
+mvpid=$!
+i=0
+while [ ! -e "$C/now.reached" ] && [ $i -lt 100 ]; do sleep 0.1; i=$((i + 1)); done
+(
+    PD_TEST_LISTED=$C/now.wait
+    export PD_TEST_LISTED
+    move_install up
+)
+rm -f "$C/now.wait"
+wait $mvpid
+check "move while another command changes the list: both changes are in it" move_list "$MV_TWO
+com.example.now"
+
+# --- the automatic backup made during the move ---
+
+# move_backup <app...>: the backup has these apps, and Download has none
+move_backup() {
+    [ ! -e "$PD_STORAGE/Download/$MV_AUTO" ] || return 1
+    for w; do grep -qx -- "$w" "$PD_STORAGE/Play-Detach/$MV_AUTO" || return 1; done
+}
+echo "$MV_TWO" | move_phone
+rmdir "$PD_STORAGE/Play-Detach"
+move_install
+check "move, no Play-Detach folder yet: it is made and has the automatic backup" \
+    grep -qx com.example.more "$PD_STORAGE/Play-Detach/$MV_AUTO"
+check "move, no Play-Detach folder yet: no automatic backup is left in Download" [ ! -e "$PD_STORAGE/Download/$MV_AUTO" ]
+echo "$MV_TWO" | move_phone
+rmdir "$PD_STORAGE/Play-Detach"
+"$REAL_CHMOD" 771 "$PD_STORAGE/Download"
+move_install
+check "move, no Play-Detach folder yet: it is made with the mode of Download" [ "$(stat -c %a "$PD_STORAGE/Play-Detach")" = 771 ]
+echo "$MV_TWO" | move_phone
+rmdir "$PD_STORAGE/Play-Detach"
+echo com.example.zip >"$C/detach.txt"
+move_install up
+check "move with a detach.txt, no Play-Detach folder yet: one automatic backup, with the apps of both" \
+    move_backup com.example.keep com.example.more com.example.zip
+echo "$MV_TWO" | move_phone
+echo com.example.before >"$PD_STORAGE/Download/$MV_AUTO"
+move_install
+check "move, Play-Detach folder there: the backup is in it, an older one in Download is not touched" \
+    sh -c '[ "$(cat "$1")" = com.example.before ] && grep -qx com.example.more "$2"' sh "$PD_STORAGE/Download/$MV_AUTO" "$PD_STORAGE/Play-Detach/$MV_AUTO"
+echo "$MV_TWO" | move_phone
+rmdir "$PD_STORAGE/Play-Detach"
+: >"$PD_DATA_DIR/no-auto-backup"
+move_install
+check "move with the automatic backup off: the list is copied, no backup is made" \
+    sh -c '[ "$(cat "$1")" = "$2" ] && [ ! -e "$3/Download/$4" ] && [ ! -e "$3/Play-Detach/$4" ]' sh "$PD_DATA_DIR/detach.list" "$MV_TWO" "$PD_STORAGE" "$MV_AUTO"
+echo "$MV_TWO" | move_phone
+rm -rf "$PD_STORAGE"
+move_install up
+check "move without shared storage: the list is copied, the installer ends well" move_list "$MV_TWO"
+check "move without shared storage: nothing is made in its place, the old files are gone" \
+    sh -c '[ ! -e "$1" ] && [ ! -e "$2" ]' sh "$PD_STORAGE" "$MV_FILES"
+
+stub getevent </dev/null
+rm -rf "$MV_ROOT"
