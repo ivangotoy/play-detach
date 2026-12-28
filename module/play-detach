@@ -291,7 +291,9 @@ write_list() {
     # A failed sort and a failed write are both reported on fd 3: cat reports
     # a failed write (busybox sort does not for one line), and the text never
     # becomes a command argument (too long for an external printf).
-    st=$({ { { [ "$2" != merge ] || read_list 2>/dev/null || echo read >&3; cat; } | sort -u || echo sort >&3; } |
+    # The current list comes last: edited by hand, it can lack the line end
+    # after its last name (sort adds it), and stdin would be joined to that.
+    st=$({ { { cat; [ "$2" != merge ] || read_list 2>/dev/null || echo read >&3; } | sort -u || echo sort >&3; } |
         cat >"$tmp" || echo write >&3; } 3>&1)
     [ -z "$st" ] || {
         rm -f "$tmp"
@@ -1217,10 +1219,11 @@ $p
                 valid_pkg "$2" || die "invalid installer name: '$2'"
                 take_lock "$DATA_DIR/skip.lock" 50 30 || die "busy, try again"
                 # a failed stage is reported on fd 3 (the next one cannot see
-                # it); grep's 1 (no line left) is a legal result
+                # it); grep's 1 (no line left) is a legal result. The file comes
+                # last: edited by hand, it can lack the line end at its end
                 st=$({ {
-                    [ ! -f "$SKIP_FILE" ] || cat "$SKIP_FILE" || echo read >&3
                     [ "$1" = add ] && echo "$2"
+                    [ ! -f "$SKIP_FILE" ] || cat "$SKIP_FILE" || echo read >&3
                 } | { sed '/^$/d' || echo sed >&3; } | { sort -u || echo sort >&3; } |
                     { if [ "$1" = remove ]; then grep -vxF "$2"; [ $? -lt 2 ] || echo grep >&3; else cat; fi; } |
                     cat >"$SKIP_FILE.tmp.$$" || echo write >&3; } 3>&1)
