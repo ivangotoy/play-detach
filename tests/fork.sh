@@ -1810,3 +1810,383 @@ if [ -f "$ROOT/README.md" ]; then
 else
     skipped "command lines shown in README.md (no README.md)"
 fi
+
+# ---------------------------------------------------------------------------
+# The Play Store restart after a change of the list, seen from the caller:
+# `am force-stop` runs to its end also when the terminal or the session of the
+# command is closed the moment the command ends (su of some root managers runs
+# a command as the first process of a new session with its own terminal: when
+# it ends, the kernel sends a hangup to what is left in its process group). The
+# command does not wait for am, keeps no output open, leaves no lock, and
+# restarts the Play Store once for each change.
+# ---------------------------------------------------------------------------
+
+# am with PD_TEST_AM_FLAG set runs until <flag>.go exists (at most 10 s): it
+# makes <flag>.started, and at its end adds its arguments to <flag>.done. Like
+# the real one it prints nothing when it worked; PD_TEST_AM_FAIL: no activity
+# service, the error and status of Android's cmd
+stub am <<'EOF2'
+if [ -n "$PD_TEST_AM_FLAG" ]; then
+    : >"$PD_TEST_AM_FLAG.started"
+    i=0
+    while [ ! -e "$PD_TEST_AM_FLAG.go" ] && [ $i -lt 100 ]; do sleep 0.1; i=$((i + 1)); done
+    echo "$*" >>"$PD_TEST_AM_FLAG.done"
+fi
+[ -z "$PD_TEST_AM_FAIL" ] || { echo "cmd: Can't find service: activity" >&2; exit 20; }
+exit 0
+EOF2
+
+# until_ok <command...>: waits until the command succeeds, at most 10 s
+until_ok() {
+    u=0
+    until "$@"; do
+        [ $u -lt 100 ] || return 1
+        sleep 0.1
+        u=$((u + 1))
+    done
+}
+am_calls() { grep -c '^am force-stop com\.android\.vending$' "$WORK/calls.log"; }
+am_calls_from() { [ "$(am_calls)" -ge "$1" ]; }
+done_lines() { [ "$(cat "$C/r.done" 2>/dev/null)" = "$1" ]; }
+no_leftover() { [ -z "$(ls -A "$PD_DATA_DIR" "$PD_STORAGE/Play-Detach" "$PD_STORAGE/Download" | grep -e lock -e '\.tmp\.' -e '^\.play-detach')" ]; }
+
+# hangup.py <terminal|group|session|early> <flag> <command...> runs the command
+# as the first process of a new session and closes that session as soon as the
+# command has ended, while am still runs; then it lets am go on and waits for
+# its end. Prints the output of the command, ends with its status.
+#   terminal  the session has a terminal: the kernel sends the hangup
+#   group     hangup to the process group of the command, am has started
+#   session   hangup to each process of the session, am has started
+#   early     as group, without waiting for am to start
+# <flag>.left: the locks and temporary files there when the command had ended;
+# <flag>.free: the output (or terminal) was closed while am still ran
+cat >"$WORK/hangup.py" <<'EOF2'
+import os, pty, select, signal, sys, time
+mode, flag, cmd = sys.argv[1], sys.argv[2], sys.argv[3:]
+mark = ("PD_TEST_AM_FLAG=" + flag).encode()
+
+def run():
+    signal.signal(signal.SIGHUP, signal.SIG_DFL)
+    signal.signal(signal.SIGPIPE, signal.SIG_DFL)
+    os.environ["PD_TEST_AM_FLAG"] = flag
+    try:
+        os.execvp(cmd[0], cmd)
+    finally:
+        os._exit(127)
+
+def processes():
+    # what is left of the command (known by its environment)
+    n = 0
+    for p in os.listdir("/proc"):
+        if p.isdigit():
+            try:
+                with open("/proc/%s/environ" % p, "rb") as f:
+                    n += mark in f.read().split(b"\0")
+            except OSError:
+                pass
+    return n
+
+def session(sid):
+    for p in os.listdir("/proc"):
+        if p.isdigit():
+            try:
+                if os.getsid(int(p)) == sid:
+                    yield int(p)
+            except OSError:
+                pass
+
+if mode == "terminal":
+    pid, fd = pty.fork()
+    if pid == 0:
+        run()
+else:
+    fd, w = os.pipe()
+    pid = os.fork()
+    if pid == 0:
+        os.setsid()
+        null = os.open("/dev/null", os.O_RDONLY)
+        os.dup2(null, 0)
+        os.dup2(w, 1)
+        os.dup2(w, 2)
+        run()
+    os.close(w)
+status = os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1])
+
+left = [n for n in os.listdir(os.environ["PD_DATA_DIR"]) if "lock" in n or ".tmp." in n]
+with open(flag + ".left", "w") as f:
+    f.write("\n".join(left))
+if mode in ("group", "session"):
+    end = time.time() + 3
+    while not os.path.exists(flag + ".started") and time.time() < end:
+        time.sleep(0.02)
+if mode != "terminal":
+    try:
+        if mode == "session":
+            for p in list(session(pid)):
+                os.kill(p, signal.SIGHUP)
+        else:
+            os.killpg(pid, signal.SIGHUP)
+    except ProcessLookupError:
+        pass
+
+out = b""
+end = time.time() + 3
+while select.select([fd], [], [], max(0, end - time.time()))[0]:
+    try:
+        b = os.read(fd, 4096)
+    except OSError:  # a terminal nobody has open any more
+        b = b""
+    if not b:
+        open(flag + ".free", "w").close()
+        break
+    out += b
+os.close(fd)
+
+open(flag + ".go", "w").close()
+end = time.time() + 10
+gone = 0
+while not os.path.exists(flag + ".done") and gone < 5 and time.time() < end:
+    gone = 0 if processes() else gone + 1
+    time.sleep(0.05)
+sys.stdout.write(out.decode().replace("\r\n", "\n"))
+sys.stdout.flush()
+sys.exit(status & 255)
+EOF2
+
+# hangup_case <mode> <command...>: that command in hangup.py, called from an
+# empty folder; its output in $C/out, its status in $hrc
+hangup_case() {
+    hmode=$1
+    shift
+    mkdir -p "$C/cwd"
+    (cd "$C/cwd" && PATH="$STUBS:$PATH" PD_BB=1 python3 -I "$WORK/hangup.py" "$hmode" "$C/r" "$SH" "$ROOT/module/play-detach" "$@") >"$C/out" 2>"$C/err"
+    hrc=$?
+}
+# list_change <command>: a phone with com.example.old on its list; sets $change
+# to a call of that command that changes it, $says to what it prints
+list_change() {
+    fresh
+    printf 'com.example.old\n' >"$PD_DATA_DIR/detach.list"
+    printf 'com.example.new\n' >"$C/in.txt"
+    case "$1" in
+        add) change="add com.example.new" says="Detached: com.example.new" ;;
+        remove) change="remove com.example.old" says="Re-attached: com.example.old" ;;
+        set) change="set com.example.new" says="Detached 1 package(s)" ;;
+        clear) change=clear says="All apps re-attached" ;;
+        import) change="import $C/in.txt" says="Imported 1 package(s)" ;;
+        restore) change="restore $C/in.txt" says="Restored 1 package(s) from $C/in.txt" ;;
+        scan)
+            ad_apps com.example.one
+            pd autodetach on
+            ad_apps com.example.one com.example.new
+            change=scan says="Detached automatically: com.example.new
+Scan done, auto-detach is on"
+            ;;
+    esac
+}
+
+if have python3; then
+    for c in add remove set clear import restore scan; do
+        list_change $c
+        # shellcheck disable=SC2086 # no space in the scratch folder's names
+        hangup_case terminal $change
+        check "$c in a terminal that closes when the command ends: the Play Store restart runs to its end" \
+            done_lines "force-stop com.android.vending"
+        check "$c in a terminal that closes when the command ends: exit 0, its own messages only" \
+            sh -c '[ "$1" = 0 ] && [ "$(cat "$2")" = "$3" ] && [ ! -s "$4" ]' sh $hrc "$C/out" "$says" "$C/err"
+        check "$c in a terminal: at its end no lock or temporary file is left, the terminal is free, no file in the current folder" \
+            sh -c '[ -e "$1.left" ] && [ ! -s "$1.left" ] && [ -e "$1.free" ] && [ -z "$(ls -A "$2")" ]' sh "$C/r" "$C/cwd"
+    done
+    for m in group session; do
+        list_change add
+        # shellcheck disable=SC2086
+        hangup_case $m $change
+        check "hangup to the $m of an ended command: the running Play Store restart goes on to its end" \
+            sh -c '[ "$1" = 0 ] && [ "$(cat "$2" 2>/dev/null)" = "force-stop com.android.vending" ]' sh $hrc "$C/r.done"
+        check "hangup to the $m of an ended command: its messages, its output closed before the restart ends" \
+            sh -c '[ "$(cat "$1")" = "$2" ] && [ -e "$3.free" ] && [ ! -s "$3.left" ]' sh "$C/out" "$says" "$C/r"
+    done
+    # On a busy phone a helper program can need a moment to start: the hangup
+    # comes before it has done anything
+    mkdir -p "$STUBS/slow-start"
+    for t in setsid nohup; do
+        have $t || continue
+        # (mksh has an alias nohup: the path is wanted)
+        printf '#!/bin/sh\nsleep 0.5\nexec %s "$@"\n' "$(unalias -a; command -v $t)" >"$STUBS/slow-start/$t"
+        "$REAL_CHMOD" 755 "$STUBS/slow-start/$t"
+    done
+    list_change add
+    # shellcheck disable=SC2086
+    PATH="$STUBS/slow-start:$PATH" hangup_case early $change
+    check "hangup right at the end of the command, on a slow phone: the Play Store restart runs to its end" \
+        sh -c '[ "$1" = 0 ] && [ "$(cat "$2" 2>/dev/null)" = "force-stop com.android.vending" ]' sh $hrc "$C/r.done"
+else
+    skipped "Play Store restart after a hangup (needs python3)"
+fi
+
+# am that does not end (a busy system server): the command returns, and its
+# output is closed, while am still runs (the WebUI and the installer read until
+# then). Nothing is locked meanwhile: the next change works and has its own
+# restart. A lock another command makes is not removed when am ends.
+held() { PATH="$STUBS:$PATH" PD_BB=1 PD_TEST_AM_FLAG=$C/r "$SH" "$ROOT/module/play-detach" "$@"; }
+for c in add remove set clear import restore scan; do
+    list_change $c
+    # shellcheck disable=SC2086
+    got=$(held $change 2>&1)
+    rc=$?
+    check "$c while am hangs: returns with its output closed, exit 0, its own messages only" \
+        sh -c '[ "$1" = 0 ] && [ "$2" = "$3" ] && [ ! -e "$4" ]' sh $rc "$got" "$says" "$C/r.done"
+    check "$c while am hangs: no lock or temporary file left" no_leftover
+    # it ends before the next case empties the folder
+    [ $c = scan ] || { : >"$C/r.go"; until_ok done_lines "force-stop com.android.vending"; }
+done
+# (the am of the scan above still hangs)
+got=$(held add com.example.next 2>&1)
+check "a change while the am of the last one hangs: works" \
+    sh -c '[ "$1" = 0 ] && [ "$2" = "Detached: com.example.next" ] && [ ! -e "$3" ]' sh $? "$got" "$C/r.done"
+got=$(held scan 2>&1)
+check "scan while the am of the last one hangs: works" sh -c '[ "$1" = 0 ] && [ "$2" = "Scan done, auto-detach is on" ]' sh $? "$got"
+mkdir "$PD_DATA_DIR/list.lock" "$PD_DATA_DIR/scan.lock"
+: >"$C/r.go"
+until_ok done_lines "force-stop com.android.vending
+force-stop com.android.vending"
+check "two changes, am hanging: one restart each, both run to their end" [ $? = 0 ]
+sleep 0.5
+check "am ends after its command: the locks of other commands are left alone" \
+    sh -c '[ -d "$1/list.lock" ] && [ -d "$1/scan.lock" ]' sh "$PD_DATA_DIR"
+rmdir "$PD_DATA_DIR/list.lock" "$PD_DATA_DIR/scan.lock"
+
+# am that fails: the change is made, nothing of it is shown
+fresh
+(PD_TEST_AM_FAIL=1; export PD_TEST_AM_FAIL; pd add com.example.a)
+check "am fails: exit 0, the list changed, its error is not shown" \
+    sh -c '[ "$1" = 0 ] && [ "$(cat "$2")" = "Detached: com.example.a" ] && [ ! -s "$3" ] && [ "$(cat "$4")" = com.example.a ]' \
+    sh $? "$C/out" "$C/err" "$PD_DATA_DIR/detach.list"
+until_ok am_calls_from 1
+sleep 0.5
+check "am fails: it is not called a second time" [ "$(am_calls)" = 1 ]
+
+# setsid and nohup of a phone: busybox and toybox know no option -f (busybox
+# setsid has only -c, which takes the terminal), so a call with one does not
+# start am there, also when the setsid of this computer would
+mkdir -p "$STUBS/phone-tools"
+for t in setsid nohup; do
+    have $t || continue
+    # (mksh has an alias nohup: the path is wanted)
+    printf '#!/bin/sh\ncase "$1" in -*) echo "%s: unknown option $1" >&2; exit 1 ;; esac\nexec %s "$@"\n' \
+        $t "$(unalias -a; command -v $t)" >"$STUBS/phone-tools/$t"
+    "$REAL_CHMOD" 755 "$STUBS/phone-tools/$t"
+done
+fresh
+PATH="$STUBS/phone-tools:$PATH" pd add com.example.a
+rc=$?
+until_ok am_calls_from 1
+check "add with the setsid and nohup of a phone: exit 0, its message, the Play Store restarted" \
+    sh -c '[ "$1$2" = 00 ] && [ "$(cat "$3")" = "Detached: com.example.a" ] && [ ! -s "$4" ]' sh $rc $? "$C/out" "$C/err"
+
+# Exactly one restart for each change (a second one would come within the
+# second waited at the end), none for the same list
+fresh
+ad_apps com.example.one
+pd autodetach on
+: >"$WORK/calls.log"
+printf 'com.example.c\n' >"$C/in.txt"
+n=0
+missing=
+for c in "add com.example.a com.example.b" "remove com.example.a" "set com.example.d" "import $C/in.txt" \
+    "restore $C/in.txt" clear scan; do
+    ad_apps com.example.one com.example.new
+    # shellcheck disable=SC2086
+    pd $c || missing="$missing exit:${c%% *}"
+    n=$((n + 1))
+    until_ok am_calls_from $n || { missing="$missing ${c%% *}"; break; }
+done
+check "add, remove, set, import, restore, clear, scan: each restarts the Play Store${missing:+ (not:$missing)}" [ -z "$missing" ]
+pd set com.example.new
+pd scan
+sleep 1
+check "seven changes, then the same list again: seven restarts, no other call of am" \
+    sh -c '[ "$1" = 7 ] && [ "$(grep -c "^am " "$2")" = 7 ]' sh "$(am_calls)" "$WORK/calls.log"
+
+# Two changes at the same moment: none is lost, one restart each
+fresh
+for p in a b; do
+    PATH="$STUBS:$PATH" PD_BB=1 "$SH" "$ROOT/module/play-detach" add com.example.$p >"$C/$p.out" 2>&1 &
+    eval "${p}pid=\$!"
+done
+wait "$apid"
+arc=$?
+wait "$bpid"
+check "two changes at the same moment: both exit 0 with their own message" \
+    sh -c '[ "$1$2" = 00 ] && [ "$(cat "$3/a.out" "$3/b.out")" = "$(printf "Detached: com.example.a\nDetached: com.example.b")" ]' sh $arc $? "$C"
+check "two changes at the same moment: none lost" list_is "com.example.a
+com.example.b"
+until_ok am_calls_from 2
+sleep 0.5
+check "two changes at the same moment: two restarts" [ "$(am_calls)" = 2 ]
+
+# The scan as the background watcher starts it: in the background, no input,
+# no output
+list_change scan
+(
+    PATH="$STUBS:$PATH" PD_BB=1 "$SH" "$ROOT/module/play-detach" scan >/dev/null 2>&1
+    echo $? >"$C/rc"
+) </dev/null &
+wait $!
+until_ok am_calls_from 1
+check "scan started by the background watcher: exit 0, the app detached, the Play Store restarted" \
+    sh -c '[ "$1" = 0 ] && [ "$(cat "$2")" = 0 ] && grep -qx com.example.new "$3"' sh $? "$C/rc" "$PD_DATA_DIR/detach.list"
+
+# A hangup still ends a command that is not finished: exit 1 from its own
+# handling of the signal (bash cleans up without it too, the shells of a phone
+# do not), no lock and no temporary file left, and the next one works. Before
+# the restart (in the sort of the new list) and after it (in the notification
+# of a scan).
+"$SH" -c 'trap "exit 7" HUP; kill -HUP $$; exit 0'
+if [ $? = 7 ]; then
+    fresh
+    : >"$C/h.wait"
+    PATH="$STUBS:$PATH" PD_BB=1 PD_TEST_SORT_FLAG=$C/h "$SH" "$ROOT/module/play-detach" add com.example.a >"$C/h.out" 2>&1 &
+    echo $! >"$C/h.pid"
+    kill_at "$C/h" HUP "$C/h.pid"
+    killer=$!
+    wait "$(cat "$C/h.pid")"
+    src=$?
+    wait "$killer"
+    check "add ended by a hangup in its change: exit 1, no lock or temporary file left" \
+        sh -c '[ "$1" = 1 ] && [ -e "$2" ] && [ "$3" = 0 ]' sh $src "$C/h.reached" "$(no_leftover; echo $?)"
+    pd add com.example.b
+    check "add ended by a hangup in its change: the next change works" \
+        sh -c '[ "$1" = 0 ] && grep -qx com.example.b "$2"' sh $? "$PD_DATA_DIR/detach.list"
+
+    mkdir -p "$STUBS/hold-su"
+    {
+        echo '#!/bin/sh'
+        hold | sed 's/\$1/$PD_TEST_SU_FLAG/g'
+    } >"$STUBS/hold-su/su"
+    "$REAL_CHMOD" 755 "$STUBS/hold-su/su"
+    list_change scan
+    : >"$C/h.wait"
+    PATH="$STUBS/hold-su:$STUBS:$PATH" PD_BB=1 PD_TEST_SU_FLAG=$C/h "$SH" "$ROOT/module/play-detach" scan >"$C/h.out" 2>&1 &
+    echo $! >"$C/h.pid"
+    kill_at "$C/h" HUP "$C/h.pid"
+    killer=$!
+    wait "$(cat "$C/h.pid")"
+    src=$?
+    wait "$killer"
+    check "scan ended by a hangup after its restart: exit 1, no lock or temporary file left" \
+        sh -c '[ "$1" = 1 ] && [ -e "$2" ] && [ "$3" = 0 ]' sh $src "$C/h.reached" "$(no_leftover; echo $?)"
+    until_ok am_calls_from 1
+    check "scan ended by a hangup after its restart: the app detached, the Play Store restarted" \
+        sh -c '[ "$1" = 0 ] && grep -qx com.example.new "$2"' sh $? "$PD_DATA_DIR/detach.list"
+else
+    skipped "a command ended by a hangup (HUP is ignored here)"
+fi
+
+# Started with hangups ignored (nohup): works as always
+fresh
+(trap '' HUP; pd add com.example.a)
+rc=$?
+until_ok am_calls_from 1
+check "add started with hangups ignored: exit 0, its message, the Play Store restarted" \
+    sh -c '[ "$1$2" = 00 ] && [ "$(cat "$3")" = "Detached: com.example.a" ] && [ ! -s "$4" ]' sh $rc $? "$C/out" "$C/err"
