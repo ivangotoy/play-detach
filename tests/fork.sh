@@ -2190,3 +2190,284 @@ rc=$?
 until_ok am_calls_from 1
 check "add started with hangups ignored: exit 0, its message, the Play Store restarted" \
     sh -c '[ "$1$2" = 00 ] && [ "$(cat "$3")" = "Detached: com.example.a" ] && [ ! -s "$4" ]' sh $rc $? "$C/out" "$C/err"
+
+# ---------------------------------------------------------------------------
+# restore of a file that was cut off. The first line of a backup says how many
+# packages it holds. A file with 0 bytes, or one that holds fewer and whose
+# last line has no line end, is refused: exit 1, an error, the list, the
+# history, the automatic backup and the Play Store left alone. A file that
+# holds fewer but ends with a whole line is restored, with a warning that
+# names both numbers. Every other file is restored as it always was.
+# ---------------------------------------------------------------------------
+
+# bk_line <n>: the first line of a backup of n packages, without its line end
+bk_line() { printf '# Play Detach backup, 2001-02-03 04:05, %s package(s)' "$1"; }
+# bk_names <n>: n package names in sorted order, one per line
+bk_names() { awk -v n="$1" 'BEGIN { for (i = 1; i <= n; i++) printf "com.example.n%04d\n", i }'; }
+# bk_state: the list, the history and the automatic backup, with the list
+# file's inode and time; bk_reset: a list of two apps and its automatic
+# backup, made without a restart of the Play Store
+bk_state() {
+    stat -c %i.%Y "$PD_DATA_DIR/detach.list"
+    for bk_f in "$PD_DATA_DIR/detach.list" "$PD_DATA_DIR/history.log" "$AB"; do
+        echo "== $bk_f"
+        cat "$bk_f" 2>/dev/null
+    done
+}
+bk_reset() {
+    printf 'com.example.keep\ncom.example.stay\n' >"$PD_DATA_DIR/detach.list"
+    { bk_line 2 && printf '\ncom.example.keep\ncom.example.stay\n'; } >"$AB"
+    "$REAL_RM" -f "$PD_DATA_DIR/history.log"
+}
+# bk_refused <what the file is> [file]: restores it and checks the refusal
+bk_refused() {
+    bk_what=$1
+    shift
+    bk_before=$(bk_state)
+    pd restore "$@"
+    check "restore of $bk_what: exit 1 with an error, nothing restored" \
+        sh -c '[ "$1" = 1 ] && grep -q "^Error: ." "$2" && ! grep -q "^Restored" "$3"' sh $? "$C/err" "$C/out"
+    check "restore of $bk_what: list, history and automatic backup untouched" [ "$(bk_state)" = "$bk_before" ]
+    bk_reset
+}
+# bk_restored <what> <file> <list wanted> [quiet]: exit 0, the list and the
+# line as always; with quiet also nothing on stderr
+bk_restored() {
+    pd restore "$2"
+    bk_rc=$?
+    bk_n=0
+    [ -z "$3" ] || bk_n=$(printf '%s\n' "$3" | wc -l)
+    if [ $bk_rc = 0 ] && list_is "$3" && [ "$(cat "$C/out")" = "Restored $((bk_n)) package(s) from $2" ] &&
+        { [ "$4" != quiet ] || [ ! -s "$C/err" ]; }; then
+        ok "restore of $1"
+    else
+        no "restore of $1"
+    fi
+}
+# bk_warned <said> <held>: stderr names both numbers (the scratch path left out)
+bk_warned() {
+    for bk_n in "$1" "$2"; do
+        sed "s|$C||g" "$C/err" | grep -Eq "(^|[^0-9A-Za-z])$bk_n([^0-9A-Za-z]|\$)" || return 1
+    done
+}
+
+# Refused
+fresh
+AB=$PD_STORAGE/Play-Detach/play-detach-auto.txt
+F=$PD_STORAGE/Download/copy.txt
+bk_reset
+: >"$F"
+bk_refused "an empty file" "$F"
+{ bk_line 4 && printf '\ncom.example.a\ncom.example.b\ncom.exa'; } >"$F"
+bk_refused "a backup cut off inside a name" "$F"
+{ bk_line 4 && printf '\ncom.example.a\ncom.example.b\ncom.example.c'; } >"$F"
+bk_refused "a backup cut off right after a name, before its line end" "$F"
+{ bk_line 10 && echo && bk_names 8 && printf com.example.n0009; } >"$F"
+bk_refused "a backup of ten apps cut off in the ninth" "$F"
+{ bk_line 4 && printf '\r\ncom.example.a\r\ncom.example.b\r\ncom.exa'; } >"$F"
+bk_refused "a backup with CR line ends cut off inside a name" "$F"
+{ bk_line 4 && printf '\r\ncom.example.a\r\ncom.example.b\r'; } >"$F"
+bk_refused "a backup with CR line ends cut off between a CR and its line feed" "$F"
+{ bk_line 4 && printf '\n\n# my apps\ncom.example.a\n\n# more\ncom.example.b\ncom.exa'; } >"$F"
+bk_refused "a cut off backup with blank lines and comments" "$F"
+bk_line 4 >"$F"
+bk_refused "a backup cut off at the end of its first line" "$F"
+printf '# Play Detach backup, 2001-02-03 04:05, 1' >"$F"
+bk_refused "a backup cut off inside the number of its first line" "$F"
+printf '# Play Detach backup, 2001-02-03 04:05, 0 pack' >"$F"
+bk_refused "a backup of no app cut off after the number of its first line" "$F"
+printf '# Play Detach backup, 2001-0' >"$F"
+bk_refused "a backup cut off inside the date of its first line" "$F"
+printf '# Play Det' >"$F"
+bk_refused "a backup cut off inside the name in its first line" "$F"
+{ bk_line 4 && printf '\ncom.example.a\ncom.exa'; } >"$PD_STORAGE/Play-Detach/play-detach-backup.txt"
+bk_refused "the default backup, cut off"
+{ bk_line 4 && printf '\ncom.example.a\ncom.exa'; } >"$AB"
+bk_refused "the automatic backup, cut off" "$AB"
+# (restart_store runs am in the background)
+sleep 1
+check "restore of a file that was cut off: the Play Store is not restarted" not grep -q '^am force-stop' "$WORK/calls.log"
+
+# Fewer names than the first line says, whole lines: restored, with a warning
+{ bk_line 12 && echo && bk_names 11; } >"$F"
+bk_restored "a backup with one line taken out: the names it holds" "$F" "$(bk_names 11)"
+check "restore of a backup with one line taken out: a warning names both numbers" bk_warned 12 11
+{ bk_line 14 && echo && bk_names 9; } | sed "s/\$/$(printf '\r')/" >"$F"
+bk_restored "a backup with CR line ends and lines taken out: the names it holds" "$F" "$(bk_names 9)"
+check "restore of a backup with CR line ends and lines taken out: a warning names both numbers" bk_warned 14 9
+bk_reset
+{ bk_line 12 && echo; } >"$F"
+bk_restored "a backup cut off right after its first line: the list is emptied" "$F" ""
+check "restore of a backup cut off right after its first line: a warning names both numbers" bk_warned 12 0
+check "restore of a backup cut off right after its first line: the automatic backup is kept" grep -qx com.example.keep "$AB"
+
+# Restored in full, as always, without a warning
+fresh
+AB=$PD_STORAGE/Play-Detach/play-detach-auto.txt
+F=$PD_STORAGE/Download/copy.txt
+bk_reset
+abc="com.example.a
+com.example.b
+com.example.c"
+: >"$WORK/calls.log"
+{ bk_line 3 && printf '\n%s\n' "$abc"; } >"$F"
+bk_restored "a whole backup of an earlier version: all names, no warning" "$F" "$abc" quiet
+sleep 1
+check "restore of a whole backup: history, automatic backup and Play Store restart" \
+    sh -c 'grep -q " detach restore com.example.c\$" "$1" && [ "$(grep -v "^#" "$2")" = "$3" ] && grep -q "^am force-stop com.android.vending" "$4"' \
+    sh "$PD_DATA_DIR/history.log" "$AB" "$abc" "$WORK/calls.log"
+bk_restored "a whole backup when the list is the same already: no warning" "$F" "$abc" quiet
+{ bk_line 1 && printf '\ncom.example.a\n'; } >"$F"
+bk_restored "a backup of one app: no warning" "$F" com.example.a quiet
+{ bk_line 0 && echo; } >"$F"
+bk_restored "a backup of no app: the list is emptied, no warning" "$F" "" quiet
+check "restore of a backup of no app: the automatic backup is kept" grep -qx com.example.a "$AB"
+bk_restored "the automatic backup after the list was emptied: no warning" "$AB" com.example.a quiet
+bk_names 2048 >"$PD_DATA_DIR/detach.list"
+pd backup "$F"
+pd clear
+bk_restored "a backup of as many apps as the list can hold: all names, no warning" "$F" "$(bk_names 2048)" quiet
+bk_reset
+{ bk_line 2049 && echo && bk_names 2049; } >"$F"
+pd restore "$F"
+check "restore of a backup of one app too many: its own error, exit 1, list kept" \
+    sh -c '[ "$1" = 1 ] && grep -q "^Error: too many packages: 2049 " "$2" && grep -qx com.example.keep "$3"' sh $? "$C/err" "$PD_DATA_DIR/detach.list"
+{ bk_line 3 && printf '\ncom.example.a\ncom.example.b com.example.c\ncom.example.d\n'; } >"$F"
+pd restore "$F"
+check "restore of a backup with two names on a line: its own error, exit 1, list kept" \
+    sh -c '[ "$1" = 1 ] && grep -qF "invalid package name" "$2" && grep -qx com.example.keep "$3"' sh $? "$C/err" "$PD_DATA_DIR/detach.list"
+
+# Edited by hand, or through another program
+{ bk_line 2 && printf '\n%s\n' "$abc"; } >"$F"
+bk_restored "a backup with a name added by hand: no warning" "$F" "$abc" quiet
+{ bk_line 2 && printf '\n%s' "$abc"; } >"$F"
+bk_restored "a backup with a name added by hand without a line end: no warning" "$F" "$abc" quiet
+{ bk_line 9 && echo && bk_names 10; } >"$F"
+bk_restored "a backup of nine apps with a tenth added by hand: no warning" "$F" "$(bk_names 10)" quiet
+{ bk_line 3 && printf '\n%s' "$abc"; } >"$F"
+bk_restored "a backup with all names whose last line end is gone" "$F" "$abc"
+{ bk_line 3 && printf '\ncom.example.a\ncom.example.b\ncom.example.b\n'; } >"$F"
+bk_restored "a backup with a name twice" "$F" "com.example.a
+com.example.b"
+{ bk_line 3 && printf '\ncom.example.a\ncom.example.b\ncom.example.b'; } >"$F"
+bk_restored "a backup with a name twice whose last line end is gone" "$F" "com.example.a
+com.example.b"
+{ bk_line 3 && printf '\n%s\n' "$abc"; } | sed "s/\$/$(printf '\r')/" >"$F"
+bk_restored "a whole backup with CR line ends: no warning" "$F" "$abc" quiet
+{ bk_line 3 && printf '\n\n# my apps\n  com.example.a  \n\ncom.example.b\n\tcom.example.c\n\n# the end'; } >"$F"
+bk_restored "a whole backup with blank lines, spaces and comments: no warning" "$F" "$abc" quiet
+{ echo '# from my old phone' && bk_line 3 && printf '\n%s\n' "$abc"; } >"$F"
+bk_restored "a whole backup with a comment above its first line: no warning" "$F" "$abc" quiet
+F2="$PD_STORAGE/Download/my list (copy).txt"
+{ bk_line 3 && printf '\n%s\n' "$abc"; } >"$F2"
+bk_restored "a whole backup whose file name has spaces: no warning" "$F2" "$abc" quiet
+bk_reset
+cp "$F2" "$PD_STORAGE/Download/-copy.txt"
+bk_here=$(pwd)
+cd "$PD_STORAGE/Download" || exit 2
+bk_restored "a whole backup whose file name starts with a dash: no warning" -copy.txt "$abc" quiet
+cd "$bk_here" || exit 2
+
+# Files without the first line of a backup
+bk_reset
+printf '%s\n' "$abc" >"$F"
+bk_restored "a plain list: no warning" "$F" "$abc" quiet
+bk_reset
+printf '%s' "$abc" >"$F"
+bk_restored "a plain list without a line end at its end: no warning" "$F" "$abc" quiet
+printf com.example.a >"$F"
+bk_restored "a single name without a line end: no warning" "$F" com.example.a quiet
+printf '# Play Detach backup of my old phone\n%s\n' "$abc" >"$F"
+bk_restored "a plain list whose comment only looks like a first line: no warning" "$F" "$abc" quiet
+printf '# Play Detach list, 3 package(s)\n%s\n' "$abc" >"$F"
+bk_restored "a list copied from the WebUI: no warning" "$F" "$abc" quiet
+bk_reset
+printf '# Play Detach list, 3 package(s)\n%s' "$abc" >"$F"
+bk_restored "a list copied from the WebUI, saved without a line end: no warning" "$F" "$abc" quiet
+echo >"$F"
+bk_restored "a file with only a line end: the list is emptied, no warning" "$F" "" quiet
+bk_reset
+echo '# no apps' >"$F"
+bk_restored "a file with only a comment: the list is emptied, no warning" "$F" "" quiet
+bk_reset
+printf '# no apps' >"$F"
+bk_restored "a file with only a comment and no line end: the list is emptied, no warning" "$F" "" quiet
+
+# A list edited by hand, backed up and restored: its comments, blank lines,
+# repeated names or missing last line end never make the backup look cut off
+printf '# my apps\r\n\r\n  com.example.a\r\ncom.example.b\n\n# more\ncom.example.c\ncom.example.c\n' >"$PD_DATA_DIR/detach.list"
+pd backup "$F"
+pd clear
+bk_restored "the backup of a list with comments, blank lines and a name twice" "$F" "$abc"
+printf '# my apps\n\ncom.example.a\n\n# more\ncom.example.b\ncom.example.c\n' >"$PD_DATA_DIR/detach.list"
+pd backup "$F"
+pd clear
+bk_restored "the backup of a list with comments and blank lines: no warning" "$F" "$abc" quiet
+printf '%s' "$abc" >"$PD_DATA_DIR/detach.list"
+pd backup "$F"
+pd clear
+bk_restored "the backup of a list without a line end at its end: no warning" "$F" "$abc" quiet
+printf com.example.a >"$PD_DATA_DIR/detach.list"
+pd backup "$F"
+pd clear
+bk_restored "the backup of a single name without a line end: no warning" "$F" com.example.a quiet
+
+# import adds the names a file holds, whatever its first line says
+bk_reset
+{ bk_line 4 && printf '\ncom.example.a\ncom.exa'; } >"$F"
+pd import "$F"
+check "import of a backup that was cut off: its names are added, no warning" \
+    sh -c '[ "$1" = 0 ] && [ "$(cat "$2")" = "Imported 2 package(s)" ] && [ ! -s "$3" ] && [ "$(cat "$4")" = "$5" ]' \
+    sh $? "$C/out" "$C/err" "$PD_DATA_DIR/detach.list" "com.exa
+com.example.a
+com.example.keep
+com.example.stay"
+: >"$F"
+pd import "$F"
+check "import of an empty file: its own error, exit 1" \
+    sh -c '[ "$1" = 1 ] && [ "$(cat "$2")" = "Error: no packages in $3" ]' sh $? "$C/err" "$F"
+
+# A restore of a cut off file, then a change: no lock or temporary file is in
+# the way. A restore ended by a signal (while it makes the list lock) changes
+# nothing, and the same restore then works. A change in the same moment as a
+# restore waits for it, and neither is lost.
+fresh
+AB=$PD_STORAGE/Play-Detach/play-detach-auto.txt
+F=$PD_STORAGE/Download/copy.txt
+bk_reset
+{ bk_line 4 && printf '\ncom.example.a\ncom.exa'; } >"$F"
+pd restore "$F"
+pd add com.example.new
+check "add after a restore of a cut off file: works, no lock or temporary file left" \
+    sh -c '[ "$1" = 0 ] && grep -qx com.example.new "$2/detach.list" && ! ls -A "$2" | grep -q -e "lock" -e "[.]tmp[.]"' sh $? "$PD_DATA_DIR"
+bk_reset
+{ bk_line 3 && printf '\n%s\n' "$abc"; } >"$F"
+bk_before=$(bk_state)
+: >"$C/r.wait"
+PATH="$STUBS:$PATH" PD_BB=1 PD_TEST_MKDIR_FLAG=$C/r "$SH" "$ROOT/module/play-detach" restore "$F" >"$C/r.out" 2>&1 &
+echo $! >"$C/r.pid"
+kill_at "$C/r" TERM "$C/r.pid"
+killer=$!
+wait "$(cat "$C/r.pid")"
+src=$?
+wait "$killer"
+check "restore ended by TERM: exit not 0, list, history and automatic backup untouched, no lock left" \
+    sh -c '[ -e "$1.reached" ] && [ "$2" != 0 ] && [ "$3" = "$4" ] && [ ! -e "$5/list.lock" ]' \
+    sh "$C/r" "$src" "$(bk_state)" "$bk_before" "$PD_DATA_DIR"
+bk_restored "the same backup after a restore that was ended: no warning" "$F" "$abc" quiet
+bk_reset
+"$REAL_RM" -f "$C/r.reached"
+: >"$C/r.wait"
+PATH="$STUBS:$PATH" PD_BB=1 PD_TEST_MKDIR_FLAG=$C/r "$SH" "$ROOT/module/play-detach" restore "$F" >"$C/r.out" 2>&1 &
+bk_rpid=$!
+i=0
+while [ ! -e "$C/r.reached" ] && [ $i -lt 100 ]; do sleep 0.1; i=$((i + 1)); done
+PATH="$STUBS:$PATH" PD_BB=1 "$SH" "$ROOT/module/play-detach" add com.example.new >"$C/a.out" 2>&1 &
+bk_apid=$!
+"$REAL_RM" -f "$C/r.wait"
+wait "$bk_rpid"
+src=$?
+wait "$bk_apid"
+check "restore and add in the same moment: both work, no app is lost" \
+    sh -c '[ "$1" = 0 ] && [ "$2" = 0 ] && [ "$(cat "$3")" = "$4" ]' sh $src $? "$PD_DATA_DIR/detach.list" "$abc
+com.example.new"

@@ -748,6 +748,65 @@ async function main() {
   await rcEls.pending;
   check("real command: the history and the log of auto-detached apps read, then cleared",
     rcGood && rcFine() && rcLines("history.log") === "" && rcLines("auto.log") === "" && rcPage.changes().length === 0 && rcPage.autoLog().length === 0);
+
+  // Restore and Add to list with the real play-detach command (root and the
+  // Play Store are stand-ins) and backup files that are whole, cut off, empty
+  // or have a line taken out
+  const rw = path.join(work, "restore");
+  for (const d of ["bin", "data", "storage/Play-Detach", "storage/Download"]) fs.mkdirSync(path.join(rw, d), { recursive: true });
+  fs.writeFileSync(path.join(rw, "bin/id"), "#!/bin/sh\necho 0\n", { mode: 0o755 });
+  fs.writeFileSync(path.join(rw, "bin/am"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+  const rs = `${rw}/storage`;
+  const rsList = path.join(rw, "data/detach.list");
+  const rsFile = `${rs}/Download/copy.txt`;
+  const rsEnv = { ...process.env, PATH: `${rw}/bin:${process.env.PATH}`, PD_BB: "1", PD_DATA_DIR: `${rw}/data`, PD_STORAGE: rs };
+  const rsExec = async (cmd) => {
+    const r = cp.spawnSync("sh", ["-c", cmd], { cwd: work, encoding: "utf8", env: rsEnv });
+    return { errno: r.status, stdout: r.stdout || "", stderr: r.stderr || "" };
+  };
+  const restoreFile = async (text, merge) => {
+    fs.writeFileSync(rsList, "com.example.keep\ncom.example.stay\n");
+    fs.writeFileSync(rsFile, text);
+    const shownApps = new Map(["keep", "stay", "a", "b"].map((n) => [`com.example.${n}`,
+      { pkg: `com.example.${n}`, installed: true, detached: n === "keep" || n === "stay" }]));
+    const marked = () => [...shownApps.values()].filter((a) => a.detached).map((a) => a.pkg).sort().join(" ");
+    const said = [];
+    const run = new Function(
+      "$", "change", "exec", "CLI", "toast", "STORAGE", "t", "apps", "lines", "render", "refreshStatus", "updateCounts",
+      [constLine("PKG_RE"), constLine("sq"), fn("loadDetached"), fn("restore"), "return restore;"].join("\n")
+    )(
+      el$, rsExec, rsExec, `${sq(process.env.SH || "sh")} ${sq(path.join(root, "module/play-detach"))}`,
+      (msg, bad) => said.push(`${bad ? "error" : "info"}:${msg}`), rs, (k, ...a) => `${k}:${a.join(",")}`,
+      shownApps, (x) => x.split("\n").map((l) => l.trim()).filter(Boolean), () => {}, () => {},
+      () => marked().split(" ").filter(Boolean).length
+    );
+    await run(rsFile, merge);
+    return { said, marked: marked(), list: fs.readFileSync(rsList, "utf8").trim().split("\n").join(" ") };
+  };
+  const bkHead = (n) => `# Play Detach backup, 2001-02-03 04:05, ${n} package(s)\n`;
+  const kept = "com.example.keep com.example.stay";
+  // the command's own error, not the general text for a command that says nothing
+  const refused = (r) => r.said.length === 1 && r.said[0].startsWith("error:") && !r.said[0].startsWith("error:e_restore_backup") &&
+    r.marked === kept && r.list === kept;
+  check("restore of a backup that was cut off: the error is shown, the list and its marks stay",
+    refused(await restoreFile(`${bkHead(4)}com.example.a\ncom.exa`)));
+  check("restore of an empty file: the error is shown, the list and its marks stay", refused(await restoreFile("")));
+  let rf = await restoreFile(`${bkHead(2)}com.example.a\ncom.example.b\n`);
+  check("restore of a whole backup: its apps are marked, only Restored 2 is shown",
+    rf.said.join("|") === "info:t_restored:2" && rf.marked === "com.example.a com.example.b" && rf.list === rf.marked);
+  rf = await restoreFile(`${bkHead(3)}com.example.a\ncom.example.b\n`);
+  check("restore of a backup with a line taken out: its apps are marked, Restored 2 is shown, no error",
+    rf.said.includes("info:t_restored:2") && !rf.said.some((m) => m.startsWith("error:")) &&
+    rf.marked === "com.example.a com.example.b" && rf.list === rf.marked);
+  rf = await restoreFile("com.example.a\ncom.example.b");
+  check("restore of a plain list without a line end: its apps are marked, only Restored 2 is shown",
+    rf.said.join("|") === "info:t_restored:2" && rf.marked === "com.example.a com.example.b" && rf.list === rf.marked);
+  rf = await restoreFile(`${bkHead(4)}com.example.a\ncom.example.b`, true);
+  check("Add to list with a backup that was cut off: its apps are added, only Added 2 is shown",
+    rf.said.join("|") === "info:t_added:2" && rf.marked === `com.example.a com.example.b ${kept}` && rf.list === rf.marked);
+  rf = await restoreFile("", true);
+  check("Add to list with an empty file: the error is shown, the list and its marks stay",
+    rf.said.length === 1 && rf.said[0].startsWith("error:Error: no packages in ") && rf.marked === kept && rf.list === kept);
 }
 
 main().then(
