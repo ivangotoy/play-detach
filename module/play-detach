@@ -82,6 +82,7 @@ Commands:
 Changes apply right away. The Play Store is restarted, no reboot needed.
 Each change also saves Play-Detach/play-detach-auto.txt (automatic backup);
 when it cannot be saved, the command prints a warning.
+An empty list never replaces the automatic backup.
 EOF
 }
 

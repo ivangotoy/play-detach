@@ -31,7 +31,7 @@ The Play Store updates apps on its own, even when auto-update is turned off for 
 ## Requirements
 
 - arm64 device with Android 10 or newer
-- A working Zygisk: ReZygisk, Zygisk Next or NeoZygisk on KernelSU, SukiSU-Ultra or APatch, the built-in Zygisk of SukiSU-Ultra, or Zygisk enabled in Magisk
+- A working Zygisk: ReZygisk, Zygisk Next or NeoZygisk on KernelSU, SukiSU-Ultra or APatch, the built-in Zygisk of SukiSU-Ultra, or Zygisk enabled in Magisk v26.1 or newer
 - zygisk-detach must not run at the same time, both modules change the same Play Store calls. If it is installed, Play Detach copies its detached apps during install and offers to remove it (Vol+), keep it (Vol-), or disables it if no key is pressed
 
 ## Install
@@ -69,7 +69,7 @@ The list is stored in `/data/adb/play-detach/detach.list`, one package per line.
 
 A small background script (`service.sh`) sleeps on Linux inotify events (busybox or toybox `inotifyd`, or a check every 3 seconds without it or when it keeps ending at once) and notices new apps and Play Store updates, so it does no work while nothing changes. With `autodetach on`, new apps installed from outside the Play Store are detached right away; apps restored by a backup app are left alone.
 
-Backups go to `/sdcard/Play-Detach`, which the installer creates (or to `Download` if that folder was deleted). After every change the list is also saved there as `play-detach-auto.txt`; when that copy cannot be saved, the command prints a warning (the change itself is kept).
+Backups go to `/sdcard/Play-Detach`, which the installer creates (or to `Download` if that folder was deleted). After every change the list is also saved there as `play-detach-auto.txt` (an empty list never replaces it); when that copy cannot be saved, the command prints a warning (the change itself is kept).
 
 To check that the module works:
 

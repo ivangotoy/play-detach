@@ -31,7 +31,7 @@ Play 商店会自行更新应用，即使你已经为它们关闭了自动更新
 ## 系统要求
 
 - Android 10 或更高版本的 arm64 设备
-- 可正常工作的 Zygisk：KernelSU、SukiSU-Ultra 或 APatch 上的 ReZygisk、Zygisk Next 或 NeoZygisk，SukiSU-Ultra 内置的 Zygisk，或在 Magisk 中启用的 Zygisk
+- 可正常工作的 Zygisk：KernelSU、SukiSU-Ultra 或 APatch 上的 ReZygisk、Zygisk Next 或 NeoZygisk，SukiSU-Ultra 内置的 Zygisk，或在 Magisk v26.1 或更高版本中启用的 Zygisk
 - 不能与 zygisk-detach 同时运行，两个模块会改写同一批 Play 商店调用。如果它已经安装，Play Detach 会在安装时复制它已分离的应用，并询问是否移除它（音量+）、保留它（音量-），若未按任何键则禁用它
 
 ## 安装
@@ -69,7 +69,7 @@ su -c '/data/adb/modules/play-detach/play-detach help'
 
 一个很小的后台脚本（`service.sh`）会休眠等待 Linux inotify 事件（busybox 或 toybox 的 `inotifyd`，没有它或它反复启动后立即退出时，退化为每 3 秒检查一次），用来感知新应用和 Play 商店更新，因此在没有任何变化时它完全不工作。开启 `autodetach on` 后，从 Play 商店之外安装的新应用会立即被分离；由备份应用恢复的应用则不受影响。
 
-备份保存在 `/sdcard/Play-Detach`，该文件夹由安装脚本创建（如果它被删除了，则改为 `Download`）。每次更改后，列表还会以 `play-detach-auto.txt` 的形式保存到那里；如果这份副本无法保存，命令会输出警告（更改本身仍然保留）。
+备份保存在 `/sdcard/Play-Detach`，该文件夹由安装脚本创建（如果它被删除了，则改为 `Download`）。每次更改后，列表还会以 `play-detach-auto.txt` 的形式保存到那里（空列表永远不会覆盖它）；如果这份副本无法保存，命令会输出警告（更改本身仍然保留）。
 
 检查模块是否正常工作：
 

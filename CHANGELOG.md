@@ -12,6 +12,11 @@
 - The installer relabels the backups of an existing Play-Detach folder from inside that folder, so a link put at its name is never followed
 - Thanks to Ivan Angelov (ivangotoy) for finding and fixing all of the above
 
+### Fork changes after v1.5.3-ci24
+
+- The README and the help page name the Magisk version the installer needs (v26.1 or newer); the Chinese help page quotes the status line as the WebUI shows it
+- The README and `play-detach help` say that an empty list never replaces the automatic backup
+
 ### Fork changes after v1.5.3-ci23
 
 - The Zygisk library is built with Android NDK r30 (was r29); `build.sh`, the README and the help page name r30
