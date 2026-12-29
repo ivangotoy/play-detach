@@ -2668,9 +2668,15 @@ else
 fi
 rs_ended() { rs_rc "$1" 1 && rs_clean "$1"; }
 check "add ended by a signal during its automatic backup: exit 1, no lock or temporary file left" rs_ended term
-check "add ended by a hangup during its automatic backup: exit 1, no lock or temporary file left" rs_ended hup
-if have setsid; then
-    check "add in a terminal closed during its automatic backup: exit 1, no lock or temporary file left" rs_ended group
+# started with hangups ignored (nohup) no shell can catch one: the add goes on
+"$SH" -c 'trap "exit 7" HUP; kill -HUP $$; exit 0'
+if [ $? = 7 ]; then
+    check "add ended by a hangup during its automatic backup: exit 1, no lock or temporary file left" rs_ended hup
+    if have setsid; then
+        check "add in a terminal closed during its automatic backup: exit 1, no lock or temporary file left" rs_ended group
+    fi
+else
+    skipped "add ended by a hangup during its automatic backup, its exit (HUP is ignored here)"
 fi
 # the same command again, then another change
 D=$RS/term
