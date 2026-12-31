@@ -2062,6 +2062,46 @@ async function pageRows() {
     await p.wait(1000);
     return alike(["seen", seen, "off,off,on; 2 selected; example; gamma alpha beta delta; 0"], ["on the list", phone.listed(), listed(ALPHA, BETA, GAMMA)]);
   });
+
+  // --- names on the list that the page does not show, and a list saved on a PC -----
+  for (const [what, name] of [["with a dot at its end", `${ALPHA}.`], ["with two dots", "com..example"], ["with a space", "com example"]]) {
+    await pageRow(`page: a name ${what} is on the list: the list is not read again and again, no row is drawn again`, async () => {
+      const p = await openPage({ list: [name, BETA] });
+      await p.wait(4000);
+      const m = p.mark(), before = p.rows();
+      await p.wait(30000);
+      return alike(["switches", states(p), "off,on,off"], ["readings of the list", reads(p.since(m)), 0], ["the rows stay", kept(before, p.rows()), true]);
+    });
+  }
+  await pageRow("page: a name with a dot at its end comes onto the list while it is open: the list is not read again and again", async () => {
+    const p = await openPage({ list: [BETA] });
+    await p.wait(1000);
+    const m = p.mark();
+    phone.files = { ...phone.files, "data/detach.list": { text: `${ALPHA}.\n${BETA}\n`, time: Math.floor(p.clock.now / 1000) } };
+    await p.wait(30000);
+    return alike(["readings of the list", reads(p.since(m)) <= 3 || reads(p.since(m)), true], ["switches", states(p), "off,on,off"]);
+  });
+  await pageRow("page: a name with a dot at its end is on the list, a switch turned on: it stays on, the list is not read again and again", async () => {
+    const p = await openPage({ list: [`${ALPHA}.`, BETA] });
+    const m = p.mark();
+    p.flip(GAMMA);
+    await p.wait(30000);
+    return alike(["readings of the list", reads(p.since(m)) <= 2 || reads(p.since(m)), true], ["switches", states(p), "off,on,on"]);
+  });
+  await pageRow("page: every kind of name the command line takes is shown when it is on the list", async () => {
+    const names = ["android", "a", "A", "1", "_", "com.Example_1.App2", "com.example.1", `com.example.${"0".repeat(243)}`];
+    const p = await openPage({ list: [] });
+    phone.cli(`set ${names.join(" ")}`);
+    await p.wait(7000);
+    return alike(["not shown", names.filter((n) => p.sw(n) !== "on").join() || "none", "none"], ["Detached", p.count("n-detached"), names.length]);
+  });
+  await pageRow("page: a list saved on a PC with a byte order mark: its first app switched off is off the list", async () => {
+    const p = await openPage({ files: { "detach.list": `\uFEFF${ALPHA}\n${BETA}\n` } });
+    const before = states(p);
+    p.flip(ALPHA);
+    await p.wait(7000);
+    return alike(["before", before, "on,on,off"], ["then", states(p), "off,on,off"], ["on the list", phone.listed(), BETA]);
+  });
 }
 
 main().then(

@@ -112,6 +112,12 @@ int main() {
     const char cnt[] = "# c\n a\n\n\t\r\nb c\n#x\nd";
     check("countEntries: lines that are not blank or comments", countEntries(cnt, sizeof(cnt) - 1) == 3);
 
+    // a detach.list saved on a PC can start with the UTF-8 byte order mark
+    loadList("\xEF\xBB\xBF" "com.example.app\ncom.example.two\n");
+    check("list: a name behind a byte order mark at the start of the file is read", listed("com.example.app") && listed("com.example.two"));
+    loadList("com.example.app\n\xEF\xBB\xBF" "com.example.two\n");
+    check("list: the bytes of the mark on a later line are no part of a name", listed("com.example.app") && !listed("com.example.two"));
+
     loadList("com.example.app\n");
     check("parcel API 30+: a detached app is blanked", blanked(30, "com.example.app"));
     check("parcel API 29: a detached app is blanked", blanked(29, "com.example.app"));
