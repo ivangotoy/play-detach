@@ -2315,6 +2315,123 @@ async function pageRows() {
     return alike(["first", /^Automatic backup/.test(shown[0]), true], ["names", shown.slice(1).sort().join(), names.sort().join()],
       ["the part to save", warned, false], ["on the list", phone.listed(), DELTA]);
   });
+
+  // --- the status after an update of the Play Store ---------------------------------
+  // The Play Store can update itself and start again before the scan notices the new
+  // version: the page shows what that start reported. The status comes from the real
+  // play-detach: it scans what dumpsys says (the times are those of the phone's zone)
+  // and reads the last report. Only Android's commands are stand-ins.
+  const up = path.join(work, "store-update");
+  for (const d of ["bin", "data", "storage", "noproc"]) fs.mkdirSync(path.join(up, d), { recursive: true });
+  for (const [c, text] of Object.entries({
+    id: "echo 0", pidof: "exit 1", logcat: "exit 0", magisk: "exit 1", am: "exit 0", cmd: "exit 0", su: "exit 0",
+    dumpsys: `[ "$*" != "package com.android.vending" ] || cat "${up}/dump"`,
+    pm: `echo "package:${ALPHA}  installer=com.android.vending"`,
+  })) fs.writeFileSync(path.join(up, "bin", c), `#!/bin/sh\n${text}\n`, { mode: 0o755 });
+  const upFile = (n) => path.join(up, "data", n);
+  const upRun = (cmd) => {
+    const r = cp.spawnSync(process.env.SH || "sh", [path.join(root, "module/play-detach"), cmd], { cwd: work, encoding: "utf8",
+      env: { ...process.env, PATH: `${up}/bin:${process.env.PATH}`, PD_BB: "1", PD_DATA_DIR: `${up}/data`, PD_STORAGE: `${up}/storage`, PD_PROC: `${up}/noproc`, PD_FS_ROOT: up } });
+    if (r.status !== 0) throw new Error(`play-detach ${cmd}: ${r.stderr}`);
+    return r.stdout;
+  };
+  const two = (n) => String(n).padStart(2, "0");
+  const dumpTime = (sec) => {
+    const d = new Date(sec * 1000);
+    return `${d.getFullYear()}-${two(d.getMonth() + 1)}-${two(d.getDate())} ${two(d.getHours())}:${two(d.getMinutes())}:${two(d.getSeconds())}`;
+  };
+  const upNow = Math.floor(Date.now() / 1000);
+  const upDump = (code, at) => fs.writeFileSync(path.join(up, "dump"), `Packages:
+  Package [com.android.vending] (6f1d2ab):
+    appId=10123
+    codePath=/data/app/~~Zm9vYmFyYmF6cXV4MDAwMA==/com.android.vending-cXV4Zm9vYmFyYmF6MDAwMA==
+    versionCode=${code} minSdk=31 targetSdk=35
+    versionName=${code}.0-21 [0] [PR] 700000000
+    timeStamp=${dumpTime(at - 5)}
+    lastUpdateTime=${dumpTime(at)}
+    User 0: ceDataInode=4242 installed=true hidden=false suspended=false stopped=false notLaunched=false enabled=0
+      firstInstallTime=2009-01-01 00:00:00
+`);
+  const upReport = (at) => {
+    fs.writeFileSync(upFile("status"), `loaded=${at} packages=1\n`);
+    fs.writeFileSync(upFile("hook"), `hook=ok api=36 at=${at}\n`);
+  };
+  // version 1 is known for two hours, the list is three hours old
+  const upPhone = () => {
+    for (const f of fs.readdirSync(path.join(up, "data"))) fs.rmSync(upFile(f), { recursive: true });
+    fs.writeFileSync(upFile("detach.list"), `${ALPHA}\n`);
+    fs.utimesSync(upFile("detach.list"), upNow - 10800, upNow - 10800);
+    upReport(upNow - 7000);
+    upDump(84100, upNow - 90000);
+    upRun("scan");
+    fs.utimesSync(upFile("store"), upNow - 7200, upNow - 7200);
+  };
+  // what the page shows for the status of now: the line, its colour, and the
+  // lines of Status and settings
+  const upPage = async (list = [ALPHA]) => {
+    const p = await openPage({ list });
+    p.answer(/play-detach status/, answerOf(0, upRun("status"), ""));
+    await p.wait(7000);
+    p.tap("status");
+    await p.wait(1000);
+    return { line: p.$("status-text").textContent, state: p.$("status").dataset.state, lines: p.$("check-lines").children.map((li) => li.textContent) };
+  };
+  const [UP_ACTIVE, UP_WAITS] = ["Active in Play Store - 1 app detached", "Play Store updated - 1 app detached, checked when it opens"];
+  const waitLine = (x) => x.lines.some((l) => l.startsWith("The Play Store was updated after its last start."));
+  // the time of the update that is shown, by the minute: from the update to the scan
+  const upTimes = (from) => {
+    const all = [];
+    for (let s = from; s <= Math.floor(Date.now() / 1000) + 59; s += 20) {
+      all.push(new Date(s * 1000).toLocaleString("en-GB", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" }).replace(/\D+/g, " ").trim());
+    }
+    return all;
+  };
+  const upTime = (x, from) => {
+    const l = x.lines.find((y) => y.startsWith("Play Store updated: "));
+    return !!l && upTimes(from).includes(l.replace(/\D+/g, " ").trim());
+  };
+  await pageRow("page: the Play Store updated itself and started before the scan: active, nothing waits for the Play Store", async () => {
+    upPhone();
+    upDump(84200, upNow - 600);
+    upReport(upNow - 590);
+    upRun("scan");
+    const x = await upPage();
+    return alike(["the status line", x.line, UP_ACTIVE], ["its state", x.state, "ok"], ["the line about a check that is due", waitLine(x), false]);
+  });
+  await pageRow("page: the Play Store updated itself and started before the scan: its version and the time of the update are shown", async () => {
+    upPhone();
+    upDump(84200, upNow - 600);
+    upReport(upNow - 590);
+    upRun("scan");
+    const x = await upPage();
+    return alike(["the version", x.lines.includes("Play Store version: 84200.0-21"), true], ["the time", upTime(x, upNow - 600), true]);
+  });
+  await pageRow("page: the Play Store was updated and did not start since: updated, with the time, then active once it started", async () => {
+    upPhone();
+    upDump(84200, upNow - 600);
+    upReport(upNow - 601);
+    upRun("scan");
+    const x = await upPage();
+    upReport(Math.floor(Date.now() / 1000));
+    const y = await upPage();
+    return alike(["the status line", x.line, UP_WAITS], ["its state", x.state, "warn"], ["the line about a check that is due", waitLine(x), true],
+      ["the time", upTime(x, upNow - 600), true], ["after a start", [y.line, y.state].join(), [UP_ACTIVE, "ok"].join()], ["the time then", upTime(y, upNow - 600), true]);
+  });
+  for (const [n, by, line] of [["a second before", -1, UP_ACTIVE], ["in the second of", 0, UP_ACTIVE], ["a second after", 1, UP_WAITS]]) {
+    await pageRow(`page: a store file of an older version, updated ${n} the last report: read as before`, async () => {
+      upPhone();
+      fs.writeFileSync(upFile("store"), `code=84100 name=84100.0-21 changed=${upNow - 100 + by}\n`);
+      upReport(upNow - 100);
+      return alike(["the status line", (await upPage()).line, line]);
+    });
+  }
+  await pageRow("page: the list was emptied: no apps detached yet, nothing waits for the Play Store", async () => {
+    upPhone();
+    fs.writeFileSync(upFile("detach.list"), "");
+    const x = await upPage([]);
+    return alike(["the status line", x.line, "No apps detached yet"], ["its state", x.state, "idle"], ["the lines", x.lines.join("|"),
+      "With an empty list the module stays out of the Play Store.|Play Store version: 84100.0-21"]);
+  });
 }
 
 main().then(

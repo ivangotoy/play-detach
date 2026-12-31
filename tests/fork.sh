@@ -2935,8 +2935,7 @@ bo_phone -3600
 check "status after a reboot, the Play Store runs without the module: not loaded" bo_running "$BO_NOTLOADED"
 : >"$PD_DATA_DIR/detach.list"
 touch -d "@$((at - 60))" "$PD_DATA_DIR/detach.list"
-bo_running_waits() { PD_TEST_PIDOF=$bo_store bo_waits; }
-check "status after a reboot, the Play Store runs without the module and no app is detached: the list is not in force yet" bo_running_waits
+check "status after a reboot, the Play Store runs without the module and no app is detached: no app is detached" bo_running "No app is detached."
 kill "$bo_store"
 wait "$bo_store" 2>/dev/null
 
@@ -4032,3 +4031,611 @@ check "restore of an older backup with a name with a dot at its end: the others 
 check "restore of such a backup without a line end at its end: the others are back, that one too or named in a warning" dot_restored
 { bk_line 3 && printf '\r\n%s\r\n%s\r\n%s\r\n' com.example.a "$DOT" com.example.b; } >"$F"
 check "restore of such a backup with CR line ends: the others are back, that one too or named in a warning" dot_restored
+
+# ---------------------------------------------------------------------------
+# The status after an update of the Play Store. The Play Store updates itself
+# and can start again before the next scan notices the new version. The report
+# of that start is one of the new version, so the status is what it says. A
+# report from before the update says nothing about the new version: the status
+# is "was updated" until the next start.
+# dumpsys package prints the times as "yyyy-MM-dd HH:mm:ss" in the phone's
+# time zone: timeStamp (when the files of the package were written, which can
+# be long before they are installed), lastUpdateTime (the update itself) and
+# firstInstallTime (Android 10 to 12: of the package, later: of each user).
+# The version of the system image is printed after it, with its own times.
+# ---------------------------------------------------------------------------
+
+# dumpsys package com.android.vending prints $PD_TEST_DUMP; nothing for others.
+# PD_TEST_DUMP_FAIL: no package service, as dumpsys says it
+stub dumpsys <<'EOF2'
+[ -z "$PD_TEST_DUMP_FAIL" ] || { echo "Can't find service: package" >&2; exit "$PD_TEST_DUMP_FAIL"; }
+[ "$*" != "package com.android.vending" ] || cat "$PD_TEST_DUMP"
+exit 0
+EOF2
+SU_WAITS="The Play Store was updated, the module is checked when it opens."
+SU_CHANGED="The list changed, it applies when the Play Store opens."
+# the uid of the Play Store: that of the test, whose processes play the running one
+SU_UID=$(sed -n 's/^Uid:[[:space:]]*\([0-9]*\).*/\1/p' /proc/$$/status)
+su_time() { date -d "@$1" '+%Y-%m-%d %H:%M:%S'; }
+# su_dump <version> <time of the update> [<files written> [<old | new form>]]
+su_dump() {
+    su_id=appId
+    su_first=
+    su_user="
+      firstInstallTime=2009-01-01 00:00:00"
+    if [ "$4" = old ]; then
+        su_id=userId
+        su_first="
+    firstInstallTime=2009-01-01 00:00:00"
+        su_user=
+    fi
+    cat >"$PD_TEST_DUMP" <<EOF2
+Packages:
+  Package [com.android.vending] (6f1d2ab):
+    $su_id=$SU_UID
+    pkg=Package{4c1d5e8 com.android.vending}
+    codePath=/data/app/~~Zm9vYmFyYmF6cXV4MDAwMA==/com.android.vending-cXV4Zm9vYmFyYmF6MDAwMA==
+    versionCode=$1 minSdk=31 targetSdk=35
+    versionName=$1.0-21 [0] [PR] 700000000
+    flags=[ SYSTEM HAS_CODE ALLOW_CLEAR_USER_DATA UPDATED_SYSTEM_APP ]
+    timeStamp=$(su_time "${3:-$2}")$su_first
+    lastUpdateTime=$(su_time "$2")
+    installerPackageName=com.android.vending
+    User 0: ceDataInode=4242 installed=true hidden=false suspended=false stopped=false notLaunched=false enabled=0$su_user
+
+Hidden system packages:
+  Package [com.android.vending] (91c3e07):
+    $su_id=$SU_UID
+    codePath=/product/priv-app/Phonesky
+    versionCode=80000000 minSdk=29 targetSdk=33
+    versionName=30.0.00-21 [0] [PR] 400000000
+    timeStamp=2009-01-01 00:00:00$su_first
+    lastUpdateTime=2009-01-01 00:00:00
+    User 0: ceDataInode=0 installed=true hidden=false suspended=false stopped=false notLaunched=false enabled=0$su_user
+EOF2
+}
+su_report() { # su_report <time> [<step>]: the module reported from a start then
+    echo "loaded=$1 packages=1" >"$PD_DATA_DIR/status"
+    echo "hook=${2:-ok} api=36 at=$1" >"$PD_DATA_DIR/hook"
+}
+# A phone whose scan knows version 1 of the Play Store for two hours; the
+# list is three hours old
+su_phone() {
+    fresh
+    mkdir -p "$C/noproc"
+    PD_TEST_DUMP=$C/dump
+    export PD_TEST_DUMP
+    ad_apps com.example.app
+    echo com.example.app >"$PD_DATA_DIR/detach.list"
+    su_now=$(date +%s)
+    touch -d "@$((su_now - 10800))" "$PD_DATA_DIR/detach.list"
+    su_report $((su_now - 7000))
+    su_dump 84100 $((su_now - 90000))
+    pd scan
+    touch -d "@$((su_now - 7200))" "$PD_DATA_DIR/store"
+}
+su_scan() { pd scan && [ ! -s "$C/err" ]; }
+su_key() { sed -n "s/^$1=//p" "$C/out"; }
+# the time of the update as the status names it: not before $1, not after now
+su_named() {
+    su_got=$(su_key store_changed)
+    case "$su_got" in '' | *[!0-9]*) return 1 ;; esac
+    [ "$su_got" -ge "$1" ] && [ "$su_got" -le "$(date +%s)" ]
+}
+
+for form in new old; do
+    su_phone
+    su_dump 84200 $((su_now - 20)) $((su_now - 25)) $form
+    su_report $((su_now - 10))
+    check "status, the Play Store updated itself and started before the scan ($form form of the dump): active" \
+        all su_scan 'bo_says "$BO_ACTIVE"'
+    check "status, the Play Store updated itself and started before the scan ($form form of the dump): its version and the time of the update" \
+        all '[ "$(su_key store_version)" = 84200.0-21 ]' 'su_named "$((su_now - 20))"'
+done
+cp "$PD_DATA_DIR/store" "$C/store-before"
+check "status, started before the scan, a second scan: still active, nothing is written" \
+    all su_scan 'cmp -s "$C/store-before" "$PD_DATA_DIR/store"' 'bo_says "$BO_ACTIVE"'
+su_phone
+su_dump 84200 $((su_now - 20))
+su_report $((su_now - 19))
+check "status, the Play Store started a second after its update and before the scan: active" all su_scan 'bo_says "$BO_ACTIVE"'
+su_phone
+su_dump 84200 $((su_now - 3000))
+su_report $((su_now - 2400))
+check "status, the Play Store started ten minutes after its update, the scan comes much later: active" all su_scan 'bo_says "$BO_ACTIVE"'
+su_phone
+su_dump 84200 $((su_now - 3000))
+su_report $((su_now - 2400))
+touch -d "@$((su_now - 60))" "$PD_DATA_DIR/detach.list"
+check "status, the Play Store updated and started before the scan, the list changed since: that is said" all su_scan 'bo_says "$SU_CHANGED"'
+for f in "code=84100 name=84100.0-21 changed=0" "code=84100 name=84100.0-21 changed=1700000000 uid=10123"; do
+    su_phone
+    echo "$f" >"$PD_DATA_DIR/store"
+    touch -d "@$((su_now - 7200))" "$PD_DATA_DIR/store"
+    su_dump 84200 $((su_now - 20))
+    su_report $((su_now - 10))
+    check "status, started before the scan, the store file of an older version (${f#*21 }): active" all su_scan 'bo_says "$BO_ACTIVE"'
+done
+su_phone
+bo_boot
+touch -d "@$((boot - 7200))" "$PD_DATA_DIR/store" "$PD_DATA_DIR/detach.list"
+su_dump 84200 $((boot - 120))
+su_report $((boot - 60))
+check "status, updated and started before a reboot, the scan comes after it: the list is not in force yet" all su_scan bo_waits
+
+# What stays: an update that no start followed
+su_phone
+su_dump 84200 $((su_now - 20))
+check "status, the Play Store was updated and did not start since: that is said" all su_scan 'bo_says "$SU_WAITS"'
+check "status, the Play Store was updated: the time of the update" su_named $((su_now - 20))
+cp "$PD_DATA_DIR/store" "$C/store-before"
+check "status, updated and not started, a second scan: the same, nothing is written" \
+    all su_scan 'cmp -s "$C/store-before" "$PD_DATA_DIR/store"' 'bo_says "$SU_WAITS"'
+su_report "$(date +%s)"
+check "status, updated, then the Play Store started: active" bo_says "$BO_ACTIVE"
+su_phone
+su_dump 84200 $((su_now - 20))
+su_report $((su_now - 21))
+check "status, the last report is a second older than the update: updated" all su_scan 'bo_says "$SU_WAITS"'
+su_phone
+su_dump 84200 $((su_now - 20)) $((su_now - 600))
+su_report $((su_now - 300))
+check "status, the last report came between the download of the update and its installation: updated" all su_scan 'bo_says "$SU_WAITS"'
+sleep 60 &
+su_store=$!
+su_running() { PD_TEST_PIDOF=$su_store bo_says "$1"; }
+su_phone
+su_dump 84200 $((su_now - 1))
+su_report $((su_now - 3))
+check "status, the old version still runs and reported before the update: updated" all su_scan 'su_running "$SU_WAITS"'
+su_phone
+su_dump 84200 $((su_now - 20))
+check "status, updated and started without the module: not loaded comes first" all su_scan 'su_running "$BO_NOTLOADED"'
+kill "$su_store"
+wait "$su_store" 2>/dev/null
+for step in plt reverted; do
+    case "$step" in
+        plt) su_problem="Problem: the module could not start in the Play Store (step: plt)." ;;
+        *) su_problem="Problem: your Zygisk undid the module's hook in the Play Store. Update ReZygisk or use Zygisk Next." ;;
+    esac
+    for d in 10 30; do
+        su_phone
+        su_dump 84200 $((su_now - 20))
+        su_report $((su_now - d)) $step
+        if [ $d = 10 ]; then n=after; else n=before; fi
+        check "status, the last start was $n the update and its step was $step: the problem comes first" all su_scan 'bo_says "$su_problem"'
+    done
+done
+
+# The first scan, the same version, and what a store file says
+su_phone
+"$REAL_RM" -f "$PD_DATA_DIR/store"
+su_dump 84200 $((su_now - 20))
+check "scan, the first one: the version is saved, not an update" \
+    all su_scan 'bo_says "$BO_ACTIVE"' '[ "$(su_key store_changed)" = 0 ]' '[ "$(su_key store_version)" = 84200.0-21 ]'
+su_phone
+echo "code=84100 name=84100.0-21 changed=1700000000" >"$PD_DATA_DIR/store"
+check "scan, the same version and a store file of an older version: the time of the update in it stays" \
+    all su_scan 'bo_says "$BO_ACTIVE"' '[ "$(su_key store_changed)" = 1700000000 ]' '[ "$(su_key store_uid)" = "$SU_UID" ]'
+for d in -1 0 1; do
+    for u in "" " uid=10123"; do
+        su_phone
+        echo "code=84100 name=84100.0-21 changed=$((su_now - 100 + d))$u" >"$PD_DATA_DIR/store"
+        su_report $((su_now - 100))
+        case "$d" in
+            1) n="a second after the last report" w=$SU_WAITS ;;
+            0) n="in the second of the last report" w=$BO_ACTIVE ;;
+            *) n="a second before the last report" w=$BO_ACTIVE ;;
+        esac
+        check "status, a store file of an older version${u:+ with a uid}, changed $n: read as before" \
+            all 'bo_says "$w"' '[ "$(su_key store_changed)" = "$((su_now - 100 + d))" ]'
+    done
+done
+
+# A dump that is missing, cut off, or has no time that can be used
+su_kept() { cmp -s "$C/store-before" "$PD_DATA_DIR/store" && bo_says "$BO_ACTIVE"; }
+for f in "fails=1" "names no service=0"; do
+    su_phone
+    cp "$PD_DATA_DIR/store" "$C/store-before"
+    PD_TEST_DUMP_FAIL=${f#*=} pd scan
+    check "scan, dumpsys ${f%=*}: the version and the status stay" su_kept
+done
+su_phone
+cp "$PD_DATA_DIR/store" "$C/store-before"
+: >"$PD_TEST_DUMP"
+pd scan
+check "scan, dumpsys prints nothing: the version and the status stay" su_kept
+printf "Packages:\n\n*** SERVICE 'package' DUMP TIMEOUT (10000ms) EXPIRED ***\n\n" >"$PD_TEST_DUMP"
+pd scan
+check "scan, dumpsys ran out of time before the version: the version and the status stay" su_kept
+for f in "no time=/Time=/d;/timeStamp=/d" "times that are no times=s/\\(Time\\|timeStamp\\)=.*/\\1=null/" "empty times=s/\\(Time\\|timeStamp\\)=.*/\\1=/"; do
+    su_phone
+    su_dump 84200 $((su_now - 20))
+    sed "${f#*=}" "$PD_TEST_DUMP" >"$C/dump2"
+    cat "$C/dump2" >"$PD_TEST_DUMP"
+    check "status, updated, the dump has ${f%%=*}: updated, with the time of the scan" all su_scan 'bo_says "$SU_WAITS"' 'su_named "$su_now"'
+    su_report "$(date +%s)"
+    check "status, updated, the dump has ${f%%=*}, then the Play Store started: active" bo_says "$BO_ACTIVE"
+done
+# The clock was a day ahead when the Play Store was updated
+su_phone
+su_dump 84200 $((su_now + 86400))
+check "status, updated at a time that is still to come: updated" all su_scan 'bo_says "$SU_WAITS"'
+su_report "$(date +%s)"
+check "status, updated at a time that is still to come, then the Play Store started: active" bo_says "$BO_ACTIVE"
+# The updates of the Play Store were removed: the version of the system image
+# is back, with the time of its files
+su_phone
+su_dump 80000000 1230768000
+check "status, back to the version of the system image, whose time is years ago: updated" all su_scan 'bo_says "$SU_WAITS"'
+su_report "$(date +%s)"
+check "status, back to the version of the system image, then the Play Store started: active" bo_says "$BO_ACTIVE"
+
+# ---------------------------------------------------------------------------
+# The status with no app detached: the module stays out of the Play Store and
+# reports nothing, so the status says that no app is detached. It never says
+# that a change still has to be applied, or "Active".
+# ---------------------------------------------------------------------------
+
+NA_NONE="No app is detached."
+na_phone() { # one app, the Play Store started with it and the module works
+    su_phone
+    su_report $((su_now - 100))
+}
+na_phone
+check "status, one app detached: active, not that no app is detached" bo_says "$BO_ACTIVE"
+pd clear
+rc=$?
+check "clear: exit 0, its message, the Play Store is restarted" all 'rc_is 0' 'out_is "All apps re-attached"' store_restarted
+check "status right after clear: no app is detached" bo_says "$NA_NONE"
+na_keys() {
+    for k in "loaded=$((su_now - 100))" loaded_packages=1 detached=0 hook=ok api=36 store_version=84100.0-21 store_changed=0 \
+        "store_uid=$SU_UID" autodetach=off store_started=0 not_loaded=0; do
+        grep -qx "$k" "$C/out" || return 1
+    done
+    [ "$(su_key list_changed)" = "$(stat -c %Y "$PD_DATA_DIR/detach.list")" ] && grep -q '^zygisk=' "$C/out"
+}
+check "status after clear: its values are those of the last report, no app detached" na_keys
+touch -d "@$((su_now - 50))" "$PD_DATA_DIR/detach.list"
+sleep 60 &
+su_store=$!
+check "status after clear, the Play Store runs with the empty list: no app is detached" su_running "$NA_NONE"
+kill "$su_store"
+wait "$su_store" 2>/dev/null
+pd add com.example.app
+touch -d "@$su_now" "$PD_DATA_DIR/detach.list"
+check "status after clear and an add: the list changed" bo_says "$SU_CHANGED"
+pd remove com.example.app
+check "status after the last app was re-attached: no app is detached" bo_says "$NA_NONE"
+na_phone
+pd set
+check "status after set without an app: no app is detached" bo_says "$NA_NONE"
+na_phone
+printf '# my apps\r\n\r\n   \n' >"$PD_DATA_DIR/detach.list"
+touch -d "@$((su_now - 200))" "$PD_DATA_DIR/detach.list"
+check "status, a list with only a comment and blank lines: no app is detached" bo_says "$NA_NONE"
+fresh
+mkdir -p "$C/noproc"
+check "status of a new installation, no app was ever detached: no app is detached" bo_says "$NA_NONE"
+na_phone
+: >"$PD_DATA_DIR/detach.list"
+su_dump 84200 $((su_now - 20))
+check "status, no app detached and the Play Store was updated: no app is detached" all su_scan 'bo_says "$NA_NONE"'
+for step in plt reverted; do
+    case "$step" in
+        plt) su_problem="Problem: the module could not start in the Play Store (step: plt)." ;;
+        *) su_problem="Problem: your Zygisk undid the module's hook in the Play Store. Update ReZygisk or use Zygisk Next." ;;
+    esac
+    na_phone
+    su_report $((su_now - 100)) $step
+    pd clear
+    check "status after clear, the step of the last start was $step: the problem comes first" bo_says "$su_problem"
+done
+na_phone
+failing na-tr tr
+PATH="$STUBS/na-tr:$PATH" PD_PROC=$C/noproc pd status
+rc=$?
+check "status, a list that cannot be read: exit 1, the error, not that no app is detached" \
+    all 'rc_is 1' 'err_has "Error: cannot read $PD_DATA_DIR/detach.list"' 'not out_has "$NA_NONE"'
+
+# ---------------------------------------------------------------------------
+# The reader of the output ends early, as in "add ... | head -n 1". The change
+# is made all the same (list, automatic backup, restart of the Play Store), and
+# the next one works at once: no lock and no temporary file is left.
+# (Most shells end a command without its EXIT trap then, bash does not.)
+# ---------------------------------------------------------------------------
+
+# unread <arguments>: play-detach with an output nobody reads any more: it
+# starts once the other end of the pipe is closed. Exit status in $C/rc
+unread() {
+    "$REAL_RM" -f "$C/closed" "$C/rc"
+    {
+        until [ -e "$C/closed" ]; do sleep 0.02; done
+        PATH="$STUBS:$PATH" PD_BB=1 "$SH" "$ROOT/module/play-detach" "$@" 2>"$C/err"
+        echo $? >"$C/rc"
+    } | (
+        exec <&-
+        : >"$C/closed"
+    )
+    i=0
+    while [ ! -s "$C/rc" ] && [ $i -lt 500 ]; do sleep 0.02; i=$((i + 1)); done
+}
+ur_free() { [ -z "$(ls -A "$PD_DATA_DIR" | grep -e lock -e '\.tmp\.')" ] && [ -z "$(ls -A "$PD_STORAGE/Play-Detach" | grep '^\.')" ]; }
+# the next change, only when no lock is there (it would wait for ten seconds)
+ur_next() { ur_free && pd add com.example.next && grep -qx com.example.next "$PD_DATA_DIR/detach.list"; }
+ur_saved() { [ "$(grep -v '^#' "$PD_STORAGE/Play-Detach/play-detach-auto.txt")" = "$1" ]; }
+ur_phone() {
+    fresh
+    hand_list 'com.example.old\ncom.example.two\n'
+    printf 'com.example.a\ncom.example.b\n' >"$C/in.txt"
+}
+OLD_TWO="com.example.old
+com.example.two"
+# Where SIGPIPE is ignored already, a shell prints an error for each line it cannot write
+if [ "$("$SH" -c 'kill -PIPE $$; echo lives' 2>/dev/null)" = lives ]; then UR_IGNORED=1; else UR_IGNORED=; fi
+ur_case() { # ur_case <name> <new list> <arguments>
+    ur_name=$1
+    ur_list=$2
+    shift 2
+    ur_phone
+    unread "$@"
+    check "$ur_name, nobody reads its output: the list, the automatic backup and the restart are done" \
+        all 'list_lines_are "$ur_list"' 'ur_saved "$ur_list"' store_restarted
+    if [ -n "$UR_IGNORED" ]; then
+        skipped "$ur_name, nobody reads its output: no error text for each line (SIGPIPE is ignored here)"
+    else
+        check "$ur_name, nobody reads its output: no error text for each line" [ "$(wc -l <"$C/err")" -le 1 ]
+    fi
+    check "$ur_name, nobody reads its output: no lock is left, the next change works" ur_next
+}
+ur_case add "com.example.a
+com.example.b
+com.example.c
+$OLD_TWO" add com.example.a com.example.b com.example.c
+ur_case remove com.example.two remove com.example.old com.example.x com.example.y
+ur_case set "$AB2" set com.example.a com.example.b
+ur_case import "$AB2
+$OLD_TWO" import "$C/in.txt"
+ur_case restore "$AB2" restore "$C/in.txt"
+ur_phone
+unread clear
+check "clear, nobody reads its output: the list is empty, the Play Store is restarted" all '[ ! -s "$PD_DATA_DIR/detach.list" ]' store_restarted
+check "clear, nobody reads its output: no lock is left, the next change works" ur_next
+ur_phone
+echo "1700000000 detach user com.example.old" >"$PD_DATA_DIR/history.log"
+unread history clear
+check "history clear, nobody reads its output: cleared, no lock is left, the next change works" all '[ ! -s "$PD_DATA_DIR/history.log" ]' ur_next
+ur_phone
+echo "1700000000 com.example.old" >"$PD_DATA_DIR/auto.log"
+unread autolog clear
+check "autolog clear, nobody reads its output: cleared, no lock is left, it works again" all '[ ! -s "$PD_DATA_DIR/auto.log" ]' ur_free 'pd autolog clear'
+ur_phone
+unread autoskip add com.example.shop
+check "autoskip add, nobody reads its output: added, no lock is left, the next change works" \
+    all 'ur_free' 'pd autoskip add com.example.tool' 'out_is "com.example.shop
+com.example.tool"'
+su_phone
+unread autodetach on
+check "autodetach on, nobody reads its output: on, no lock is left, a scan works" all '[ -e "$PD_DATA_DIR/auto-detach" ]' ur_free 'pd scan'
+su_phone
+pd autodetach on
+ad_apps com.example.app com.example.new
+unread scan
+check "scan that detaches an app, nobody reads its output: the list, the automatic backup and the restart are done" \
+    all 'list_lines_are "com.example.app
+com.example.new"' 'ur_saved "com.example.app
+com.example.new"' store_restarted
+check "scan that detaches an app, nobody reads its output: no lock is left, the next scan and change work" all ur_free 'pd scan' ur_next
+
+# The real head, and more messages than a pipe holds: the command is still
+# writing when head ends
+fresh
+awk 'BEGIN { for (i = 1; i <= 2000; i++) printf "com.example.n%018d\n", i }' >"$C/names"
+# shellcheck disable=SC2046 # one argument per name
+PATH="$STUBS:$PATH" PD_BB=1 "$SH" "$ROOT/module/play-detach" add $(cat "$C/names") 2>"$C/err" | head -n 1 >"$C/out"
+check "add of many apps with head -n 1: its first message, every app on the list and in the automatic backup, the restart" \
+    all 'out_is "Detached: com.example.n000000000000000001"' 'cmp -s "$C/names" "$PD_DATA_DIR/detach.list"' 'ur_saved "$(cat "$C/names")"' store_restarted
+check "add of many apps with head -n 1: no lock is left, the next change works" ur_next
+ur_phone
+PATH="$STUBS:$PATH" PD_BB=1 "$SH" "$ROOT/module/play-detach" list 2>"$C/err" | head -n 1 >"$C/out"
+check "list with head -n 1: the first app" all 'out_is com.example.old' as_edited ur_free
+
+# Another change waits for the lock while the reader ends
+ur_phone
+: >"$C/h.wait"
+(
+    PD_TEST_SORT_FLAG=$C/h
+    export PD_TEST_SORT_FLAG
+    unread add com.example.a com.example.b
+) &
+ur_first=$!
+i=0
+while [ ! -s "$C/h.reached" ] && [ $i -lt 100 ]; do sleep 0.1; i=$((i + 1)); done
+PATH="$STUBS:$PATH" PD_BB=1 "$SH" "$ROOT/module/play-detach" add com.example.c >"$C/second.out" 2>&1 &
+ur_second=$!
+"$REAL_RM" -f "$C/h.wait"
+wait "$ur_first"
+i=0
+while kill -0 "$ur_second" 2>/dev/null && [ $i -lt 40 ]; do sleep 0.1; i=$((i + 1)); done
+kill "$ur_second" 2>/dev/null
+wait "$ur_second" 2>/dev/null
+rc=$?
+check "add, nobody reads its output, another add waits meanwhile: that one works at once, both are on the list" \
+    all 'rc_is 0' 'list_lines_are "$AB2
+com.example.c
+$OLD_TWO"' ur_free
+
+# What stays: a change that fails or is ended, whether its output is read or not
+ur_phone
+unread add "bad name"
+check "add of a bad name, nobody reads its output: exit 1, the error, nothing changed" all '[ "$(cat "$C/rc")" = 1 ]' 'err_has "invalid package name"' as_edited ur_free
+ur_phone
+PD_TEST_SORT_FAIL=1
+export PD_TEST_SORT_FAIL
+unread add com.example.a
+unset PD_TEST_SORT_FAIL
+check "add, a stage of the change fails and nobody reads its output: exit 1, the error, nothing changed" \
+    all '[ "$(cat "$C/rc")" = 1 ]' 'err_has "Error: cannot write"' as_edited ur_free
+for s in TERM INT HUP; do
+    if [ "$("$SH" -c "trap 'exit 7' $s; kill -$s \$\$; exit 0"; echo $?)" != 7 ]; then
+        skipped "add ended by $s, nobody reads its output ($s is ignored here)"
+        continue
+    fi
+    ur_phone
+    "$REAL_RM" -f "$C/m.reached" "$C/m.pid"
+    : >"$C/m.wait"
+    kill_at "$C/m" "$s" "$C/m.pid"
+    ur_killer=$!
+    PATH="$STUBS:$PATH" PD_BB=1 PD_TEST_MKDIR_FLAG=$C/m "$SH" -c 'echo $$ >"$1"; shift; exec "$@"' sh "$C/m.pid" \
+        "$SH" "$ROOT/module/play-detach" add com.example.a 2>"$C/err" | (exec <&-; exit 0)
+    wait "$ur_killer"
+    i=0
+    while kill -0 "$(cat "$C/m.pid")" 2>/dev/null && [ $i -lt 50 ]; do sleep 0.1; i=$((i + 1)); done
+    check "add ended by $s before the list is written, nobody reads its output: nothing changed, no lock is left" all '[ -e "$C/m.reached" ]' as_edited ur_free
+done
+# Started with SIGPIPE ignored, as a service of a root manager can be
+ur_quiet() { (trap '' PIPE; pd "$@"); }
+ur_phone
+ur_quiet add com.example.a com.example.old
+rc=$?
+check "add started with SIGPIPE ignored: exit 0, its messages, no error text, backed up and restarted" \
+    all 'rc_is 0' 'out_is "Detached: com.example.a
+Already detached: com.example.old"' '[ ! -s "$C/err" ]' 'ur_saved "com.example.a
+$OLD_TWO"' store_restarted ur_next
+su_phone
+su_dump 84200 $((su_now - 20))
+ur_quiet scan
+rc=$?
+check "scan started with SIGPIPE ignored: exit 0, its message, no error text" all 'rc_is 0' 'out_is "Scan done, auto-detach is off"' '[ ! -s "$C/err" ]' ur_free
+ur_phone
+(trap '' PIPE; unread add com.example.a com.example.b)
+check "add started with SIGPIPE ignored, nobody reads its output: the change is done, no lock is left, the next one works" \
+    all 'list_lines_are "$AB2
+$OLD_TWO"' 'ur_saved "$AB2
+$OLD_TWO"' store_restarted ur_next
+
+# ---------------------------------------------------------------------------
+# backup to a folder of shared storage typed in upper or lower case. Shared
+# storage ignores the case on Android: /data/media is a folder that does
+# (casefold), and its view under /storage finds a folder under any case. The
+# file lands in the folder that is there, or the command says what is wrong
+# with the path. Elsewhere two names that differ in case are two folders.
+# ---------------------------------------------------------------------------
+
+# A folder that ignores the case, made by a normal user in a name space of its
+# own (tmpfs with casefold, Linux 6.13). The view under /storage gives back a
+# name as it was typed: folders of each case stand for it. (PD_FS_ROOT)
+cat >"$WORK/anycase.sh" <<'EOF2'
+# anycase.sh <root folder> <results> <play-detach>
+R=$1
+mount -t tmpfs -o casefold any "$R/data/media" || exit 77
+for c in chattr /usr/bin/chattr /usr/sbin/chattr; do "$c" +F "$R/data/media" 2>/dev/null && break; done
+mkdir -p "$R/data/media/0/Download/Lists" "$R/data/media/10/Download" || exit 77
+[ -d "$R/data/media/0/download/LISTS" ] || exit 77
+try() { # try <name> <results> <play-detach> <folder of the backup>
+    mkdir "$2/$1.d" || return
+    "$SH" "$3" backup "$4/$1.txt" >"$2/$1.d/out" 2>"$2/$1.d/err"
+    echo $? >"$2/$1.d/rc"
+    (cd "$R" && find data/media storage -name "$1.txt" -o -name '.play-detach*') >"$2/$1.d/files"
+    f=$(find "$R/data/media" -name "$1.txt")
+    [ -z "$f" ] || { cat "$f" >"$2/$1.d/saved"; stat -c %a "$f" >"$2/$1.d/mode"; }
+}
+try exact "$2" "$3" "$R/sdcard/Download"
+try direct "$2" "$3" "$R/data/media/0/download"
+try nowhere "$2" "$3" "$R/sdcard/nothing"
+try lower "$2" "$3" "$R/sdcard/download"
+try upper "$2" "$3" "$R/sdcard/DOWNLOAD"
+try emulated "$2" "$3" "$R/storage/emulated/0/download"
+try primary "$2" "$3" "$R/storage/self/primary/download"
+try inner "$2" "$3" "$R/sdcard/download/lists"
+try user10 "$2" "$3" "$R/storage/emulated/10/download"
+exit 0
+EOF2
+fresh
+pd add com.example.app
+AC=$C/anycase
+mkdir -p "$AC" "$C/r/data/media" "$C/r/storage/self"
+for d in 0/Download/Lists 0/download/lists 0/DOWNLOAD 10/Download 10/download; do mkdir -p "$C/r/storage/emulated/$d"; done
+ln -s "$C/r/storage/emulated/0" "$C/r/storage/self/primary"
+ln -s "$C/r/storage/self/primary" "$C/r/sdcard"
+if have unshare; then
+    SH=$SH PD_BB=1 PD_FS_ROOT=$C/r PATH="$STUBS:$PATH" unshare -Urm "$SH" "$WORK/anycase.sh" "$C/r" "$AC" "$ROOT/module/play-detach" >"$AC/log" 2>&1
+    ac_rc=$?
+else
+    ac_rc=77
+fi
+ac_typed() { # ac_typed <name>: the folder as it was given
+    case "$1" in
+        exact) echo "$C/r/sdcard/Download" ;;
+        direct) echo "$C/r/data/media/0/download" ;;
+        nowhere) echo "$C/r/sdcard/nothing" ;;
+        lower) echo "$C/r/sdcard/download" ;;
+        upper) echo "$C/r/sdcard/DOWNLOAD" ;;
+        emulated) echo "$C/r/storage/emulated/0/download" ;;
+        primary) echo "$C/r/storage/self/primary/download" ;;
+        inner) echo "$C/r/sdcard/download/lists" ;;
+        user10) echo "$C/r/storage/emulated/10/download" ;;
+    esac
+}
+ac_saved() { # ac_saved <name> <the folder under data/media>: the file is there only, readable for the apps
+    [ "$(cat "$AC/$1.d/rc")" = 0 ] && [ "$(cat "$AC/$1.d/out")" = "Saved 1 package(s) to $(ac_typed "$1")/$1.txt" ] &&
+        [ ! -s "$AC/$1.d/err" ] && [ "$(cat "$AC/$1.d/files")" = "data/media/$2/$1.txt" ] &&
+        grep -qx com.example.app "$AC/$1.d/saved" && [ "$(cat "$AC/$1.d/mode")" = 664 ]
+}
+ac_refused() { # ac_refused <name>: exit 1 with an error, nothing is written
+    [ "$(cat "$AC/$1.d/rc")" = 1 ] && [ ! -s "$AC/$1.d/out" ] && [ ! -s "$AC/$1.d/files" ] && grep -q '^Error: ' "$AC/$1.d/err"
+}
+ac_told() { ac_refused "$1" && grep -qi 'no such folder' "$AC/$1.d/err" && grep -qi 'upper and lower case' "$AC/$1.d/err"; }
+if [ "$ac_rc" = 0 ]; then
+    check "backup to /sdcard/Download, storage that ignores the case: saved there" ac_saved exact 0/Download
+    check "backup to /data/media/0/download, storage that ignores the case: saved in Download" ac_saved direct 0/Download
+    check "backup to /sdcard/nothing, storage that ignores the case: exit 1 with an error, nothing written" ac_refused nowhere
+    for f in lower:/sdcard/download=0/Download upper:/sdcard/DOWNLOAD=0/Download emulated:/storage/emulated/0/download=0/Download \
+        primary:/storage/self/primary/download=0/Download inner:/sdcard/download/lists=0/Download/Lists \
+        user10:/storage/emulated/10/download=10/Download; do
+        ac_name=${f%%:*}
+        ac_path=${f#*:}
+        ac_real=${f#*=}
+        check "backup to ${ac_path%=*}, storage that ignores the case: saved in the ${ac_real#*/} of that user or told what is wrong with the path" \
+            eval 'ac_saved "$ac_name" "$ac_real" || ac_told "$ac_name"'
+    done
+else
+    skipped "backup to a folder typed in another case (needs unshare and a tmpfs with casefold)"
+fi
+
+# What stays, on file systems that tell upper and lower case apart
+fresh
+pd add com.example.app
+mkdir "$C/Lists" "$C/lists"
+pd backup "$C/Lists/x.txt"
+pd backup "$C/lists/y.txt"
+check "backup to two folders outside shared storage that differ in case: each file in its own" \
+    all '[ "$(ls -A "$C/Lists")" = x.txt ]' '[ "$(ls -A "$C/lists")" = y.txt ]'
+cw_nothing() { # cw_nothing <file>: refused with an error, nothing is made
+    pd backup "$1"
+    rc=$?
+    rc_is 1 && err_has "Error: " && [ ! -s "$C/out" ] && [ ! -e "$1" ] && [ ! -d "${1%/*}" ]
+}
+check "backup to a third case of them: exit 1 with an error, nothing written" \
+    all 'cw_nothing "$C/LISTS/z.txt"' '[ "$(ls -A "$C/Lists" "$C/lists" | grep -c txt)" = 2 ]'
+check "backup to a folder that is not there: exit 1 with an error, nothing written" cw_nothing "$C/nowhere/z.txt"
+CW=$C/r
+mkdir -p "$CW/data/media/0/Music" "$CW/data/media/0/music" "$CW/storage/emulated/0/Music" "$CW/storage/emulated/0/music" "$CW/storage/AB12-CD34/Download"
+ln -s "$CW/storage/emulated/0" "$CW/sdcard"
+PD_FS_ROOT=$CW pd backup "$CW/sdcard/Music/x.txt"
+PD_FS_ROOT=$CW pd backup "$CW/sdcard/music/y.txt"
+check "backup to two folders of storage that tells the case apart: each file in its own" \
+    all '[ "$(ls -A "$CW/data/media/0/Music")" = x.txt ]' '[ "$(ls -A "$CW/data/media/0/music")" = y.txt ]'
+PD_FS_ROOT=$CW pd backup "$CW/storage/AB12-CD34/Download/x.txt"
+check "backup to an SD card: written as given" \
+    all 'out_is "Saved 1 package(s) to $CW/storage/AB12-CD34/Download/x.txt"' 'grep -qx com.example.app "$CW/storage/AB12-CD34/Download/x.txt"'
+check "backup to a folder that is not in shared storage: exit 1 with an error, nothing written" \
+    all '(PD_FS_ROOT=$CW; export PD_FS_ROOT; cw_nothing "$CW/sdcard/nothing/x.txt")' '[ ! -e "$CW/data/media/0/nothing" ]'
+# A link in /data/media is not followed, whatever its name looks like
+mkdir -p "$C/behind" "$CW/data/media/0/Download"
+for n in Papers download; do
+    mkdir -p "$CW/storage/emulated/0/$n"
+    ln -s "$C/behind" "$CW/data/media/0/$n"
+    PD_FS_ROOT=$CW pd backup "$CW/sdcard/$n/x.txt"
+    check "backup to a folder that is a link in /data/media ($n): nothing written behind it" [ -z "$(ls -A "$C/behind")" ]
+done
