@@ -681,8 +681,15 @@ EOF
 
 # Reads the one-line status file the module writes each time the Play Store
 # starts, and the self-check result for that start. Sets loaded, packages,
-# hook (ok | api | field | binder | plt | list | reverted | unknown) and api.
+# hook (ok | api | field | binder | plt | list | reverted | unknown) and api,
+# boot (the time of the boot), rep (the time of the report, both in the clock
+# of now) and rep_list (the list it read). "read_status log" also looks in the
+# log for a later start that got no list.
 read_status() {
+    read -r up _ </proc/uptime
+    boot=$(($(date +%s) - ${up%.*}))
+    rep=0
+    rep_list=
     loaded=0
     packages=0
     hook=unknown
@@ -694,14 +701,29 @@ read_status() {
         read_failed=1
         return 0
     }
+    rep_up=
+    rep_id=
     for kv in $sf; do
         case "$kv" in
             loaded=*) loaded=${kv#loaded=} ;;
             packages=*) packages=${kv#packages=} ;;
+            uptime=*) rep_up=${kv#uptime=} ;;
+            boot_id=*) rep_id=${kv#boot_id=} ;;
+            list=*) rep_list=${kv#list=} ;;
         esac
     done
     case "$loaded" in '' | *[!0-9]*) loaded=0 ;; esac
     [ "$loaded" -gt 0 ] || return 0
+    # The clock can have been set since the report: its time since the boot
+    # counts. 0 = from before a restart. An older library, or no id of the
+    # boot: the clock of then.
+    rep=$loaded
+    id=
+    read -r id 2>/dev/null </proc/sys/kernel/random/boot_id
+    case "$rep_up" in '' | *[!0-9]*) id= ;; esac
+    if [ -n "$id" ] && [ -n "$rep_id" ]; then
+        if [ "$rep_id" = "$id" ]; then rep=$((boot + rep_up)); else rep=0; fi
+    fi
 
     at=0
     h=
@@ -736,6 +758,14 @@ read_status() {
         # "active" in the log, or no line (logging can be switched off in the
         # developer options): check the hook is still in place
         case "$h" in ok | unknown) [ "$(hook_reverted)" != reverted ] || h=reverted ;; esac
+        echo "hook=$h api=$a at=$loaded" >"$HOOK_FILE.tmp.$$" && mv -f "$HOOK_FILE.tmp.$$" "$HOOK_FILE" ||
+            rm -f "$HOOK_FILE.tmp.$$"
+    elif [ "$1" = log ] && [ "$h" = ok ] && [ -n "$(read_list 2>/dev/null)" ] &&
+        res=$(hook_from_log 0) && [ "${res% *}" != ok ]; then
+        # A start that got no list writes no report, only its line in the log.
+        # The whole log is read: its newest line counts, whatever the clock was
+        h=${res% *}
+        a=${res#* }
         echo "hook=$h api=$a at=$loaded" >"$HOOK_FILE.tmp.$$" && mv -f "$HOOK_FILE.tmp.$$" "$HOOK_FILE" ||
             rm -f "$HOOK_FILE.tmp.$$"
     elif { [ "$h" = ok ] || [ "$h" = unknown ]; } && [ "$(hook_reverted)" = reverted ]; then
@@ -789,7 +819,8 @@ scan_store() {
         # It can have started since the update: the time of the update counts,
         # not that of this scan. Not a time before the old version was saved
         # (back to the version of the system image) or one still to come.
-        at=$(date -d "$(lines_of "$vals" | sed -n 's/^T //p' | head -n 1)" +%s 2>/dev/null)
+        at=$(lines_of "$vals" | sed -n 's/^T //p' | head -n 1)
+        [ -z "$at" ] || at=$(date -d "$at" +%s 2>/dev/null) # (GNU date: "" is midnight)
         [ "${at:-0}" -gt "$(stat -c %Y "$STORE_FILE")" ] && [ "$at" -le "$changed" ] && changed=$at
     else
         changed=$store_changed
@@ -799,11 +830,15 @@ scan_store() {
         mv -f "$STORE_FILE.tmp.$$" "$STORE_FILE" || rm -f "$STORE_FILE.tmp.$$"
 }
 
-# Prints "package installer" for every user app. Returns 1 when pm or sed
-# fail: a cut listing would make the missing apps look new at the next scan.
+# Prints "package installer id" for every user app, without the id when pm
+# says none. The id is the last five digits of the uid, the same for every user
+# (Android 13 and later print the uids of all users, with commas). Returns 1
+# when pm or sed fail: a cut listing would make the missing apps look new at
+# the next scan.
 user_apps() {
-    { ua=$({ { pm list packages -3 -i 2>/dev/null || echo pm >&3; } |
-        { sed -n 's/^package:\([^[:space:]]*\)[[:space:]]*installer=\([^[:space:]]*\).*/\1 \2/p' || echo sed >&3; } >&4; } 3>&1); } 4>&1
+    { ua=$({ { pm list packages -3 -i -U 2>/dev/null || echo pm >&3; } |
+        { sed -n -e 's/^package:\([^[:space:]]*\)[[:space:]]*installer=\([^[:space:]]*\)/=\1 \2/' \
+            -e 's/ uid:[0-9]*\([0-9]\{5\}\).*/ \1/' -e 's/^=\([^ ]* [^ ]*\( [0-9]\{5\}\)*\).*/\1/p' || echo sed >&3; } >&4; } 3>&1); } 4>&1
     [ -z "$ua" ]
 }
 
@@ -814,9 +849,23 @@ read_skip() {
     [ -z "$rd" ]
 }
 
+# same_id <package> <id>: false when seen.list ($known) has another id for the
+# app (five digits, or it is cut off): an update keeps the id, an app that was
+# removed and installed again gets a new one.
+same_id() {
+    case "$known" in
+        *"
+$1 $2"*) return 0 ;;
+        *"
+$1 "[0-9][0-9][0-9][0-9][0-9]*) return 1 ;;
+    esac
+}
+
 # Finds user apps that were not there at the last scan. With auto-detach on,
 # new sideloaded apps are detached. "scan_apps snapshot" only remembers the
 # current apps (used when auto-detach is turned on, so nothing old is touched).
+# seen.list has a line with the name of each app and a second one with its id:
+# "<package> <id>", or "<package> <id or -> away" while its SD card is away.
 scan_apps() {
     # pm failed or the package manager is not ready: nothing is done, the
     # next scan tries again
@@ -825,6 +874,9 @@ scan_apps() {
     # cannot be written (full /data) it prints nothing, so every app would
     # look new or removed. Nothing is done then.
     lines_of "$cur" >/dev/null || return 1
+    known=
+    [ ! -f "$SEEN" ] || known="
+$(cat "$SEEN")" || [ "$1" = snapshot ] || return 1
     found=
     kept=
     n=0
@@ -841,9 +893,12 @@ scan_apps() {
         for line in $cur; do
             pkg=${line%% *}
             inst=${line#* }
+            id=
+            case "$inst" in *" "*) id=${inst#* } inst=${inst% *} ;; esac
             valid_pkg "$pkg" || continue
-            grep -qxF "$pkg" "$SEEN" && continue
-            # 1 = not seen; an error must not make every app look new
+            grep -qxF "$pkg" "$SEEN" && same_id "$pkg" "$id" && continue
+            # 1 = not seen, or installed again; an error must not make every
+            # app look new
             [ $? = 1 ] || {
                 IFS=$old_ifs
                 return 1
@@ -863,26 +918,30 @@ scan_apps() {
 
     # A seen app that pm does not list now was removed, or it is on an adopted
     # SD card that is away: the system still knows its volume then. It stays
-    # in seen.list, or it would look new when the card is back. When the dump
-    # is empty or cut off, all of them stay.
+    # in seen.list with its id, or it would look new when the card is back. When
+    # the dump is empty or cut off, all of them stay.
     away=
-    gone=$(while read -r p; do
+    gone=$(while read -r p id _; do
         case "
 $cur" in *"
-$p "*) ;; *) echo "$p" ;; esac
+$p "*) continue ;; esac
+        # a name alone is skipped when its second line comes too
+        [ -n "$id" ] || case "$known" in *"
+$p "[0-9-]*) continue ;; esac
+        echo "$p - ${id:--} away"
     done 2>/dev/null <"$SEEN")
     if [ -n "$gone" ]; then
         # shellcheck disable=SC2086 # one line: not every awk takes a newline in -v
         away=$(dumpsys package packages 2>/dev/null | awk -v gone="$(echo $gone)" '
-            BEGIN { n = split(gone, g, " "); for (i = 1; i <= n; i++) want[g[i]] = 1 }
+            BEGIN { n = split(gone, g, " "); for (i = 1; i <= n; i += 4) want[g[i]] = g[i] " - " g[i + 2] " away" }
             /^ *Package \[/ { p = substr($2, 2, length($2) - 2) }
-            /^ *volumeUuid=/ { if (p in want) print p }
+            /^ *volumeUuid=/ { if (p in want) print want[p] }
             /^\*\*\* SERVICE .* DUMP TIMEOUT/ { cut = 1 }
             END { exit (!NR || cut) }') || away=$gone
     fi
 
-    # Apps that were removed leave the automatic detach log. $cur has one
-    # "<package> <installer>" line per app: matched in the shell, so no
+    # Apps that were removed leave the automatic detach log. $cur and $away
+    # have one "<package> ..." line per app: matched in the shell, so no
     # failed command can make an installed app look removed.
     if [ -s "$AUTO_LOG" ] && [ -f "$SEEN" ]; then
         keep=$(while read -r ts what; do
@@ -892,9 +951,7 @@ $p "*) ;; *) echo "$p" ;; esac
 $cur
 $away
 " in *"
-$what "* | *"
-$what
-"*) echo "$ts $what" ;; esac ;;
+$what "*) echo "$ts $what" ;; esac ;;
             esac
         done <"$AUTO_LOG")
         if [ "$keep" != "$(cat "$AUTO_LOG")" ]; then
@@ -912,13 +969,15 @@ $what
     fi
 
     # Remember the current apps (seen.list), in a temporary file first.
-    # Written only when an app was installed or removed: the WebUI reads its
-    # time to see that the app list changed.
+    # Written only when an app was installed or removed, or its SD card went or
+    # came back: the WebUI reads its time to see that the app list changed.
     # A failed write (full /data) must not replace the list: nothing is
     # done until the current apps can be remembered. Every stage reports a
     # failure (a later here-document can fail too, after the check above).
-    st=$({ { { { lines_of "$cur" && lines_of "$away"; } || echo lines >&3; } | { cut -d' ' -f1 || echo cut >&3; } |
-        { sed '/^$/d' || echo sed >&3; } | sort -u || echo sort >&3; } |
+    st=$({ { for f in 1 1,3-; do
+        { { lines_of "$cur" && lines_of "$away"; } || echo lines >&3; } | { cut -d' ' -f$f || echo cut >&3; } |
+            { sed 's/ $//' || echo sed >&3; } # busybox up to 1.37 leaves the space before a missing field
+    done | { sed '/^$/d' || echo sed >&3; } | sort -u || echo sort >&3; } |
         cat >"$SEEN.tmp.$$" || echo write >&3; } 3>&1)
     [ -z "$st" ] || {
         rm -f "$SEEN.tmp.$$"
@@ -1060,7 +1119,7 @@ zygisk_name() {
 # Notifies once when the module stops working in the Play Store (for example
 # after a Play Store or Android update), and again only after it worked.
 check_hook() {
-    read_status
+    read_status log
     case "$hook" in
         ok)
             rm -f "$NOTIFIED"
@@ -1169,20 +1228,39 @@ $p
         # status is written by the module each time the Play Store starts
         read_status
         read_store
-        list_time=$(stat -c %Y "$LIST" 2>/dev/null || echo 0)
+        list_id=$(stat -L -c %i.%Y "$LIST" 2>/dev/null || echo 0)
+        list_time=${list_id#*.}
         pkgs=$(read_list) || read_failed=1
         count=0
         [ -z "$pkgs" ] || count=$(lines_of "$pkgs" | wc -l)
-        read -r up _ </proc/uptime
-        boot=$(($(date +%s) - ${up%.*}))
         started=$(store_started)
+        # The report is of the list that is there now. No clock is compared:
+        # the list can have been saved while it was ahead. (An older library
+        # does not say which list it read.)
+        current=0
+        if [ -n "$rep_list" ]; then
+            [ "$rep_list" != "$list_id" ] || current=1
+        elif [ "$loaded" -ge "$list_time" ]; then
+            current=1
+        fi
         # The running Play Store started after the list was saved, but the
         # module did not report from it: Zygisk did not load the module.
         notloaded=0
-        if [ "$count" -gt 0 ] && [ "$started" -gt 0 ] && [ "$list_time" -lt "$started" ] &&
-            [ "$loaded" -lt $((started - 5)) ]; then
+        if [ "$count" -gt 0 ] && [ "$started" -gt 0 ] && { [ "$list_time" -lt "$started" ] || [ "$current" = 1 ]; } &&
+            [ "$rep" -lt $((started - 5)) ]; then
             notloaded=1
         fi
+        # later than the report by the clock of then and by that of now (rep
+        # can be a second off: it counts when the clock was put forward)
+        updated=0
+        [ "$store_changed" -gt "$loaded" ] &&
+            { [ "$store_changed" -gt "$rep" ] || [ $((rep - loaded)) -le 1 ]; } && updated=1
+        # A report from before the boot says nothing about the module now
+        # (5 s: the clock can be corrected a little after the boot)
+        this_boot=1
+        { [ "$rep" -eq 0 ] || [ "$rep" -lt $((boot - 5)) ]; } && this_boot=0
+        list_loaded=0
+        [ "$current$updated$this_boot" = 101 ] && list_loaded=1
         echo "loaded=$loaded"
         echo "loaded_packages=$packages"
         echo "list_changed=$list_time"
@@ -1198,10 +1276,11 @@ $p
         echo "boot=$boot"
         echo "store_started=$started"
         echo "not_loaded=$notloaded"
+        echo "list_loaded=$list_loaded"
         echo "zygisk=$(zygisk_name)"
         if [ "$hook" = reverted ]; then
             echo "Problem: your Zygisk undid the module's hook in the Play Store. Update ReZygisk or use Zygisk Next."
-        elif [ "$hook" != ok ] && [ "$hook" != unknown ]; then
+        elif [ "$hook" != ok ] && [ "$hook" != unknown ] && { [ "$hook" != list ] || [ "$count" -gt 0 ] || [ -n "$read_failed" ]; }; then
             echo "Problem: the module could not start in the Play Store (step: $hook)."
         elif [ "$notloaded" = 1 ]; then
             echo "Problem: the module did not load in the running Play Store. Is Zygisk active?"
@@ -1210,13 +1289,11 @@ $p
             echo "No app is detached."
         elif [ "$loaded" -eq 0 ]; then
             echo "The Play Store has not loaded the list yet."
-        elif [ "$store_changed" -gt "$loaded" ]; then
+        elif [ "$updated" = 1 ]; then
             echo "The Play Store was updated, the module is checked when it opens."
-        elif [ "$loaded" -lt $((boot - 5)) ]; then
-            # A report from before the boot says nothing about the module now
-            # (5 s: the clock can be corrected a little after the boot)
+        elif [ "$this_boot" = 0 ]; then
             echo "The Play Store has not loaded the list yet."
-        elif [ "$loaded" -ge "$list_time" ]; then
+        elif [ "$list_loaded" = 1 ]; then
             echo "Active: the Play Store uses the current list."
         else
             echo "The list changed, it applies when the Play Store opens."
@@ -1404,6 +1481,8 @@ $p
         scan_apps
         scan_rc=$?
         trim_history
+        # a start without a list changes no file the watcher looks at
+        check_hook
         # a scan that stopped (the background watcher tries again) is
         # reported, never as done
         [ "$scan_rc" = 0 ] || die "the scan could not finish, try again"

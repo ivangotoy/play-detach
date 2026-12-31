@@ -175,8 +175,12 @@ async function main() {
     return { s, logRead: calls.some((c) => c.startsWith("logcat")) };
   };
   const now = Math.floor(Date.now() / 1000);
-  const st = (kv) => Object.entries({ loaded: now - 100, list_changed: now - 200, store_changed: 0, hook: "ok", not_loaded: 0, ...kv })
-    .map(([k, v]) => `${k}=${v}`).join("\n") + "\nzygisk=Zygisk Next 1.0\nActive: the Play Store uses the current list.\n";
+  const st = (kv) => {
+    const all = { loaded: now - 100, list_changed: now - 200, store_changed: 0, hook: "ok", not_loaded: 0, ...kv };
+    // the last start has the current list, and the Play Store was not updated since
+    const has = all.loaded > 0 && all.loaded >= all.list_changed && all.loaded >= all.store_changed;
+    return Object.entries({ list_loaded: has ? 1 : 0, ...all }).map(([k, v]) => `${k}=${v}`).join("\n") + "\nzygisk=Zygisk Next 1.0\nActive: the Play Store uses the current list.\n";
+  };
   const is = (r, stateName, phase) => r.s.state === stateName && r.s.phase === phase;
   let r = await state(st({}), 0);
   check("readState: no detached app = idle", is(r, "idle", "none"));
@@ -1122,10 +1126,14 @@ class Phone {
     for (const d of ["bin", "mod", "proc", "storage/Play-Detach", "storage/Download"]) fs.mkdirSync(path.join(dir, d), { recursive: true });
     const put = (file, text) => fs.writeFileSync(path.join(dir, file), `#!/bin/sh\n${text}\n`, { mode: 0o755 });
     for (const c of ["am", "su", "magisk", "logcat"]) put(`bin/${c}`, "exit 0");
-    // every app the phone knows; none of them on an adopted SD card
+    // every app the phone knows; one on an adopted SD card has the card's volume, also
+    // while the card is away
     put("bin/dumpsys", `[ "$*" = "package packages" ] || exit 0
 echo "Packages:"
-while read -r p k i there work; do printf '  Package [%s] (6f1d2ab):\\n    appId=10123\\n' "$p"; done <"${dir}/data/pm-apps"`);
+while read -r p k i there work id card; do
+    printf '  Package [%s] (6f1d2ab):\\n    appId=%s\\n' "$p" "$id"
+    [ "$card" != 1 ] || echo "    volumeUuid=5f3b1c9e-6a0d-4c57-9e0b-2d8f4a71c603"
+done <"${dir}/data/pm-apps"`);
     put("bin/id", "echo 0");
     put("bin/pidof", "exit 1");
     // the time of the page's clock
@@ -1143,8 +1151,10 @@ case "$1" in ro.build.version.release) echo "$v" ;; ro.build.version.sdk) case "
     // without --user Android 13 lists the apps of all users, each line once, 10 to
     // 12 those of the main user 0 only. --user all: 13 the same, 11 and 12 every app
     // that is known, also one that was removed and has left its data, 10 nothing. An
-    // unknown user has no apps. The files pm-android (the version, 13 without it)
-    // and pm-profile (there is a work profile, user 10: running or off) say which
+    // unknown user has no apps. -U adds the ids last, " uid:10123"; since Android 13 one
+    // for each user of the app, with commas (1010123 is app 10123 of user 10). The files
+    // pm-android (the version, 13 without it) and pm-profile (there is a work profile,
+    // user 10: running or off) say which
     put("bin/pm", `d="${dir}/data"
 [ ! -f "$d/pm-fails" ] || { echo "cmd: Can't find service: package" >&2; exit 20; }
 [ ! -f "$d/pm-empty" ] || exit 0
@@ -1156,10 +1166,10 @@ if [ "$1 $2" = "list users" ]; then
 fi
 what="$1 $2"
 case "$what" in "list packages") shift 2; who=0; [ "$v" -lt 13 ] || who=all ;; "path "*) shift; who=0 ;; *) exit 255 ;; esac
-kind= inst= gone= dis= filter=
+kind= inst= gone= dis= uid= filter=
 while [ $# -gt 0 ]; do
     case "$1" in
-        -3) kind=user ;; -s) kind=system ;; -i) inst=1 ;; -u) gone=1 ;; -d) dis=1 ;; -e) ;;
+        -U) uid=1 ;; -3) kind=user ;; -s) kind=system ;; -i) inst=1 ;; -u) gone=1 ;; -d) dis=1 ;; -e) ;;
         --user)
             [ ! -f "$d/pm-no-user" ] || { echo "Error: Unknown option: --user"; exit 255; }
             shift; who=$1
@@ -1171,7 +1181,7 @@ while [ $# -gt 0 ]; do
 done
 [ -z "$dis" ] || exit 0
 [ "$who" != 10 ] || [ ! -f "$d/pm-fails-work" ] || { echo "cmd: Failure calling service package: Broken pipe (32)" >&2; exit 224; }
-while read -r p k i there work; do
+while read -r p k i there work id card; do
     case "$who$v" in
         0*) h=$there ;;
         all10) h=0 ;;
@@ -1184,7 +1194,9 @@ while read -r p k i there work; do
         path*) [ "$p" != "$filter" ] || { echo "package:/data/app/$p/base.apk"; exit 0; } ;;
         *)
             [ -z "$kind" ] || [ "$kind" = "$k" ] || continue
-            case "$p" in *"$filter"*) echo "package:$p\${inst:+  installer=$i}" ;; esac ;;
+            u=$id
+            case "$who$there$work" in 10*) u=10$id ;; all11) u=$id,10$id ;; all01) u=10$id ;; esac
+            case "$p" in *"$filter"*) echo "package:$p\${inst:+  installer=$i}\${uid:+ uid:$u}" ;; esac ;;
     esac
 done <"$d/pm-apps"
 case "$what" in path*) exit 1 ;; esac
@@ -1193,7 +1205,13 @@ exit 0`);
     put("mod/play-detach", `exec "${process.env.SH || "sh"}" "${root}/module/play-detach" "$@"`);
     this.env = { ...process.env, PATH: `${dir}/bin:${process.env.PATH}`, PD_BB: "1", PD_DATA_DIR: `${dir}/data`, PD_STORAGE: `${dir}/storage`, PD_PROC: `${dir}/proc` };
   }
-  setApps(apps) { this.files = { ...this.files, "data/pm-apps": { text: apps.map((a) => `${a.pkg} ${a.system ? "system" : "user"} ${a.by} ${a.gone ? 0 : 1} ${a.work ? 1 : 0}\n`).join(""), time: 1 } }; }
+  // an app keeps its id, unless it is said (id: it was installed again)
+  idOf(a) {
+    this.ids = this.ids || new Map();
+    if (!this.ids.has(a.pkg)) this.ids.set(a.pkg, 10101 + this.ids.size);
+    return a.id || this.ids.get(a.pkg);
+  }
+  setApps(apps) { this.files = { ...this.files, "data/pm-apps": { text: apps.map((a) => `${a.pkg} ${a.system ? "system" : "user"} ${a.by} ${a.gone ? 0 : 1} ${a.work ? 1 : 0} ${this.idOf(a)} ${a.card ? 1 : 0}\n`).join(""), time: 1 } }; }
   put(name, text) { this.files = { ...this.files, [`data/${name}`]: { text, time: Math.floor(this.clock.now / 1000) } }; }
   drop(name) { const { [`data/${name}`]: _, ...rest } = this.files; this.files = rest; }
   run(cmd) {
@@ -1258,7 +1276,8 @@ const PAGE_START = Math.floor(Date.now() / 1000) * 1000;
 let phone = null;
 
 // Opens the page. o.list: the detached apps; o.apps: the apps on the phone (gone:
-// not there for the main user, work: there in the work profile);
+// not there for the main user, work: there in the work profile, card: on an adopted
+// SD card, with gone while the card is away, id: its app id);
 // o.api false: a manager without the package calls; o.manager(what, apps,
 // seconds since the start): what it answers for "user", "system" (names) and
 // "info" (entries), undefined = as a manager that works; o.files: files in the
@@ -2078,7 +2097,7 @@ async function pageRows() {
     let works = p.answer(/play-detach status/, answerOf(1, "", ""));
     await p.wait(7000);
     works();
-    works = p.answer(/play-detach status/, answerOf(1, "loaded=0\nloaded_packages=0\nlist_changed=0\ndetached=0\nhook=unknown\nnot_loaded=0\n", "Error: cannot read /data/adb/play-detach/detach.list\n"));
+    works = p.answer(/play-detach status/, answerOf(1, "loaded=0\nloaded_packages=0\nlist_changed=0\ndetached=0\nhook=unknown\nnot_loaded=0\nlist_loaded=0\n", "Error: cannot read /data/adb/play-detach/detach.list\n"));
     await p.wait(7000);
     const line = p.$("status").dataset.state;
     works();
@@ -2759,7 +2778,8 @@ async function pageRows() {
     for (const want of ["on", "off"]) {
       await pageRow(`page: automatic detach switched ${want}${who}: at once, one command, the message, the sign and the installers go with it, no app is drawn again`, async () => {
         const p = await sheet({ api, files: want === "on" ? {} : AUTO });
-        await p.wait(4000);
+        phone.cli("scan"); // the seen apps are as this version saves them
+        await p.wait(7000);
         const before = p.rows(), m = p.mark();
         p.tap("ad-switch");
         const shown = follow(p, () => auto(p));
@@ -3959,6 +3979,232 @@ async function pageRows() {
     return alike(["looks", status(quiet), 4], ["other commands", quiet.length - status(quiet), 0], ["looks at the cleared list", status(cleared), 4], ["readings of the list", reads(cleared), 1],
       ["for the storage", [...quiet, ...cleared].filter((c) => /\/data\/media|play-detach backup/.test(c)).length, 0]);
   });
+
+  // --- the status when the clock is wrong or set, and after a start without a list ---
+  // The report of the library has the time since the boot, the id of the boot and the
+  // list it read (inode and time of its file) after the first two values: they stay the
+  // same when the clock is set. The status comes from the real play-detach at each look,
+  // in the folder of the rows about an update of the Play Store. The page and the command
+  // go together: no row looks at a value between the two.
+  const BOOT_ID = "/proc/sys/kernel/random/boot_id";
+  const [thisBoot, otherBoot] = [fs.readFileSync(BOOT_ID, "utf8").trim(), "6fd5a44b-35f4-4ad4-a9b9-6b9be13e1fe9"];
+  fs.mkdirSync(path.join(up, "noproc/sys/kernel/random"), { recursive: true });
+  for (const f of [BOOT_ID, "/proc/uptime"]) fs.symlinkSync(f, path.join(up, "noproc", f.replace("/proc/", "")));
+  const clockNow = () => Math.floor(Date.now() / 1000);
+  const setBin = (name, text) => fs.writeFileSync(path.join(up, "bin", name), `#!/bin/sh\n${text}\n`, { mode: 0o755 });
+  const listSaved = (sec) => fs.utimesSync(upFile("detach.list"), clockNow() + sec, clockNow() + sec);
+  // one app is detached; the Play Store is closed and was never updated
+  const repPhone = () => {
+    for (const f of fs.readdirSync(path.join(up, "data"))) fs.rmSync(upFile(f), { recursive: true });
+    fs.writeFileSync(upFile("detach.list"), `${ALPHA}\n`);
+    listSaved(-10800);
+    upDump(84100, upNow - 90000);
+    fs.writeFileSync(upFile("store"), `code=84100 name=84100.0-21 changed=0 uid=${process.getuid()}\n`); // the processes of the test are its own
+    setBin("pidof", "exit 1");
+    setBin("logcat", "exit 0");
+  };
+  const listId = () => { const s = fs.statSync(upFile("detach.list")); return `${s.ino}.${Math.floor(s.mtimeMs / 1000)}`; };
+  // the list is changed: another file is put in its place
+  const listChanged = (sec) => {
+    fs.writeFileSync(upFile("new"), `${ALPHA}\n`);
+    fs.renameSync(upFile("new"), upFile("detach.list"));
+    listSaved(sec);
+  };
+  // clock: seconds from now, ago: seconds since that start
+  const repReport = ({ clock = 0, ago = 0, boot = thisBoot } = {}) => {
+    const at = clockNow() + clock;
+    const uptime = Math.floor(Number(fs.readFileSync("/proc/uptime", "utf8").split(" ")[0])) - ago;
+    fs.writeFileSync(upFile("status"), `loaded=${at} packages=1 uptime=${uptime} boot_id=${boot} list=${listId()}\n`);
+    fs.writeFileSync(upFile("hook"), `hook=ok api=36 at=${at}\n`);
+  };
+  // a page whose looks go to that phone. look(runs, before): what it shows at its next
+  // look and at a later one: the line, its colour, and that of Status and settings. runs:
+  // a process that stands for the Play Store starts first
+  const repPage = async () => {
+    const p = await openPage({ list: [ALPHA] });
+    p.answer(LOOK, () => answerOf(0, upRun("status"), "")());
+    await openSheet(p);
+    const shown = () => [p.$("status-text").textContent, p.$("status").dataset.state, p.$("check").dataset.state].join();
+    return async (runs, before = () => {}) => {
+      const store = runs ? cp.spawn("sleep", ["60"], { stdio: "ignore" }) : null;
+      try {
+        if (store) setBin("pidof", `echo ${store.pid}`);
+        before();
+        await p.wait(3000);
+        const first = shown();
+        await p.wait(3000);
+        return first === shown() ? first : `${first}, then ${shown()}`;
+      } finally {
+        if (store) store.kill();
+        setBin("pidof", "exit 1");
+      }
+    };
+  };
+  const REP_OK = `${UP_ACTIVE},ok,ok`;
+  const REP_WAITS = "1 app detached - applies when the Play Store opens,warn,warn";
+  const REP_LOST = "Not working: Zygisk did not load the module in the Play Store,error,error";
+  await pageRow("page: the list was saved with the clock ahead, the Play Store started since: active, also at the next looks and in Status and settings", async () => {
+    const look = await repPage();
+    const seen = [];
+    for (const ahead of [3600, AHEAD]) {
+      repPhone();
+      listSaved(ahead);
+      repReport();
+      seen.push(await look(false));
+    }
+    return alike(["an hour ahead", seen[0], REP_OK], ["30 days ahead", seen[1], REP_OK]);
+  });
+  await pageRow("page: the clock comes to the time the list was saved at, the Play Store started before: still active", async () => {
+    const look = await repPage();
+    repPhone();
+    listSaved(-30);
+    repReport({ clock: -60, ago: 60 });
+    return alike(["the page", await look(false), REP_OK]);
+  });
+  await pageRow("page: a list saved with the clock ahead was in use, the Play Store runs now without the module: not working", async () => {
+    const look = await repPage();
+    repPhone();
+    listSaved(AHEAD);
+    repReport({ clock: -60, ago: 60 });
+    return alike(["the page", await look(true), REP_LOST]);
+  });
+  await pageRow("page: the list was changed in the second it was read: it applies when the Play Store opens", async () => {
+    const look = await repPage();
+    repPhone();
+    listSaved(-60);
+    const id = listId();
+    repReport({ clock: -60, ago: 60 });
+    listChanged(-60);
+    fs.utimesSync(upFile("detach.list"), Number(id.split(".")[1]), Number(id.split(".")[1]));
+    return alike(["the page", await look(false), REP_WAITS]);
+  });
+  await pageRow("page: the clock is put forward after the Play Store started: active, also when the Play Store was updated at a time between the two", async () => {
+    const look = await repPage();
+    const seen = [];
+    for (const [by, updated] of [[600, false], [1577880000, true]]) {
+      repPhone();
+      if (updated) fs.writeFileSync(upFile("store"), `code=84100 name=84100.0-21 changed=${clockNow() - by / 2}\n`);
+      seen.push(await look(true, () => repReport({ clock: -by })));
+    }
+    return alike(["the page", seen.join(" | "), [REP_OK, REP_OK].join(" | ")]);
+  });
+  await pageRow("page: a report from before a restart of the phone, its time later than the boot: not active, not working when the Play Store runs without the module", async () => {
+    const look = await repPage();
+    repPhone();
+    repReport({ clock: 3600, boot: otherBoot });
+    return alike(["closed", await look(false), REP_WAITS], ["runs", await look(true), REP_LOST]);
+  });
+  await pageRow("page: the root companion was gone at the last start of the Play Store, then a scan: not working, with the reason", async () => {
+    const look = await repPage();
+    repPhone();
+    repReport({ clock: -60, ago: 60 });
+    const good = await look(false);
+    setBin("logcat", `printf '%19s.467  root  1234  1234 %s\\n' ${clockNow() - 60} 'I PlayDetach: active in Play Store, 1 package(s) detached, API 36' ${clockNow()} 'E PlayDetach: could not read the detach list from the companion'`);
+    upRun("scan");
+    const [line, ...states] = (await look(false)).split(",");
+    return alike(["before", good, REP_OK], ["after", line.replace(/^(Not working: ).+/, "$1..."), "Not working: ..."], ["its state", states.join(), "error,error"]);
+  });
+
+  // what stays
+  await pageRow("page: the list was changed with the clock ahead, the Play Store did not start since, runs on with the old list, or runs since it was empty: it applies when it opens", async () => {
+    const look = await repPage();
+    const seen = [];
+    for (const [runs, ago] of [[false, 60], [true, 0], [true, 60]]) {
+      repPhone();
+      seen.push(await look(runs, () => {
+        repReport({ clock: -ago, ago });
+        listChanged(3600);
+      }));
+    }
+    return alike(["the page", seen.join(" | "), [REP_WAITS, REP_WAITS, REP_WAITS].join(" | ")]);
+  });
+  await pageRow("page: a minute after its last report the Play Store runs without the module, the clock right or put forward: not working", async () => {
+    const look = await repPage();
+    const seen = [];
+    for (const clock of [-60, -3660]) {
+      repPhone();
+      repReport({ clock, ago: 60 });
+      seen.push(await look(true));
+    }
+    return alike(["the page", seen.join(" | "), [REP_LOST, REP_LOST].join(" | ")]);
+  });
+  await pageRow("page: a report from before a restart of the phone, its time before the boot: it applies when the Play Store opens", async () => {
+    const look = await repPage();
+    repPhone();
+    const upSince = Number(fs.readFileSync("/proc/uptime", "utf8").split(" ")[0]);
+    repReport({ clock: -Math.ceil(upSince) - 3600, boot: otherBoot });
+    fs.utimesSync(upFile("detach.list"), 1700000000, 1700000000);
+    return alike(["the page", await look(false), REP_WAITS]);
+  });
+  await pageRow("page: the Play Store was updated after its last report, the clock right or put forward: updated, active after the next start", async () => {
+    const look = await repPage();
+    const seen = [];
+    for (const clock of [-60, -3660]) {
+      repPhone();
+      repReport({ clock, ago: 60 });
+      fs.writeFileSync(upFile("store"), `code=84100 name=84100.0-21 changed=${clockNow() - 20}\n`);
+      seen.push(await look(false));
+      repReport();
+      seen.push(await look(false));
+    }
+    return alike(["the page", seen.join(" | "), [`${UP_WAITS},warn,warn`, REP_OK, `${UP_WAITS},warn,warn`, REP_OK].join(" | ")]);
+  });
+
+  // --- an adopted SD card goes and comes back, an app is installed again -------------
+  // MOVIE is detached, NOTES is not, both are on the card
+  const [MOVIE, NOTES] = ["com.example.movie", "com.example.notes"].map((pkg) => ({ ...plus(pkg), by: "com.android.vending", card: true }));
+  const CARD_IN = [...PAGE_APPS, MOVIE, NOTES];
+  const CARD_OUT = CARD_IN.map((a) => (a.card ? { ...a, gone: true } : a));
+  const NAMES = CARD_IN.filter((a) => !a.system).map((a) => `${a.pkg}\n`).sort().join("");
+  const card = (p) => {
+    const user = [p.ghost(MOVIE.pkg), p.sw(MOVIE.pkg), p.sw(NOTES.pkg)].join();
+    p.tab("detached");
+    const all = [user, p.note() || "no note"].join();
+    p.tab("user");
+    return all;
+  };
+  for (const [who, api] of [["", true], [", a manager without the package calls", false]]) {
+    await pageRow(`page: an SD card comes back while the page is open${who}: its apps are shown as installed, Remove is not offered`, async () => {
+      const p = await openPage({ api, apps: CARD_OUT, list: [ALPHA, MOVIE.pkg], files: { ...AUTO, "seen.list": NAMES } });
+      p.setApps(CARD_OUT);
+      await p.wait(7000);
+      const away = card(p);
+      p.setApps(CARD_IN);
+      await p.wait(7000);
+      return alike(["while it is away", away, "true,on,no row,1 app on the list is not installed."], ["when it is back", card(p), "false,on,off,no note"], ["on the list", phone.listed(), listed(ALPHA, MOVIE.pkg)]);
+    });
+  }
+  await pageRow("page: an SD card goes away while the page is open: its detached app is marked, the other one goes away", async () => {
+    const p = await openPage({ apps: CARD_IN, list: [MOVIE.pkg] });
+    p.setApps(CARD_IN);
+    await p.wait(7000);
+    const there = card(p);
+    p.setApps(CARD_OUT);
+    await p.wait(7000);
+    return alike(["while it is there", there, "false,on,off,no note"], ["when it is away", card(p), "true,on,no row,1 app on the list is not installed."], ["on the list", phone.listed(), MOVIE.pkg]);
+  });
+  await pageRow("page: an app of the Play Store removed and installed again from a file between two scans: it is Sideloaded and its switch is on", async () => {
+    const p = await openPage({ list: [ALPHA], files: AUTO });
+    p.setApps(PAGE_APPS);
+    await p.wait(7000);
+    const before = [badge(p, BETA), p.sw(BETA)].join();
+    p.setApps([...without(BETA), { pkg: BETA, label: "Beta", by: "com.google.android.packageinstaller", id: 10950 }]);
+    await p.wait(7000);
+    return alike(["before", before, "Beta,off"], ["then", [badge(p, BETA), p.sw(BETA)].join(), "BetaSideloaded,on"], ["on the list", phone.listed(), listed(ALPHA, BETA)]);
+  });
+  for (const [what, o] of [["", {}], [", apps in two profiles", { profile: "running", apps: PAGE_APPS.map((a) => ({ ...a, work: !a.system })) }], [", an SD card is away", { apps: CARD_OUT, files: { ...AUTO, "seen.list": NAMES } }]]) {
+    await pageRow(`page: the seen apps of an older version${what}: the first scan changes nothing on the page, after a second one pm is not asked and no row is drawn again`, async () => {
+      const p = await openPage({ list: [ALPHA], files: AUTO, ...o });
+      const look = () => [p.names(), states(p), p.note(), phone.listed()].join();
+      const first = look(), m = p.mark();
+      p.setApps(o.apps || PAGE_APPS);
+      await p.wait(10000);
+      const then = look(), calls = pmCalls(p, m).length, rows = p.rows(), n = p.mark();
+      p.setApps(o.apps || PAGE_APPS);
+      await p.wait(10000);
+      return alike(["after the first scan", then, first], ["calls of pm", calls <= 1 || calls, true], ["after the second", look(), first], ["calls of pm then", pmCalls(p, n).length, 0], ["the rows stay", kept(rows, p.rows()), true]);
+    });
+  }
 }
 
 main().then(

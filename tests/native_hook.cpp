@@ -16,9 +16,11 @@
 //
 //   native_hook rows <libbinder.so> <library> <data folder> <log file>
 //       prints "ok <name>" / "FAIL <name>"
-//   native_hook start <libbinder.so> <library> <data folder> <log file> <clean|other|missing|both>
+//   native_hook start <libbinder.so> <library> <data folder> <log file> <clean|other|missing|both|refused|closed>
 //       one start with the list that is there; its last line is "works",
-//       "unloaded" or "broken"
+//       "unloaded" or "broken". refused, closed: the root companion is gone.
+//       PD_TEST_CLOCK: seconds the clock is ahead in it (less than 0: behind),
+//       PD_TEST_SLEPT: seconds the phone slept since it was booted
 
 #include <stddef.h>
 #include <stdint.h>
@@ -67,6 +69,7 @@ int binder_call(void* self, int32_t handle, uint32_t code, void* data, void* rep
 #include <sys/resource.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
+#include <sys/syscall.h>
 #include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
@@ -111,6 +114,31 @@ struct Result {
 
 static const char* const kListed[] = {"com.example.app", "com.example.other", "com.example.two"};
 static const char* const kNotListed[] = {"com.example.free", "com.example.ap", "com.example.apps"};
+
+// ---------------------------------------------------------------------------
+// The clocks, for the library too. CLOCK_MONOTONIC stands still while a phone
+// sleeps, CLOCK_BOOTTIME and /proc/uptime go on
+// ---------------------------------------------------------------------------
+
+#ifndef __THROW
+#define __THROW
+#endif
+static long seconds(const char* name) {
+    const char* s = getenv(name);
+    return s ? atol(s) : 0;
+}
+extern "C" int clock_gettime(clockid_t id, struct timespec* t) __THROW {
+    if (syscall(SYS_clock_gettime, id, t) != 0) return -1;
+    if (id == CLOCK_REALTIME || id == CLOCK_REALTIME_COARSE) t->tv_sec += seconds("PD_TEST_CLOCK");
+    if (id == CLOCK_MONOTONIC || id == CLOCK_MONOTONIC_RAW || id == CLOCK_MONOTONIC_COARSE) t->tv_sec -= seconds("PD_TEST_SLEPT");
+    return 0;
+}
+extern "C" time_t time(time_t* t) __THROW {
+    struct timespec now;
+    clock_gettime(CLOCK_REALTIME, &now);
+    if (t) *t = now.tv_sec;
+    return now.tv_sec;
+}
 
 // ---------------------------------------------------------------------------
 // The Android log: one line as logcat -v epoch -v uid prints it
@@ -632,6 +660,7 @@ int main(int argc, char** argv) {
     Start s;
     if (how == "other" || how == "both") s.others = FAILS;
     if (how == "missing" || how == "both") s.hasCall = false;
+    if (how == "refused" || how == "closed") s.companion = how == "refused" ? "refused" : "closed";
     Result r = run(s);
     puts(works(r) ? "works" : unloaded(r) ? "unloaded" : "broken");
     return 0;

@@ -1528,7 +1528,7 @@ fi
 
 # ---------------------------------------------------------------------------
 # src/zygisk/main.cpp: the status file is written through a temporary file
-# that is removed when the write or the rename fails. writeAll() and
+# that is removed when the write or the rename fails. writeAll() to
 # writeStatus() are copied out of the real main.cpp and built with the host
 # C++ compiler (they need no Android headers); the module build is untouched.
 # ---------------------------------------------------------------------------
@@ -1536,7 +1536,8 @@ fi
 if have c++; then
     NT=$WORK/native
     mkdir -p "$NT/run"
-    awk '/^bool writeAll\(/, /^}/; /^void writeStatus\(/, /^}/' "$ROOT/src/zygisk/main.cpp" >"$NT/status_functions.inc"
+    awk '/^bool writeAll\(/ { on = 1 } on; /^void writeStatus\(/ { last = 1 } last && /^}/ { exit }' \
+        "$ROOT/src/zygisk/main.cpp" >"$NT/status_functions.inc"
     if [ "$(grep -c -e '^bool writeAll(' -e '^void writeStatus(' "$NT/status_functions.inc")" = 2 ] &&
         c++ -std=c++20 -Wall -Wextra -I "$NT" -o "$NT/native_status" "$ROOT/tests/native_status.cpp" >"$NT/build.log" 2>&1; then
         "$NT/native_status" "$NT/run" >"$NT/out" 2>&1
@@ -1892,8 +1893,7 @@ fi
 if have c++; then
     NC=$WORK/native-companion
     mkdir -p "$NC/run"
-    awk '/^bool readAll\(/, /^}/; /^bool writeAll\(/, /^}/; /^size_t countEntries\(/, /^}/
-        /^void writeStatus\(/, /^}/; /^bool storeUid\(/, /^}/; /^void companionHandler\(/, /^}/' \
+    awk '/^bool readAll\(/ { on = 1 } on; /^void companionHandler\(/ { last = 1 } last && /^}/ { exit }' \
         "$ROOT/src/zygisk/main.cpp" >"$NC/companion_functions.inc"
     if [ "$(grep -c -e '^bool readAll(' -e '^bool writeAll(' -e '^size_t countEntries(' \
         -e '^void writeStatus(' -e '^void companionHandler(' "$NC/companion_functions.inc")" = 5 ] &&

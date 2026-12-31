@@ -52,6 +52,10 @@
 - `autobackup on` in the same moment as a change no longer saves the list without that change
 - The Play Store no longer crashes at its start when the hook of another Zygisk module fails
 - WebUI: "Save here" no longer replaces a backup with an empty list when the list was emptied meanwhile
+- Auto-detach also finds an app that was removed and at once installed again from a file
+- A start of the Play Store in which the module got no list is now reported, not only written to the log
+- The status stays right when the clock is set after the Play Store started, or when the list was changed while the clock was ahead
+- WebUI: when an SD card comes back, the next scan also makes an open page show its apps as installed again
 
 ### Fork changes after v1.5.3-ci23
 

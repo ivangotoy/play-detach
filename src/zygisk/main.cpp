@@ -185,9 +185,21 @@ size_t countEntries(const char* buf, size_t size) {
 // companion can run on several threads at once, so each one uses its own
 // temporary file. The result of the hook is read from the log right after
 // this file changes (play-detach check / status), see the CLI.
-void writeStatus(size_t count) {
-    char line[64];
-    int len = snprintf(line, sizeof(line), "loaded=%lld packages=%zu\n", static_cast<long long>(time(nullptr)), count);
+// The clock can be set later: the time since the boot and the id of the boot
+// say when this start was, and inode.time of the list file which list it read.
+void writeStatus(size_t count, const struct stat& list) {
+    char bootId[37] = {0};
+    int id = open("/proc/sys/kernel/random/boot_id", O_RDONLY | O_CLOEXEC);
+    if (id >= 0) {
+        if (read(id, bootId, 36) != 36) bootId[0] = 0;
+        close(id);
+    }
+    struct timespec up = {};
+    clock_gettime(CLOCK_BOOTTIME, &up);
+    char line[192];
+    int len = snprintf(line, sizeof(line), "loaded=%lld packages=%zu uptime=%lld boot_id=%s list=%llu.%lld\n",
+                       static_cast<long long>(time(nullptr)), count, static_cast<long long>(up.tv_sec), bootId,
+                       static_cast<unsigned long long>(list.st_ino), static_cast<long long>(list.st_mtime));
     if (len <= 0) return;
     char tmp[96];
     snprintf(tmp, sizeof(tmp), "%s.tmp.%d", kStatusPath, static_cast<int>(gettid()));
@@ -222,9 +234,9 @@ void companionHandler(int client) {
     }
 
     bool tooBig = false;
+    struct stat st;
     int fd = open(kListPath, O_RDONLY | O_CLOEXEC);
     if (fd >= 0) {
-        struct stat st;
         if (fstat(fd, &st) == 0 && st.st_size > 0) {
             if (static_cast<size_t>(st.st_size) > kMaxListBytes) {
                 tooBig = true;
@@ -241,10 +253,10 @@ void companionHandler(int client) {
     }
 
     if (writeAll(client, &size, sizeof(size)) && size > 0) {
-        if (writeAll(client, data, size)) writeStatus(countEntries(data, size));
+        if (writeAll(client, data, size)) writeStatus(countEntries(data, size), st);
     } else if (tooBig) {
         // Lets the self-check see this start and pick up the error line above
-        writeStatus(0);
+        writeStatus(0, st);
     }
     free(data);
 }

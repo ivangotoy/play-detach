@@ -243,7 +243,14 @@ check "help: autoskip list is named" grep -qF 'autoskip [list|add|remove <instal
 # (cat is built into mksh: a cat on PATH cannot fail there)
 # ---------------------------------------------------------------------------
 
-status_keys() { [ "$(grep -c '^[a-z_]*=' "$C/out")" = 16 ] && grep -qx detached=0 "$C/out"; }
+status_keys() {
+    for k in loaded loaded_packages list_changed detached hook api store_version store_changed store_uid \
+        autodetach apps_changed history_changed boot store_started not_loaded zygisk; do
+        [ "$(grep -c "^$k=" "$C/out")" = 1 ] || return 1
+    done
+    # list_loaded came later
+    [ "$(grep '^[a-z_]*=' "$C/out" | grep -vc '^list_loaded=')" = 16 ] && grep -qx detached=0 "$C/out"
+}
 fresh
 rm -f "$LOGSTUB"
 pd add com.example.app
@@ -3209,8 +3216,8 @@ check "another add while the list is forced out: both on the list" \
 # with its card is not new; one that is installed again is.
 #
 # The stand-ins answer from the case's folder as Android does: apps (one line
-# "<package> <installer> <inside|card|system>") and card (there while the card is
-# in). An app on a card that is away: pm list packages names it only with -u,
+# "<package> <installer> <inside|card|system> <app id>") and card (there while the
+# card is in). Each installation gets the next app id, an app keeps its own. An app on a card that is away: pm list packages names it only with -u,
 # without a source folder, dumpsys package shows it with pkg=null, sm and
 # /proc/mounts do not list the volume and /mnt/expand has no folder for it.
 # ---------------------------------------------------------------------------
@@ -3219,9 +3226,15 @@ SD=$WORK/adopted-card
 SD_UUID=5f3b1c9e-6a0d-4c57-9e0b-2d8f4a71c603
 mkdir -p "$SD/bin"
 # PD_TEST_PM_ONCE: this file is made at the first call, and a call that finds it
-# fails; PD_TEST_PM_CUT: only the first line, then an error
+# fails; PD_TEST_PM_CUT: only the first line, then an error. The ids that -U adds
+# (AOSP, PackageManagerShellCommand.java) are those of the main user; PD_TEST_PM_UID:
+# users = of two users with a comma between them (Android 15), turned = the same, the
+# other user first, other = of the other user only, none = pm says no id.
+# PD_TEST_PM_TURNED: the lines in another order (Android 15 keeps none)
+# (PD_TEST_PATH: the folders of the commands the stand-ins themselves use)
 cat >"$SD/bin/pm" <<'EOF'
 #!/bin/sh
+PATH=${PD_TEST_PATH:-$PATH}
 echo "pm $*" >>"$PD_TEST_PHONE/calls"
 gone() { echo "cmd: Can't find service: package" >&2; exit 20; }
 [ -z "$PD_TEST_PM_DOWN" ] || gone
@@ -3258,7 +3271,7 @@ while [ $# -gt 0 ]; do
     shift
 done
 awk -v third="$third" -v sys="$sys" -v inst="$inst" -v known="$known" -v src="$src" -v uid="$uid" -v code="$code" \
-    -v filter="$filter" -v in_="$in" -v u="$PD_TEST_UUID" '
+    -v filter="$filter" -v in_="$in" -v u="$PD_TEST_UUID" -v how="$PD_TEST_PM_UID" '
     NF < 3 || (filter != "" && !index($1, filter)) { next }
     { away = ($3 == "card" && in_ == "") }
     (away && known == "") || (third != "" && $3 == "system") || (sys != "" && $3 != "system") { next }
@@ -3268,9 +3281,10 @@ awk -v third="$third" -v sys="$sys" -v inst="$inst" -v known="$known" -v src="$s
         l = l $1
         if (code != "") l = l " versionCode:1"
         if (inst != "") l = l "  installer=" $2
-        if (uid != "") l = l " uid:" 10100 + NR
+        if (uid != "" && how != "none")
+            l = l " uid:" (how == "users" ? $4 ",10" $4 : how == "turned" ? "10" $4 "," $4 : how == "other" ? "10" $4 : $4)
         print l
-    }' "$PD_TEST_PHONE/apps" | if [ -n "$PD_TEST_PM_CUT" ]; then sed -n 1p; else cat; fi
+    }' "$PD_TEST_PHONE/apps" | if [ -n "$PD_TEST_PM_CUT" ]; then sed -n 1p; elif [ -n "$PD_TEST_PM_TURNED" ]; then sort -r; else cat; fi
 [ -z "$PD_TEST_PM_CUT" ] || exit 1
 EOF
 cat >"$SD/bin/cmd" <<EOF
@@ -3278,9 +3292,16 @@ cat >"$SD/bin/cmd" <<EOF
 [ "\$1" != package ] || { shift; exec pm "\$@"; }
 exec "$STUBS/cmd" "\$@"
 EOF
+# PD_TEST_PM_DUMP: empty = the dump of the packages says nothing, cut = it ends in
+# the middle, as dumpsys ends one that takes too long
 cat >"$SD/bin/dumpsys" <<'EOF'
 #!/bin/sh
+PATH=${PD_TEST_PATH:-$PATH}
 echo "dumpsys $*" >>"$PD_TEST_PHONE/calls"
+case "$PD_TEST_PM_DUMP $*" in
+    "empty package packages") exit 0 ;;
+    "cut package packages") printf "Packages:\n  Package [android] (7b5c2e1):\n    appId=1000\n\n*** SERVICE 'package' DUMP TIMEOUT (10000ms) EXPIRED ***\n\n"; exit 0 ;;
+esac
 in=
 [ ! -e "$PD_TEST_PHONE/card" ] || in=1
 case "$1" in
@@ -3297,7 +3318,7 @@ awk -v p="$2" -v in_="$in" -v u="$PD_TEST_UUID" '
     {
         away = ($3 == "card" && in_ == ""); f = 1
         print "  Package [" $1 "] (7b5c2e1):"
-        print "    appId=" 10100 + NR
+        print "    appId=" $4
         print "    pkg=" (away ? "null" : "Package{1a2b3c4 " $1 "}")
         print "    codePath=" ($3 == "card" ? "/mnt/expand/" u "/app/" : "/data/app/") $1 "-1"
         print "    versionCode=1" (away ? "" : " minSdk=29") " targetSdk=35"
@@ -3330,7 +3351,7 @@ sd_pd() {
 sd_in() {
     : >"$D/card"
     mkdir -p "$D/root/mnt/expand/$SD_UUID/app"
-    sed -n 's/^\([^ ]*\) .* card$/\1/p' "$D/apps" | while read -r a; do
+    sed -n 's/^\([^ ]*\) .* card [0-9]*$/\1/p' "$D/apps" | while read -r a; do
         mkdir -p "$D/root/mnt/expand/$SD_UUID/app/$a-1" && : >"$D/root/mnt/expand/$SD_UUID/app/$a-1/base.apk"
     done
     echo "/dev/block/dm-9 /mnt/expand/$SD_UUID ext4 rw 0 0" >"$D/proc/mounts"
@@ -3345,13 +3366,14 @@ sd_install() { # sd_install <inside|card> <name...> [from <installer>]
     case " $* " in *" from "*) for from; do :; done ;; esac
     for a; do
         [ "$a" != from ] || break
-        echo "com.example.$a $from $where" >>"$D/apps"
+        sd_id=$((sd_id + 1))
+        echo "com.example.$a $from $where $sd_id" >>"$D/apps"
     done
     [ ! -e "$D/card" ] || sd_in
 }
 sd_remove() {
     for a; do
-        sed "/^com\.example\.$a /d" "$D/apps" >"$D/apps.new"
+        awk -v p="com.example.$a" '$1 != p' "$D/apps" >"$D/apps.new"
         "$REAL_MV" "$D/apps.new" "$D/apps"
         "$REAL_RM" -rf "$D/root/mnt/expand/$SD_UUID/app/com.example.$a-1"
     done
@@ -3361,7 +3383,8 @@ sd_remove() {
 sd_phone() {
     D=$SD/$1
     mkdir -p "$D/data" "$D/storage/Download" "$D/storage/Play-Detach" "$D/root/mnt/expand" "$D/proc"
-    printf '%s com.android.vending system\n' android com.android.vending >"$D/apps"
+    printf '%s\n' "android com.android.vending system 1000" "com.android.vending com.android.vending system 10100" >"$D/apps"
+    sd_id=10100
     : >"$D/card"
     sd_install inside base inside
     sd_install card one two
@@ -3378,14 +3401,29 @@ sd_is() { # sd_is <name...>: these apps are on the list, and only they
 # nothing was detached at any time
 sd_none() { sd_is && [ ! -s "$D/data/auto.log" ] && ! grep -q '^Detached auto' "$D/said"; }
 sd_clean() { [ -z "$(ls -A "$D/data" | grep -e lock -e '\.tmp\.')" ]; }
+# the seen apps: a line with the name alone for each. A second line of an app can
+# have its app id, and "away" while its card is not there
+sd_names() { grep -v ' ' "$D/data/seen.list"; }
 sd_time() { stat -c %Y "$D/data/seen.list"; }
+# case_right <pid>:<case> <folder>: that case ended with 0. wait can have lost the
+# status of a child that ended long ago (127, ash of busybox 1.37), so each case
+# leaves it in a file too
+case_right() {
+    wait "${1%%:*}"
+    r=$?
+    [ "$r" != 127 ] || read -r r 2>/dev/null <"$2/ended-${1#*:}"
+    [ "$r" = 0 ]
+}
 # sd_case <case> <name of the row>: runs sd_do_<case>, all cases at once
 sd_case() {
     (
         sd_phone "$1"
         "sd_do_$1"
+        r=$?
+        echo "$r" >"$SD/ended-$1"
+        exit "$r"
     ) </dev/null >/dev/null 2>&1 &
-    echo "$! $2" >>"$SD/cases"
+    echo "$!:$1 $2" >>"$SD/cases"
 }
 
 sd_do_once() { sd_on && sd_out && sd_scan && sd_in && sd_scan && sd_scan && sd_none; }
@@ -3437,9 +3475,9 @@ sd_do_awaynew() { sd_on && sd_out && sd_scan && sd_install inside new && sd_scan
 sd_case awaynew "a new app while the SD card is away: detached"
 sd_do_nocard() {
     sd_remove one two && sd_out && sd_on && sd_remove inside && sd_install inside other from com.android.vending && sd_scan && sd_is &&
-        [ "$(cat "$D/data/seen.list")" = "com.example.base
+        [ "$(sd_names)" = "com.example.base
 com.example.other" ] && sd_install inside inside && sd_scan && sd_is inside &&
-        [ "$(cat "$D/data/seen.list")" = "com.example.base
+        [ "$(sd_names)" = "com.example.base
 com.example.inside
 com.example.other" ]
 }
@@ -3476,15 +3514,15 @@ sd_do_names() {
     sd_on || return 1
     for step in sd_out sd_in; do
         "$step" && sd_scan || return 1
-        [ -s "$D/data/seen.list" ] && ! grep -qv '^[A-Za-z0-9_.]*$' "$D/data/seen.list" &&
+        [ -s "$D/data/seen.list" ] && ! grep -qvE '^[A-Za-z0-9_.]+( ([0-9]{5}|-)( away)?)?$' "$D/data/seen.list" &&
             [ -z "$("$REAL_SORT" "$D/data/seen.list" | uniq -d)" ] && [ "$(stat -c %a "$D/data/seen.list")" = 600 ] || return 1
     done
-    [ "$(cat "$D/data/seen.list")" = "com.example.base
+    [ "$(sd_names)" = "com.example.base
 com.example.inside
 com.example.one
 com.example.two" ]
 }
-sd_case names "the seen apps with an SD card away and there again: one name per line, each once"
+sd_case names "the seen apps with an SD card away and there again: each name alone on a line, once"
 # sd_moved <old|new>: the time of the seen apps after a scan
 sd_moved() {
     touch -d @1000000000 "$D/data/seen.list"
@@ -3525,10 +3563,10 @@ sd_do_ended() {
 sd_case ended "a scan ended by a signal while the SD card is away: no lock or temporary file left, the next scan detaches nothing"
 
 while read -r p n; do
-    wait "$p"
-    check "$n" [ $? = 0 ]
+    check "$n" case_right "$p" "$SD"
 done <"$SD/cases"
-"$REAL_RM" -rf "$SD"
+# (its stand-ins are used again at the end of this file)
+for f in "$SD"/*; do [ "$f" = "$SD/bin" ] || "$REAL_RM" -rf "$f"; done
 
 # ---------------------------------------------------------------------------
 # Three things a file or a name can bring along:
@@ -4248,6 +4286,20 @@ check "scan, dumpsys prints nothing: the version and the status stay" su_kept
 printf "Packages:\n\n*** SERVICE 'package' DUMP TIMEOUT (10000ms) EXPIRED ***\n\n" >"$PD_TEST_DUMP"
 pd scan
 check "scan, dumpsys ran out of time before the version: the version and the status stay" su_kept
+# date of GNU takes an empty time for the last midnight: here an hour ago
+mkdir -p "$STUBS/midnight"
+cat >"$STUBS/midnight/date" <<EOF
+#!/bin/sh
+[ "\$1" = -d ] && [ -z "\$2" ] && exec $(command -v date) -d "@\$((\$($(command -v date) +%s) - 3600))" "\$3"
+exec $(command -v date) "\$@"
+EOF
+"$REAL_CHMOD" 755 "$STUBS/midnight/date"
+su_phone
+su_dump 84200 $((su_now - 20))
+sed "/Time=/d;/timeStamp=/d" "$PD_TEST_DUMP" >"$C/dump2"
+cat "$C/dump2" >"$PD_TEST_DUMP"
+PATH="$STUBS/midnight:$PATH" pd scan
+check "status, updated an hour after midnight, the dump has no time: updated, with the time of the scan" all 'bo_says "$SU_WAITS"' 'su_named "$su_now"'
 for f in "no time=/Time=/d;/timeStamp=/d" "times that are no times=s/\\(Time\\|timeStamp\\)=.*/\\1=null/" "empty times=s/\\(Time\\|timeStamp\\)=.*/\\1=/"; do
     su_phone
     su_dump 84200 $((su_now - 20))
@@ -5988,8 +6040,11 @@ cm_case() {
         : >"$D/calls"
         cm_apps old
         "cm_do_$1"
+        r=$?
+        echo "$r" >"$CM/ended-$1"
+        exit "$r"
     ) </dev/null >/dev/null 2>&1 &
-    echo "$! $2" >>"$CM/cases"
+    echo "$!:$1 $2" >>"$CM/cases"
 }
 
 # --- a lock from the future ---
@@ -6598,7 +6653,7 @@ else
 fi
 
 while read -r p n; do
-    if wait "$p"; then ok "$n"; else no "$n"; fi
+    check "$n" case_right "$p" "$CM"
 done <"$CM/cases"
 rm -f "$SW/ticks"
 [ -z "$sw_ticker" ] || wait "$sw_ticker"
@@ -6833,3 +6888,956 @@ for bk_to in "$bk_f" "$PD_STORAGE/Download/new.txt"; do
         all 'rc_is 1' '[ ! -s "$C/out" ]' 'err_has "Error: cannot read $PD_DATA_DIR/detach.list"' \
         '[ "$(cat "$bk_f")" = "$bk_old" ]' '[ "$(ls -A "$PD_STORAGE/Download")" = b.txt ]'
 done
+
+# ---------------------------------------------------------------------------
+# What the module reports when the clock of the phone is wrong or set, and a
+# start of the Play Store in which the library got no list.
+#
+# The library writes one line at each start that has a list: loaded=<clock>
+# packages=<n> uptime=<seconds since the boot> boot_id=<of the running system>
+# list=<inode>.<time> of the list it read. An older library writes the first two
+# only. The clock can be put right after that: by the network some seconds after
+# a boot, or by years when it was lost. The time since the boot, the id of the
+# boot and the file of the list do not change with it.
+#
+# A start without a list (the root companion is gone) writes no report, only a
+# line in the log. Lines are in the log in the order they came, whatever their
+# times say, and none of them is left after a restart of the phone.
+#
+# Each case has its own folder, and all of them run at the same time. The real
+# command runs with the stand-ins of the rows above ("same moment").
+# ---------------------------------------------------------------------------
+
+RP=$WORK/reports
+mkdir -p "$RP/bin" "$RP/quiet"
+RP_CLOCK=$(command -v date)
+# (cat is built into mksh: the program is looked for in the folders of PATH)
+RP_CAT=$(IFS=:; for d in $PATH; do [ ! -x "$d/cat" ] || { echo "$d/cat"; break; }; done)
+RP_UID=$(sed -n 's/^Uid:[[:space:]]*\([0-9]*\).*/\1/p' /proc/$$/status)
+read -r RP_BOOT </proc/sys/kernel/random/boot_id
+RP_OTHER=6fd5a44b-35f4-4ad4-a9b9-6b9be13e1fe9 # the id of an earlier boot
+# the Play Store that runs is the process in the file pid; its uid is that of the test
+cat >"$RP/bin/pidof" <<'EOF2'
+#!/bin/sh
+[ -s "$CM_CASE/pid" ] || exit 1
+cat "$CM_CASE/pid"
+EOF2
+printf '#!/bin/sh\necho "    versionCode=84021 minSdk=29 targetSdk=35"\necho "    versionName=44.1.20-31"\necho "    appId=%s"\n' "$RP_UID" >"$RP/bin/dumpsys"
+# the clock is that many seconds ahead of the one of the test (file ahead)
+cat >"$RP/bin/date" <<EOF2
+#!/bin/sh
+[ "\$*" = +%s ] && [ -s "\$CM_CASE/ahead" ] || exec $RP_CLOCK "\$@"
+read -r a <"\$CM_CASE/ahead"
+echo \$((\$($RP_CLOCK +%s) + a))
+EOF2
+# with the file sets-clock the clock is put forward while the log is read
+cat >"$RP/bin/logcat" <<EOF2
+#!/bin/sh
+"$CM/bin/logcat" "\$@"
+r=\$?
+[ ! -s "\$CM_CASE/sets-clock" ] || cat "\$CM_CASE/sets-clock" >"\$CM_CASE/ahead"
+exit \$r
+EOF2
+# no notification can be posted
+for c in su cmd; do printf '#!/bin/sh\necho "%s: inaccessible or not found" >&2\nexit 127\n' "$c" >"$RP/quiet/$c"; done
+"$REAL_CHMOD" 755 "$RP/bin"/* "$RP/quiet"/*
+
+RP_CHANGED="The list changed, it applies when the Play Store opens."
+RP_NEVER="The Play Store has not loaded the list yet."
+RP_UPDATED="The Play Store was updated, the module is checked when it opens."
+RP_NOLIST="Problem: the module could not start in the Play Store (step: list)."
+RP_GOOD="active in Play Store, 1 package(s) detached, API 36"
+RP_REFUSED="connectCompanion failed"
+RP_CLOSED="could not read the detach list from the companion"
+
+# rp_case <case> <name of the row>: runs rp_do_<case> with one detached app
+rp_case() {
+    (
+        D=$RP/case-$1
+        mkdir -p "$D/data" "$D/storage/Download" "$D/storage/Play-Detach" "$D/root" "$D/store" "$D/memory/none/sys/kernel/random"
+        ln -s /proc/sys/kernel/random/boot_id "$D/memory/none/sys/kernel/random/boot_id"
+        ln -s /proc/uptime "$D/memory/none/uptime"
+        CM_PATH=$RP/bin
+        CM_PROC=
+        step=
+        : >"$D/calls"
+        cm_apps old
+        echo com.example.app >"$D/data/detach.list"
+        cm_time -7200 "$D/data/detach.list"
+        "rp_do_$1"
+        r=$?
+        rp_closed
+        echo "$r" >"$RP/ended-$1"
+        exit $r
+    ) </dev/null >"$RP/$1.log" 2>&1 &
+    echo "$!:$1 $2" >>"$RP/cases"
+}
+rp_list() { cm_id "$D/data/detach.list"; }
+rp_listed() { cm_time "$1" "$D/data/detach.list"; } # rp_listed <seconds from now>: when the list was saved
+# rp_up: $up is the time since the boot, in whole seconds
+rp_up() {
+    read -r up _ </proc/uptime
+    up=${up%.*}
+}
+# rp_line <fields>: the report, and the self-check of that start (step $step,
+# ok without it, none: not made yet)
+rp_line() {
+    echo "loaded=$at packages=1${1:+ $1}" >"$D/data/status"
+    [ "$step" = none ] || echo "hook=${step:-ok} api=36 at=$at" >"$D/data/hook"
+}
+# rp_report <clock, seconds from now> [<seconds since that start> [<id of the
+# boot> [<list it read>]]]: the last start with a list
+rp_report() {
+    rp_up
+    at=$(($(date +%s) + $1))
+    rp_line "uptime=$((up - ${2:-0})) boot_id=${3:-$RP_BOOT} list=${4:-$(rp_list)}"
+}
+rp_old() { at=$(($(date +%s) + $1)) && rp_line; } # the same by an older library
+# rp_log <I|E> <time> <text> [<uid>]: a line as logcat -v epoch -v uid prints it
+rp_log() { printf '%19s.467 %5s  1234  1234 %s PlayDetach: %s\n' "$2" "${4:-root}" "$1" "$3" >>"$D/log"; }
+# the Play Store starts and runs on (a sleep stands for it); $began: when, since the boot
+rp_runs() {
+    sleep 60 &
+    echo $! >"$D/pid"
+    read -r l <"/proc/$!/stat"
+    # shellcheck disable=SC2086 # the fields of the line
+    set -- $l
+    began=$((${22} / 100))
+}
+rp_closed() {
+    [ ! -s "$D/pid" ] || kill "$(cat "$D/pid")"
+    : >"$D/pid"
+}
+rp_store() { echo "code=84021 name=44.1.20-31 changed=$(($(date +%s) + $1)) uid=$RP_UID" >"$D/data/store"; } # updated then
+# rp_says <text>: that is the last line of status, and nothing went wrong
+rp_says() {
+    cm_pd status && [ ! -s "$D/err" ] && [ "$(tail -n 1 "$D/out")" = "$1" ] || {
+        cat "$D/out" "$D/err" "$D/data/status"
+        return 1
+    }
+}
+rp_active() { rp_says "$CM_ACTIVE" && cm_out not_loaded=0 && cm_out hook=ok; }
+rp_changed() { rp_says "$RP_CHANGED" && cm_out not_loaded=0; }
+rp_unloaded() { rp_says "$BO_NOTLOADED" && cm_out not_loaded=1; }
+# neither active nor an alarm: a start of the Play Store is waited for
+rp_waits() { { rp_says "$RP_NEVER" || rp_says "$RP_CHANGED"; } && cm_out not_loaded=0; }
+
+# --- the list was saved while the clock was ahead, then the clock was put right ---
+
+rp_ahead() { rp_listed "$1" && rp_report 0 && rp_active && rp_active; }
+rp_do_aheadhour() { rp_ahead 3600; }
+rp_case aheadhour "status, the list was saved with the clock an hour ahead, the Play Store started since: active, on every call"
+rp_do_aheadmonth() { rp_ahead 2592000; }
+rp_case aheadmonth "status, the list was saved with the clock 30 days ahead, the Play Store started since: active, on every call"
+rp_do_aheadruns() { rp_listed 2592000 && rp_runs && rp_report 0 && rp_active && rp_closed && rp_active; }
+rp_case aheadruns "status, the list was saved with the clock ahead, the Play Store started since and runs, then it is closed: active"
+rp_do_aheadlater() { rp_listed -30 && rp_report -60 60 && rp_active; }
+rp_case aheadlater "status, the clock comes to the time the list was saved at, the Play Store started before: still active"
+rp_do_aheadpast() {
+    rp_listed 3600 && rp_runs && rp_report 0 || return 1
+    echo 3700 >"$D/ahead"
+    rp_active
+}
+rp_case aheadpast "status, the clock is put forward past the time the list was saved at, the Play Store runs: still active"
+rp_do_aheadlost() { rp_listed 2592000 && rp_report -60 60 && rp_runs && rp_unloaded; }
+rp_case aheadlost "status, a list saved with the clock ahead was in use, the Play Store runs now without the module: not loaded"
+rp_do_aheadlostboot() { rp_listed 2592000 && rp_report -86400 0 "$RP_OTHER" && rp_runs && rp_unloaded; }
+rp_case aheadlostboot "status, the same after a restart of the phone: not loaded"
+
+# --- the list is another one than the one that was read, whatever its time says ---
+
+# rp_samesecond <command...>: the list is saved, the Play Store starts and the
+# list is changed, all of it in one second
+rp_samesecond() {
+    echo com.example.other >"$D/in.txt"
+    rp_up
+    at=$(($(date +%s) - 60))
+    touch -d "@$at" "$D/data/detach.list"
+    rp_line "uptime=$((up - 60)) boot_id=$RP_BOOT list=$(rp_list)"
+    rp_active || return 1
+    cm_pd "$@" && touch -d "@$at" "$D/data/detach.list" && rp_changed && rp_report 0 && rp_active
+}
+rp_do_sameadd() { rp_samesecond add com.example.other; }
+rp_case sameadd "status, the list was changed, read and changed again in one second: it applies when the Play Store opens"
+rp_do_samerestore() { rp_samesecond restore "$D/in.txt"; }
+rp_case samerestore "status, a backup was restored in the second the list was read: it applies when the Play Store opens"
+rp_do_olderfile() {
+    rp_report -60 60
+    echo com.example.other >"$D/data/new"
+    cm_time -86400 "$D/data/new"
+    "$REAL_MV" -f "$D/data/new" "$D/data/detach.list"
+    rp_changed && rp_report 0 && rp_active
+}
+rp_case olderfile "status, a list with an older time was put in place: it applies when the Play Store opens, active after its start"
+
+# --- what stays: a list that was not read yet ---
+
+# rp_unread <time of the changed list>: the Play Store read the list before that
+rp_unread() { rp_report -60 60 && cm_pd add com.example.other && rp_listed "$1"; }
+rp_do_unreadclosed() { rp_unread 3600 && rp_changed && rp_unread 2592000 && rp_changed; }
+rp_case unreadclosed "status, the list was changed with the clock ahead, the Play Store did not start since: it applies when it opens"
+rp_do_unreadruns() { rp_runs && rp_report 0 && cm_pd add com.example.other && rp_listed 3600 && rp_changed; }
+rp_case unreadruns "status, the list was changed with the clock ahead, the Play Store runs on with the old one: it applies when it opens"
+rp_do_unreadempty() { rp_unread 3600 && rp_runs && rp_changed; }
+rp_case unreadempty "status, the list was changed with the clock ahead, the Play Store runs since it was empty: no alarm, it applies when it opens"
+rp_do_unreadboot() { rp_report -86400 0 "$RP_OTHER" && cm_pd add com.example.other && rp_listed 3600 && rp_waits; }
+rp_case unreadboot "status, the list was changed with the clock ahead, then the phone was restarted: the list is not in force yet"
+rp_do_unreadnever() { rp_listed 3600 && rp_says "$RP_NEVER" && cm_out not_loaded=0; }
+rp_case unreadnever "status, the list was saved with the clock ahead and no start was ever reported: not loaded yet"
+for s in -1 0 1 2; do
+    eval "rp_do_unread$((s + 1))() { rp_unread $s && rp_changed; }"
+    rp_case unread$((s + 1)) "status, the list was changed a minute after it was read, its time $s s from now: it applies when the Play Store opens"
+done
+
+# rp_waitsthen <command...>: after it the list waits for a start, then it is in use
+rp_waitsthen() {
+    rp_listed -300
+    rp_report -60 60
+    rp_active && "$@" && rp_changed && rp_report 0 && rp_active
+}
+printf 'com.example.app\ncom.example.other\n' >"$RP/other.txt"
+printf 'com.example.app\n' >"$RP/same.txt"
+rp_do_restoreother() { rp_waitsthen cm_pd restore "$RP/other.txt"; }
+rp_case restoreother "status after restore of another list: it applies when the Play Store opens, active after its start"
+rp_do_importother() { rp_waitsthen cm_pd import "$RP/other.txt"; }
+rp_case importother "status after import of one more app: it applies when the Play Store opens, active after its start"
+rp_do_byhand() { rp_waitsthen eval 'echo com.example.other >>"$D/data/detach.list"'; }
+rp_case byhand "status, the list was edited by hand: it applies when the Play Store opens, active after its start"
+rp_do_touched() { rp_waitsthen touch "$D/data/detach.list"; }
+rp_case touched "status, the file of the list was touched: it applies when the Play Store opens, active after its start"
+rp_do_rewritten() { rp_waitsthen eval 'cat "$RP/same.txt" >"$D/data/detach.list"'; }
+rp_case rewritten "status, the list was written over with the same apps: it applies when the Play Store opens, active after its start"
+rp_do_unchanged() {
+    rp_listed 3600
+    rp_old 7200 && rp_active || return 1
+    rp_listed -300
+    rp_report -60 60
+    before=$(rp_list)
+    for c in "backup $D/storage/Download/b.txt" "restore $RP/same.txt" "import $RP/same.txt" "add com.example.app" "remove com.example.none"; do
+        # shellcheck disable=SC2086 # a command and its argument
+        cm_pd $c && rp_active || { echo "after $c"; return 1; }
+    done
+    [ "$(rp_list)" = "$before" ]
+}
+rp_case unchanged "status after backup, and after restore, import, add and remove that change nothing: active, the file of the list stays"
+
+# --- the clock is put forward after the Play Store started ---
+
+# rp_forward <seconds> [<how long after the start the update of the Play Store seems to be>]
+rp_forward() {
+    rp_listed -172800
+    rp_runs
+    rp_up
+    at=$(($(date +%s) - up + began - $1))
+    [ -z "$2" ] || rp_store $((at + $2 - $(date +%s)))
+    rp_line "uptime=$began boot_id=$RP_BOOT list=$(rp_list)"
+    rp_active && rp_active
+}
+rp_do_forward7() { rp_forward 7; }
+rp_case forward7 "status, the clock is put forward by some seconds after the Play Store started: active, on every call"
+rp_do_forward600() { rp_forward 600; }
+rp_case forward600 "status, the clock is put forward by 10 minutes after the Play Store started: active, on every call"
+rp_do_forwardyears() { rp_forward 1577880000; }
+rp_case forwardyears "status, the clock is put forward by 50 years after the Play Store started: active, on every call"
+rp_do_forwardupdate() { rp_forward 600 300; }
+rp_case forwardupdate "status, the clock is put forward by 10 minutes, the Play Store was updated at a time between the two: active"
+rp_do_forwardupdateyears() { rp_forward 1577880000 1500000000; }
+rp_case forwardupdateyears "status, the clock is put forward by 50 years, the Play Store was updated at a time between the two: active"
+# the time of the boot is worked out in whole seconds and can differ by one from look to look
+rp_do_nextsecond() {
+    lo=
+    for i in 1 2 3 4 5 6 7 8 9 10 11 12; do
+        rp_up
+        at=$(($(date +%s) - up))
+        [ -n "$lo" ] && [ "$at" -ge "$lo" ] || lo=$at
+        sleep 0.1
+    done
+    at=$((lo + up - 60)) # the earlier one of the two
+    rp_line "uptime=$((up - 60)) boot_id=$RP_BOOT list=$(rp_list)"
+    echo "code=84021 name=44.1.20-31 changed=$((at + 1)) uid=$RP_UID" >"$D/data/store"
+    for i in 1 2 3 4 5 6 7 8 9 10 11 12; do
+        rp_says "$RP_UPDATED" && cm_out list_loaded=0 || return 1
+        sleep 0.1
+    done
+}
+rp_case nextsecond "status, the Play Store was updated in the second after its last start: it was updated, on every call"
+rp_do_forwardended() { rp_up && rp_listed -$((up + 90000)) && rp_report -$((up + 3600)) 5 && rp_active && rp_active; }
+rp_case forwardended "status, the Play Store reported and was closed, then the clock is put forward past the length of this boot: active"
+# the self-check reads the log at the first look, which can take seconds
+rp_do_forwardlog() {
+    rp_runs
+    step=none
+    rp_report 0
+    rp_log I "$at" "$RP_GOOD"
+    echo 600 >"$D/sets-clock"
+    rp_active
+}
+rp_case forwardlog "status, the clock is put forward while the log is read: active"
+
+# --- a report from before a restart of the phone, its time later than the boot ---
+
+rp_otherboot() { for u in 0 "$up" 99999999; do rp_line "uptime=$u boot_id=$RP_OTHER list=$(rp_list)" && "$@" || return 1; done; }
+rp_do_bootafter() { rp_up && at=$(($(date +%s) - 5)) && rp_otherboot rp_waits; }
+rp_case bootafter "status, a report from before the restart with a time after it: the list is not in force yet"
+rp_do_bootahead() { rp_up && at=$(($(date +%s) + 3600)) && rp_otherboot rp_waits; }
+rp_case bootahead "status, a report from before the restart, made with the clock ahead: the list is not in force yet"
+rp_do_bootaheadruns() { rp_runs && rp_up && at=$(($(date +%s) + 3600)) && rp_otherboot rp_unloaded; }
+rp_case bootaheadruns "status, a report from before the restart, made with the clock ahead, the Play Store runs without the module: not loaded"
+
+# --- what stays: the time of the report ---
+
+rp_do_bootbefore() { rp_up && at=$(($(date +%s) - up - 3600)) && rp_otherboot rp_waits && rp_runs && rp_otherboot rp_unloaded; }
+rp_case bootbefore "status, a report from before the restart with a time before it: not in force yet, not loaded when the Play Store runs"
+rp_do_lost() { rp_report -60 60 && rp_runs && rp_unloaded; }
+rp_case lost "status, the Play Store runs without the module, it reported a minute before: not loaded"
+rp_do_lostforward() { rp_report -3660 60 && rp_runs && rp_unloaded; }
+rp_case lostforward "status, the clock was put forward, then the Play Store started without the module: not loaded"
+# the report is that many seconds older than the process that runs
+rp_before() {
+    rp_runs
+    rp_up
+    at=$(($(date +%s) - up + began - $1))
+    rp_line "uptime=$((began - $1)) boot_id=$RP_BOOT list=$(rp_list)"
+}
+rp_do_before3() { rp_before 3 && rp_active; }
+rp_case before3 "status, the report is 3 s older than the start of the process that runs: active"
+rp_do_before8() { rp_before 8 && rp_unloaded; }
+rp_case before8 "status, the report is 8 s older than the start of the process that runs: not loaded"
+rp_do_back() { rp_runs && rp_report 3600 && rp_active && rp_closed && rp_active; }
+rp_case back "status, the clock is put back by an hour after the Play Store started: active, also once it is closed"
+rp_do_backupdate() { rp_runs && rp_report 3600 && rp_store 1800 && rp_active && rp_closed && rp_active; }
+rp_case backupdate "status, the Play Store was updated and then started with the clock ahead, the clock is put back: active, also once it is closed"
+rp_do_updated() { rp_report -60 60 && rp_store -20 && rp_says "$RP_UPDATED" && rp_report -3660 60 && rp_says "$RP_UPDATED" && rp_report 0 && rp_active; }
+rp_case updated "status, the Play Store was updated after its last start, the clock right or put forward: that is said, active after the next start"
+
+# --- what stays: a report with fields missing, or more than are known ---
+
+rp_do_noboot() {
+    rp_up
+    for f in "uptime=$up list=$(rp_list)" "boot_id=$RP_BOOT list=$(rp_list)" "list=$(rp_list)" "next=1 more=a.b/c"; do
+        rp_closed
+        at=$(date +%s)
+        rp_line "$f" && rp_active || return 1
+        at=$((at - up - 3600))
+        rp_line "$f" && rp_waits && rp_runs && rp_unloaded || return 1
+    done
+}
+rp_case noboot "status, a report without the time since the boot or the id of the boot: its time of the clock counts, as before"
+rp_do_noid() {
+    mkdir "$D/module"
+    sed 's|[^ "<]*/sys/kernel/random/boot_id|/nonexistent/boot_id|g' "$ROOT/module/play-detach" >"$D/module/play-detach"
+    cm_pd() { (ROOT=$D && cm_exec "$@"); }
+    rp_report 0 && rp_active || return 1
+    rp_up
+    rp_report -$((up + 3600)) && rp_waits && rp_runs && rp_unloaded
+}
+rp_case noid "status, the id of the running boot cannot be read: the report's time of the clock counts, as before"
+rp_do_older() {
+    rp_old -60 && rp_active && cm_out loaded_packages=1 && cm_out "loaded=$at" || return 1
+    touch -d "@$((at + 1))" "$D/data/detach.list" && rp_changed && touch -d "@$at" "$D/data/detach.list" && rp_active || return 1
+    rp_runs && rp_old 0 && rp_active
+}
+rp_case older "status, a report of an older library: read as before"
+
+# --- a start of the Play Store that got no list: only the log knows ---
+
+# a start that works, that many seconds from now, and its self-check
+rp_good() {
+    step=none
+    rp_report "${1:-0}"
+    step=
+    rp_log I "$at" "$RP_GOOD"
+    cm_pd check && grep -q '^hook=ok ' "$D/data/hook"
+}
+rp_failed() { rp_log E "$(($(date +%s) + ${2:-0}))" "$1"; } # rp_failed <text> [<seconds from now>]
+rp_step_notes() { cm_notes "$1" && [ "$(grep -c '^su 2000 -c cmd notification post.*(step: list)' "$D/calls")" = "$1" ]; }
+# rp_told <n>: the status names the failed step, that many notifications were posted
+rp_told() { rp_says "$RP_NOLIST" && cm_out hook=list && rp_step_notes "$1"; }
+rp_scan() { cm_pd scan && [ ! -s "$D/err" ] && cm_out "Scan done, auto-detach is off" || { cat "$D/out" "$D/err"; return 1; }; }
+for c in check scan; do
+    for t in refused closed; do
+        [ "$t" = refused ] && l=$RP_REFUSED n="refuses the connection" || l=$RP_CLOSED n="ends without an answer"
+        eval "rp_do_$t$c() { rp_good -60 && rp_active && cm_notes 0 && rp_failed '$l' && cm_pd $c && rp_told 1; }"
+        rp_case $t$c "$c, the Play Store started again and the root companion $n: the failed step, one notification"
+    done
+done
+rp_do_failedruns() { rp_good -60 && rp_runs && rp_failed "$RP_CLOSED" && cm_pd scan && rp_told 1 && rp_closed && rp_told 1; }
+rp_case failedruns "scan, the Play Store runs since a start without a list: the failed step, also once it is closed"
+rp_do_failedagain() {
+    rp_good -60 && rp_failed "$RP_CLOSED" && cm_pd check && rp_told 1 || return 1
+    sleep 1 # the next report has another time
+    rp_good && rp_active && [ ! -e "$D/data/notified" ] && rp_step_notes 1 || return 1
+    rp_failed "$RP_CLOSED" && cm_pd check && rp_told 2
+}
+rp_case failedagain "check, a start without a list, a good one, and one without a list again: active in between, notified for each"
+rp_do_tenscans() { rp_good -60 && rp_failed "$RP_REFUSED" && for i in 1 2 3 4 5 6 7 8 9 10; do rp_scan || return 1; done && rp_told 1; }
+rp_case tenscans "ten scans after a start without a list: one notification"
+rp_do_failedahead() { rp_good 3600 && rp_failed "$RP_CLOSED" && rp_scan && rp_told 1; }
+rp_case failedahead "scan, a good start with the clock ahead, the clock is put right, then a start without a list: the failed step, one notification"
+rp_do_failedback() { rp_good -60 && rp_failed "$RP_CLOSED" -86400 && rp_scan && rp_told 1; }
+rp_case failedback "scan, a good start, a start without a list with the clock put back for it: the failed step, one notification"
+rp_do_failedboot() { rp_good -60 && : >"$D/log" && rp_report -86400 0 "$RP_OTHER" && rp_failed "$RP_REFUSED" && rp_scan && rp_told 1; }
+rp_case failedboot "scan, a good start, a restart of the phone, then a start without a list: the failed step, one notification"
+rp_do_failednew() {
+    cm_pd autodetach on && rp_good -60 && rp_failed "$RP_CLOSED" && cm_apps old new || return 1
+    cm_pd scan && cm_out "Detached automatically: com.example.new" && cm_out "Scan done, auto-detach is on" && cm_has new || return 1
+    cm_pd status && cm_out hook=list && cm_notes 2 && grep -q 'notification post.*(step: list)' "$D/calls"
+}
+rp_case failednew "a scan that detaches a new app after a start without a list: the app is detached and the failed step is said"
+
+# --- what stays: the scan and the self-check ---
+
+rp_do_newsold() {
+    rp_failed "$RP_CLOSED" -600 && rp_good -60 && rp_scan && cm_pd check && rp_active && cm_notes 0
+}
+rp_case newsold "scan and check, a start without a list and then a good one: active, no notification"
+rp_do_newsoldahead() { rp_failed "$RP_CLOSED" 3600 && rp_good -60 && rp_scan && cm_pd check && rp_active && cm_notes 0; }
+rp_case newsoldahead "scan and check, a start without a list with the clock ahead and then a good one: active, no notification"
+rp_do_newsother() {
+    rp_scan && rp_good -60 && rp_log E "$(date +%s)" "$RP_CLOSED" 10999 && rp_scan && cm_pd check && rp_active && cm_notes 0
+}
+rp_case newsother "scan and check, another app wrote such a line in the log: active, no notification"
+rp_do_newslost() {
+    rp_good -60 || return 1
+    : >"$D/log"
+    rp_scan && cm_pd check && rp_active && cm_notes 0 || return 1
+    : >"$D/no-logd"
+    rp_scan && cm_pd check && rp_active && cm_notes 0
+}
+rp_case newslost "scan and check, the log lost its lines, then it cannot be read: active, no notification"
+rp_do_keptundone() {
+    step=reverted
+    rp_report -60 60
+    echo reverted >"$D/data/notified"
+    rp_log I "$at" "$RP_GOOD"
+    rp_scan && cm_pd check && rp_says "$CM_UNDONE" && cm_out hook=reverted && cm_notes 0
+}
+rp_case keptundone "scan and check, the hook was undone in the last start, the Play Store is closed: that is still said, no second notification"
+rp_do_keptstep() {
+    step=plt
+    rp_old -60
+    echo plt >"$D/data/notified"
+    rp_scan && cm_pd check && rp_says "Problem: the module could not start in the Play Store (step: plt)." && cm_notes 0
+}
+rp_case keptstep "scan and check, a failed step that an older version saved and told: still said, no second notification"
+rp_do_cleared() { rp_good -60 && cm_pd clear && rp_failed "$RP_REFUSED" && rp_scan && cm_pd check && cm_notes 0 && rp_says "No app is detached."; }
+rp_case cleared "scan and check, no app is detached and a start got no list: no notification, no app is detached"
+rp_do_clearedlater() {
+    rp_good -60 && rp_failed "$RP_REFUSED" && rp_scan && cm_notes 1 && rp_says "$RP_NOLIST" || return 1
+    cm_pd clear && rp_says "No app is detached." && rp_scan && cm_pd check && cm_notes 1 && rp_says "No app is detached."
+}
+rp_case clearedlater "a start got no list and that was told, then every app is re-attached: no app is detached"
+rp_do_unreadlist() {
+    rp_good -60 && rp_failed "$RP_REFUSED" && rp_scan && rp_says "$RP_NOLIST" || return 1
+    CM_PATH=$CM/fail-tr:$CM_PATH
+    ! cm_pd status && cm_out hook=list && [ "$(tail -n 1 "$D/out")" = "$RP_NOLIST" ]
+}
+rp_case unreadlist "status, a start got no list and now the list cannot be read: exit 1, the failed step is still said"
+rp_do_comment() {
+    rp_good -60 && printf '# com.example.app\n\n' >"$D/data/detach.list" || return 1
+    rp_failed "$RP_CLOSED" && rp_scan && cm_pd check && cm_notes 0 && rp_says "No app is detached."
+}
+rp_case comment "scan and check, the list has only a comment and a start got no list: no notification, no app is detached"
+rp_do_young() { step=none && rp_report 0 && rp_scan && [ ! -e "$D/data/hook" ] && cm_notes 0; }
+rp_case young "scan right after a start, its line is not in the log yet: nothing is saved, no notification"
+rp_do_none() { rp_scan && cm_notes 0 && [ ! -e "$D/data/hook" ] && rp_says "$RP_NEVER"; }
+rp_case none "scan, no start was ever reported: done, no notification"
+rp_do_scanfails() {
+    cm_apps && rp_good -60 && rp_failed "$RP_CLOSED"
+    before=$(cat "$D/data/detach.list")
+    for i in 1 2; do
+        ! cm_pd scan && [ ! -s "$D/out" ] && grep -qxF "Error: the scan could not finish, try again" "$D/err" || return 1
+    done
+    [ "$(cat "$D/data/detach.list")" = "$before" ] && cm_clean
+}
+rp_case scanfails "a scan that cannot read the apps, after a start without a list: exit 1 with its error, the list stays"
+rp_do_scanfailsgood() { cm_apps && rp_good -60 && ! cm_pd scan && [ ! -s "$D/out" ] && grep -qxF "Error: the scan could not finish, try again" "$D/err" && rp_active; }
+rp_case scanfailsgood "a scan that cannot read the apps, after a good start: exit 1 with its error, active"
+rp_do_scanmute() { rp_good -60 && rp_failed "$RP_CLOSED" && CM_PATH=$RP/quiet:$RP/bin && rp_scan && rp_scan; }
+rp_case scanmute "a scan after a start without a list, no notification can be posted: done, exit 0, no error"
+rp_do_scanbusy() { rp_good -60 && rp_failed "$RP_CLOSED" && cm_lock scan 0 && id=$(cm_id "$L") && cm_refused; }
+rp_case scanbusy "a scan while another one runs, after a start without a list: refused, exit 1, the lock stays"
+rp_do_looks() {
+    rp_good -60 || return 1
+    n=$(cm_log_reads)
+    for i in 1 2 3 4 5; do rp_active || return 1; done
+    [ "$(cm_log_reads)" = "$n" ]
+}
+rp_case looks "status once the self-check of a start is saved: the slow log is not read again"
+# the status file cannot be read, not by a cat that fails nor by its rights
+case "$(id -u) $("$SH" -c 'command -v cat')" in
+    "0 /"* | [!0]*)
+        rp_do_unreadable() {
+            cm_pd autodetach on && rp_good -60 && cm_apps old new || return 1
+            mkdir "$D/bin"
+            printf '#!/bin/sh\nfor a; do [ "$a" != "%s" ] || { echo "cat: $a: Input/output error" >&2; exit 1; }; done\nexec %s "$@"\n' \
+                "$D/data/status" "$RP_CAT" >"$D/bin/cat"
+            "$REAL_CHMOD" 755 "$D/bin/cat"
+            "$REAL_CHMOD" 000 "$D/data/status"
+            CM_PATH=$D/bin:$RP/bin
+            cm_pd scan && cm_out "Scan done, auto-detach is on" && cm_has new && grep -qx com.example.new "$D/data/seen.list" && cm_clean &&
+                ! grep -q '(step: ' "$D/calls"
+        }
+        rp_case unreadable "scan, the status file cannot be read: the new app is detached, done, exit 0" ;;
+    *) skipped "scan, the status file cannot be read (root may read everything)" ;;
+esac
+
+# --- the same with the real library ---
+# main.cpp as the module has it, with the start of a process from the rows above
+# ("native start"). Its files are looked for in the folder it is started in, so
+# each case has its own; there, boot_id is that of the phone.
+
+if have c++ && [ -x "$NH/native_hook" ]; then
+    sed -e 's|"/data/adb/play-detach/|"data/|g' -e 's|"/data/user_de/0/com.android.vending"|"store"|g' \
+        -e 's|"/proc/sys/kernel/random/boot_id"|"boot_id"|g' "$ROOT/src/zygisk/main.cpp" >"$RP/main.cpp"
+    cp "$ROOT/src/zygisk/zygisk.hpp" "$RP/zygisk.hpp"
+    if c++ $nh_unique -std=c++20 -fno-exceptions -fno-rtti -fno-threadsafe-statics -nostdinc++ -D_FILE_OFFSET_BITS=64 \
+        -fPIC -shared -I "$NH/inc" -o "$RP/library.so" "$RP/main.cpp" >"$RP/build.log" 2>&1; then
+        # rl_start <kind of start> <works|unloaded> [<seconds the clock is ahead>
+        # [<id of the boot>]]: the phone slept for an hour since its boot
+        rl_start() {
+            [ "$4" = none ] || echo "${4:-$RP_BOOT}" >"$D/boot_id"
+            (cd "$D" && PD_TEST_CLOCK=${3:-0} PD_TEST_SLEPT=3600 "$NH/native_hook" start "$NH/libbinder.so" "$RP/library.so" "$D/data" "$D/log" "$1") >"$D/start"
+            [ "$(tail -n 1 "$D/start")" = "$2" ] || { cat "$D/start"; return 1; }
+        }
+        rl_list() { printf 'com.example.app\ncom.example.other\ncom.example.two\n' >"$D/data/detach.list" && rp_listed "$1"; }
+        rl_good() { rl_list "${1:--7200}" && rl_start clean works "$2" "$3"; }
+
+        rl_forward() { rp_runs && rl_good -172800 "-$1" && cm_pd check && rp_active && rp_active; }
+        rp_do_libforward() { rl_forward 600; }
+        rp_case libforward "a start of the library, then the clock is put forward by 10 minutes: active"
+        rp_do_libforwardyears() { rl_forward 1577880000; }
+        rp_case libforwardyears "a start of the library, then the clock is put forward by 50 years: active"
+        rp_do_libahead() { rl_good 2592000 && cm_pd check && rp_active && rp_runs && rl_start clean works && rp_active; }
+        rp_case libahead "a start of the library with a list saved 30 days ahead of the clock: active"
+        rp_do_libsame() {
+            rl_good 0 && cm_pd check && at=$(stat -c %Y "$D/data/detach.list") || return 1
+            cm_pd remove com.example.two && touch -d "@$at" "$D/data/detach.list" && rp_changed
+        }
+        rp_case libsame "the list is saved, read by a start of the library and changed in the same second: it applies when the Play Store opens"
+        rp_do_libboot() { rp_runs && rl_good -172800 3600 "$RP_OTHER" && cm_pd check && rp_unloaded && rp_closed && rp_waits; }
+        rp_case libboot "a start of the library with the clock ahead, then a restart of the phone: not in force yet, not loaded when the Play Store runs"
+        for t in refused closed; do
+            [ "$t" = refused ] && n="refuses the connection" || n="ends without an answer"
+            eval "rp_do_lib$t() { rl_good && cm_pd check && rp_active && rl_start $t unloaded && cm_pd scan && rp_told 1; }"
+            rp_case lib$t "a good start of the library, then one where the root companion $n, and a scan: the failed step, one notification"
+        done
+
+        # what stays
+        rp_do_libgood() {
+            rl_good -60 && read -r l _ <"$D/data/status" && cm_pd check && rp_active && rp_scan && rp_active && cm_notes 0 || return 1
+            cm_out "$l" && cm_out loaded_packages=3 && [ "$(wc -l <"$D/data/status")" = 1 ] && [ "$(stat -c %a "$D/data/status")" = 600 ] &&
+                grep -q '^loaded=[0-9]* packages=3\( \|$\)' "$D/data/status" && grep -q "^hook=ok api=36 at=${l#loaded=}\$" "$D/data/hook"
+        }
+        rp_case libgood "a start of the library: one line with the time and the number of apps, active, no notification"
+        rp_do_libnoid() { rl_good "" "" none && cm_pd check && rp_active && rp_runs && rl_start clean works "" none && rp_active; }
+        rp_case libnoid "a start of the library that cannot read the id of the boot: active"
+        rp_do_libbig() {
+            awk 'BEGIN { for (i = 0; i < 1200; i++) printf "com.example.%060d\n", i }' >"$D/data/detach.list"
+            rl_start clean unloaded && cm_pd check && rp_told 1
+        }
+        rp_case libbig "a start of the library with a list that is too big: the failed step, one notification"
+        rp_do_libempty() { : >"$D/data/detach.list" && rl_start clean unloaded && [ ! -e "$D/data/status" ] && rp_says "No app is detached."; }
+        rp_case libempty "a start of the library with an empty list: no report, no app is detached"
+    else
+        sed 's/^/    /' "$RP/build.log"
+        no "reports: the library built from main.cpp with the host compiler"
+    fi
+else
+    skipped "reports of the real library (no c++)"
+fi
+
+while read -r p n; do
+    check "$n" case_right "$p" "$RP"
+done <"$RP/cases"
+"$REAL_CHMOD" -R u+rwX "$RP"
+
+# ---------------------------------------------------------------------------
+# Automatic detach: an app that was removed and installed again between two scans
+# is a new app, though its name was there both times. The system tells it by the
+# app id: an update keeps it, whoever installs it, an app that is installed again
+# gets another one (it is not given out twice before the next start of the phone).
+# An app of a card that is away and comes back keeps it as well.
+#
+# The phone is the one of the rows about the SD card: base and inside are installed
+# inside, one and two on the card, all of them from files. The rows look at what a
+# scan does (the list, its output, the log, the notification, its exit status) and
+# at apps_changed of status, by which the WebUI knows that it has to look at the
+# apps again.
+# ---------------------------------------------------------------------------
+
+"$REAL_RM" -f "$SD/cases"
+# the notifications of the case; with PD_TEST_FAST a wait for a lock takes a tenth
+# of its time
+cat >"$SD/bin/su" <<'EOF'
+#!/bin/sh
+echo "su $*" >>"$PD_TEST_PHONE/calls"
+EOF
+cat >"$SD/bin/sleep" <<EOF
+#!/bin/sh
+[ -z "\$PD_TEST_FAST" ] || [ "\$1" != 0.1 ] || set -- 0.01
+exec $CM_SLEEP "\$@"
+EOF
+"$REAL_CHMOD" 755 "$SD/bin/su" "$SD/bin/sleep"
+
+# sd_again <name> [from <installer>]: removed and installed again, from a file if
+# no other installer is named
+sd_again() {
+    set -- "$1" "$(awk -v p="com.example.$1" '$1 == p { print $3 }' "$D/apps")" "${3:-$SD_FILE}"
+    sd_remove "$1" && sd_install "$2" "$1" from "$3"
+}
+# sd_change <name> <installer> <inside|card>: updated in place or moved, it keeps its id
+sd_change() {
+    sed "s/^\(com\.example\.$1\) [^ ]* [^ ]* /\1 $2 $3 /" "$D/apps" >"$D/apps.new" && "$REAL_MV" "$D/apps.new" "$D/apps"
+    [ ! -e "$D/card" ] || sd_in
+}
+sd_notes() { [ "$(grep -c '^su .*notification post' "$D/calls")" = "$1" ]; }
+# the log of the automatically detached apps, without its times
+sd_logged() { [ "$(sed 's/^[0-9]* //' "$D/data/auto.log" 2>/dev/null | tr '\n' ' ')" = "$1" ]; }
+sd_age() { touch -d @1000000000 "$D/data"/*; }
+# sd_page <old|new>: does a scan tell the WebUI that the apps changed
+sd_page() {
+    sd_age
+    sd_scan && sd_pd status || return 1
+    if grep -qx apps_changed=1000000000 "$D/out"; then [ "$1" = old ]; else [ "$1" = new ] && grep -q '^apps_changed=[1-9]' "$D/out"; fi
+}
+# the files a scan must leave as they are when it cannot finish
+sd_files() { cat "$D/data/seen.list" "$D/data/detach.list" 2>/dev/null; }
+# sd_stopped [VAR=value...]: a scan with that ends with 1, the list and the seen apps
+# stay as they were
+sd_stopped() {
+    before=$(sd_files)
+    (
+        for a; do export "$a"; done
+        sd_pd scan
+    )
+    [ $? = 1 ] && [ "$(sd_files)" = "$before" ] && [ -z "$(ls -A "$D/data" | grep '\.tmp\.')" ]
+}
+# sd_old: what an older version left: automatic detach is on, the names of
+# the apps that are installed now
+sd_old() {
+    : >"$D/data/auto-detach"
+    sed -n 's/^\(com\.example\.[^ ]*\) .*/\1/p' "$D/apps" | "$REAL_SORT" >"$D/data/seen.list"
+}
+sd_many() { for i in 0 1 2 3; do sd_install inside "m${i}0" "m${i}1" "m${i}2" "m${i}3" "m${i}4" "m${i}5" "m${i}6" "m${i}7" "m${i}8" "m${i}9"; done; }
+
+# --- removed and installed again between two scans ---
+
+sd_do_quick() {
+    sd_install inside shop from com.android.vending && sd_on && sd_again shop && sd_scan && sd_is shop &&
+        grep -qx "Detached automatically: com.example.shop" "$D/out" && sd_logged "com.example.shop " && sd_notes 1 &&
+        sd_scan && sd_is shop && sd_logged "com.example.shop " && sd_notes 1 && sd_clean
+}
+sd_case quick "an app of the Play Store removed and installed again from a file between two scans: detached, said and notified once"
+sd_do_quickfile() { sd_on && sd_again base && sd_again inside from null && sd_scan && sd_is base inside; }
+sd_case quickfile "apps from files removed and installed again between two scans, from a file and by adb: detached"
+sd_do_quickcard() { sd_on && sd_again one && sd_scan && sd_is one; }
+sd_case quickcard "an app on an SD card removed and installed again from a file between two scans: detached"
+sd_do_quickon() {
+    sd_pd add com.example.inside && sd_on && sd_again inside && sd_scan && sd_is inside &&
+        grep -qx "Still detached: com.example.inside" "$D/out" && sd_logged "com.example.inside " && sd_notes 1
+}
+sd_case quickon "a detached app removed and installed again between two scans: still detached, and said so"
+sd_do_quicktwice() {
+    sd_on && sd_again inside && sd_scan && sd_is inside && sd_pd remove com.example.inside && sd_scan && sd_is &&
+        sd_again inside && sd_scan && sd_is inside
+}
+sd_case quicktwice "an app installed again is detached, re-attached by hand, left alone, and detached when it is installed again once more"
+sd_do_alike() {
+    sd_install inside app app.pro appxpro app2 && sd_on && sd_again app.pro && sd_scan && sd_is app.pro &&
+        sd_again app && sd_scan && sd_is app app.pro
+}
+sd_case alike "apps with names that look alike, one is removed and installed again between two scans: only that one is detached"
+sd_do_together() {
+    sd_install inside shop from com.android.vending && sd_on || return 1
+    sd_again inside && sd_install inside new && sd_change base com.example.store inside && sd_again shop from com.android.vending && sd_scan && sd_is inside new
+}
+sd_case together "an app installed again, a new one, an update and one from the Play Store before the same scan: the first two are detached"
+sd_do_users() {
+    PD_TEST_PM_UID=users
+    export PD_TEST_PM_UID
+    sd_on && sd_again inside && sd_scan && sd_is inside || return 1
+    PD_TEST_PM_UID=turned
+    sd_again base && sd_scan && sd_is base inside
+}
+sd_case users "pm says the ids of two users, an app is removed and installed again between two scans: detached"
+sd_do_storethen() {
+    sd_pd autoskip add com.example.store && sd_on || return 1
+    sd_again base from com.android.vending && sd_again inside from com.example.store && sd_scan && sd_is &&
+        sd_again base && sd_again inside && sd_scan && sd_is base inside
+}
+sd_case storethen "apps installed again by the Play Store and a skipped installer, later from a file, each time between two scans: detached then"
+
+# --- how many at once ---
+
+sd_do_again5() { sd_install inside a b c && sd_on && for a in base inside a b c; do sd_again "$a"; done && sd_scan && sd_is a b base c inside; }
+sd_case again5 "five apps removed and installed again between two scans: all are detached"
+sd_do_again6() {
+    sd_install inside a b c d && sd_on && for a in base inside a b c d; do sd_again "$a"; done && sd_scan && sd_is && sd_logged "skip 6 " &&
+        sd_notes 1 && grep -q '6 new apps were installed at once' "$D/calls" && sd_scan && sd_is && sd_logged "skip 6 " && sd_notes 1
+}
+sd_case again6 "six apps removed and installed again between two scans: none is detached, one notification, also not later"
+sd_do_mixed6() {
+    sd_install inside a && sd_on && for a in base inside a; do sd_again "$a"; done && sd_install inside x y z && sd_scan && sd_is && sd_logged "skip 6 "
+}
+sd_case mixed6 "three new apps and three installed again before the same scan: six at once, none is detached"
+
+# --- the scan cannot finish ---
+
+sd_do_againbusy() {
+    sd_on && sd_again inside && mkdir "$D/data/list.lock" && sd_stopped PD_TEST_FAST=1 && [ -d "$D/data/list.lock" ] &&
+        rmdir "$D/data/list.lock" && sd_scan && sd_is inside
+}
+sd_case againbusy "an app installed again, the list is busy: exit 1, the seen apps stay, the next scan detaches it"
+sd_do_againfull() {
+    awk 'BEGIN { for (i = 1000; i < 3048; i++) print "com.example.f" i }' >"$D/data/detach.list"
+    sd_on && sd_again inside && sd_stopped || return 1
+    sed 1d "$D/data/detach.list" >"$D/list" && cat "$D/list" >"$D/data/detach.list"
+    sd_scan && [ "$(wc -l <"$D/data/detach.list")" = 2048 ] && grep -qx com.example.inside "$D/data/detach.list"
+}
+sd_case againfull "an app installed again, the list is full: exit 1, the seen apps stay, the next scan with room detaches it"
+if (trap '' XFSZ && ulimit -f 0) 2>/dev/null; then
+    sd_do_againspace() { sd_on && sd_again inside && (trap '' XFSZ && ulimit -f 0 && sd_stopped) && sd_scan && sd_is inside; }
+    sd_case againspace "an app installed again, no space left: exit 1, nothing changed, the next scan detaches it"
+else
+    skipped "an app installed again, no space left (no ulimit -f or trap XFSZ)"
+fi
+sd_do_againpm() { sd_on && sd_again inside && sd_stopped PD_TEST_PM_DOWN=1 && sd_stopped PD_TEST_PM_CUT=1 && sd_scan && sd_is inside; }
+sd_case againpm "an app installed again, pm fails or its list is cut: exit 1, nothing changed, the next scan detaches it"
+# sd_held: a scan that stops after it has read the installed apps ($p)
+sd_held() {
+    : >"$D/hold.wait"
+    (
+        PD_TEST_SORT_FLAG=$D/hold
+        export PD_TEST_SORT_FLAG
+        exec env PATH="$SD/bin:$STUBS:$PATH" PD_BB=1 PD_DATA_DIR="$D/data" PD_STORAGE="$D/storage" PD_FS_ROOT="$D/root" PD_PROC="$D/proc" \
+            PD_TEST_PHONE="$D" PD_TEST_UUID="$SD_UUID" "$SH" "$ROOT/module/play-detach" scan >"$D/out" 2>"$D/err"
+    ) &
+    p=$!
+    fo_until [ -e "$D/hold.reached" ]
+}
+sd_do_againwhile() {
+    sd_on && sd_held && sd_again inside || return 1
+    "$REAL_RM" -f "$D/hold.wait"
+    wait "$p" && sd_scan && sd_is inside
+}
+sd_case againwhile "an app removed and installed again while a scan runs: the next scan detaches it"
+sd_do_againended() {
+    sd_on && sd_again inside && sd_held || return 1
+    kill -TERM "$p"
+    "$REAL_RM" -f "$D/hold.wait"
+    wait "$p"
+    [ $? = 1 ] && sd_clean && sd_scan && sd_is inside
+}
+sd_case againended "an app installed again, the scan is ended by a signal: the next scan detaches it"
+# a command the scan uses fails for one scan
+SD_TOOLS="awk cat cut grep mv sed sort tr"
+for f in $SD_TOOLS; do
+    if [ "$f" = grep ]; then failing "again-$f" "$f" "" 2; else failing "again-$f" "$f"; fi
+done
+sd_broken() ( # sd_broken <command>
+    # the stand-ins of Android's commands go on with the real one
+    PD_TEST_PATH=$PATH
+    export PD_TEST_PATH
+    STUBS=$STUBS/again-$1:$STUBS
+    sd_pd scan
+    cat "$D/out" >>"$D/said"
+    :
+)
+sd_do_againtools() {
+    sd_on || return 1
+    for f in $SD_TOOLS; do
+        sd_again inside && sd_broken "$f" && sd_scan && sd_is inside && sd_pd remove com.example.inside && sd_scan && sd_is || return 1
+    done
+}
+sd_case againtools "an app installed again, a command of the scan fails once: it is detached by the next scan at the latest, nothing else is"
+
+# --- autodetach on and off ---
+
+sd_do_againon() { sd_on && sd_again inside && sd_pd autodetach on && sd_scan && sd_is inside; }
+sd_case againon "an app installed again, then autodetach on is given again while it is on: the next scan detaches it"
+sd_do_againoff() {
+    sd_on && sd_pd autodetach off && sd_again inside && sd_pd autodetach on && sd_scan && sd_is && sd_again inside && sd_scan && sd_is inside
+}
+sd_case againoff "an app installed again while autodetach is off is not detached, installed again after it was turned on it is"
+
+# --- the seen apps of an older version ---
+
+sd_do_older() { sd_many && sd_old && sd_scan && sd_is && sd_again m17 && sd_again inside && sd_scan && sd_is inside m17; }
+sd_case older "the seen apps of an older version: the first scan detaches nothing, an app installed again after it is detached"
+sd_do_backolder() { sd_on && sd_old && sd_scan && sd_is && sd_again inside && sd_scan && sd_is inside; }
+sd_case backolder "an older version was used for a while: the first scan after it detaches nothing, an app installed again after that is detached"
+sd_do_olderaway() { sd_old && sd_out && sd_scan && sd_in && sd_scan && sd_is && sd_again one && sd_scan && sd_is one; }
+sd_case olderaway "the seen apps of an older version, the SD card away at the first scan: an app on it installed again later is detached"
+
+# --- the SD card is away and comes back ---
+
+sd_do_shown() { sd_on && sd_out && sd_page new && sd_page old && sd_in && sd_page new && sd_page old && sd_none; }
+sd_case shown "an SD card goes away and comes back: apps_changed of status changes each time, no app is detached"
+sd_do_shownolder() { sd_old && sd_out && sd_scan && sd_in && sd_page new && sd_page old && sd_none; }
+sd_case shownolder "the seen apps of an older version, the SD card away at the first scan: apps_changed changes when it is back"
+# what a power loss leaves: a lock and a part of a temporary file
+sd_loss() {
+    mkdir "$D/data/scan.lock" && head -c 20 "$D/data/seen.list" >"$D/data/seen.list.tmp.77" && touch -d @1000000000 "$D/data/scan.lock"
+}
+sd_do_shownloss() { sd_on && sd_out && sd_scan && sd_loss && sd_in && sd_page new && sd_none; }
+sd_case shownloss "a power loss while the SD card is away: apps_changed changes when it is back, no app is detached"
+sd_do_cardagain() { sd_on && sd_out && sd_scan && sd_in && sd_again one && sd_scan && sd_is one; }
+sd_case cardagain "an app installed again in the moment its SD card is back: detached, the others on the card are not"
+# the id that counts is the one of the last scan that saw the app, not the one the
+# system has for it while the card is away
+sd_do_againout() { sd_on && sd_again one && sd_out && sd_scan && sd_is && sd_in && sd_scan && sd_is one; }
+sd_case againout "an app on an SD card installed again, the card is away at the next scan: detached when the card is back"
+sd_do_awaydump() {
+    PD_TEST_PM_DUMP=$1
+    export PD_TEST_PM_DUMP
+    sd_on && sd_out && sd_again inside && sd_scan && sd_is inside && sd_in && sd_scan && sd_is inside
+}
+sd_do_awayempty() { sd_do_awaydump empty; }
+sd_case awayempty "an app installed again while the SD card is away and the system's dump is empty: only that app is detached"
+sd_do_awaycut() { sd_do_awaydump cut; }
+sd_case awaycut "an app installed again while the SD card is away and the system's dump is cut off: only that app is detached"
+sd_do_dumpgone() {
+    PD_TEST_PM_DUMP=empty
+    export PD_TEST_PM_DUMP
+    sd_on && sd_remove inside && sd_scan && sd_is || return 1
+    unset PD_TEST_PM_DUMP
+    sd_install inside inside && sd_scan && sd_is inside
+}
+sd_case dumpgone "an app removed while the system's dump is empty and installed again from a file: detached"
+
+# --- what stays: not a new app ---
+
+sd_do_update() {
+    sd_install inside shop from com.android.vending && sd_on && sd_change shop com.android.vending inside && sd_scan &&
+        sd_change shop "$SD_FILE" inside && sd_change base com.android.vending inside && sd_change one null card && sd_scan &&
+        sd_change base "$SD_FILE" inside && sd_scan && sd_none && sd_notes 0
+}
+sd_case update "apps updated in place, by the same installer or another: not detached"
+sd_do_storeagain() {
+    sd_pd autoskip add com.example.store && sd_on || return 1
+    sd_again base from com.android.vending && sd_again inside from com.example.store && sd_again one from com.miui.backup && sd_scan && sd_none || return 1
+    for a in "base inside" "inside inside" "one card"; do sd_change "${a% *}" "$SD_FILE" "${a#* }"; done
+    sd_scan && sd_none && sd_notes 0
+}
+sd_case storeagain "apps installed again by the Play Store, a backup app and a skipped installer, then updated from a file: not detached"
+sd_do_order() {
+    seen_is() { [ "$(stat -c '%i %Y' "$D/data/seen.list")" = "$id" ]; }
+    PD_TEST_PM_UID=users
+    export PD_TEST_PM_UID
+    sd_on && sd_age && id=$(stat -c '%i %Y' "$D/data/seen.list") && sd_scan && seen_is || return 1
+    PD_TEST_PM_UID=turned PD_TEST_PM_TURNED=1
+    export PD_TEST_PM_TURNED
+    sd_scan && seen_is && sd_change base com.android.vending inside && sd_scan && seen_is || return 1
+    sd_out && sd_scan && sd_age && id=$(stat -c '%i %Y' "$D/data/seen.list") && sd_scan && seen_is && sd_none
+}
+sd_case order "scans with nothing new, pm says the apps and the ids of the users in another order: the seen apps are not written"
+sd_do_useronly() {
+    for u in users turned other "" other users; do
+        PD_TEST_PM_UID=$u
+        export PD_TEST_PM_UID
+        [ -e "$D/data/auto-detach" ] || sd_on || return 1
+        sd_scan && sd_none || return 1
+    done
+}
+sd_case useronly "apps that get or lose a second user: not detached"
+sd_do_noids() {
+    PD_TEST_PM_UID=none
+    export PD_TEST_PM_UID
+    sd_on && sd_scan && sd_none && [ "$(cat "$D/data/seen.list")" = "com.example.base
+com.example.inside
+com.example.one
+com.example.two" ] && sd_install inside new && sd_scan && sd_is new
+}
+sd_case noids "pm says no ids: the seen apps are names only, a new app is detached, the others are not"
+# cut of busybox up to 1.37 ends a line with a space when its last field is missing
+sd_do_oldcut() {
+    mkdir "$D/oldcut" && cat >"$D/oldcut/cut" <<EOF || return 1
+#!/bin/sh
+case " \$* " in *" -f1,3- "*) exec sed 's/^\([^ ]*\) [^ ]*\$/\1 /;s/^\([^ ]*\) [^ ]* /\1 /' ;; esac
+exec $(command -v cut) "\$@"
+EOF
+    chmod 755 "$D/oldcut/cut"
+    [ "$(echo "a b" | "$D/oldcut/cut" -d' ' -f1,3-)$(echo "a b 1 c" | "$D/oldcut/cut" -d' ' -f1,3-)" = "a a 1 c" ] || return 1
+    PATH=$D/oldcut:$PATH
+    sd_do_noids
+}
+sd_case oldcut "the same with the cut of an older busybox"
+sd_do_idslost() {
+    sd_on || return 1
+    PD_TEST_PM_UID=none
+    export PD_TEST_PM_UID
+    sd_scan && sd_none || return 1
+    unset PD_TEST_PM_UID
+    sd_scan && sd_scan && sd_none
+}
+sd_case idslost "pm says no ids at one scan and then again: no app is detached"
+sd_do_oneoff() {
+    sd_on && sd_pd autodetach off && sd_again inside && sd_scan && sd_pd autodetach on && sd_scan && sd_none && sd_pd autodetach off &&
+        sd_again base && sd_pd autodetach on && sd_scan && sd_none
+}
+sd_case oneoff "apps installed again while autodetach is off, with a scan meanwhile and without: not detached after it is turned on"
+sd_do_toolsquiet() {
+    sd_on && sd_out && sd_scan || return 1
+    for f in $SD_TOOLS; do sd_broken "$f" && sd_scan && sd_none || return 1; done
+    sd_in
+    for f in $SD_TOOLS; do sd_broken "$f" && sd_scan && sd_none || return 1; done
+}
+sd_case toolsquiet "nothing new, an SD card away and back, a command of the scan fails once: no app is detached"
+
+# --- what stays: the file of the seen apps ---
+
+sd_do_oldmany() {
+    sd_many && sd_old && sd_scan && sd_scan && sd_none && [ "$(sd_names)" = "$(sed -n 's/^\(com\.example\.[^ ]*\) .*/\1/p' "$D/apps" | "$REAL_SORT")" ] &&
+        sd_install inside new && sd_scan && sd_is new
+}
+sd_case oldmany "the seen apps of an older version, many apps: none is detached, a new app is"
+# an older version looks for the whole line that is the name, and saves names only
+sd_do_oldreads() {
+    sd_on && sd_out && sd_scan || return 1
+    for a in base inside one two; do grep -qxF "com.example.$a" "$D/data/seen.list" || return 1; done
+    sd_in && sd_old && sd_scan && sd_none
+}
+sd_case oldreads "an older version finds each app among the seen apps, one on an SD card that is away too, and what it saves detaches nothing"
+sd_do_emptied() { sd_on && : >"$D/data/seen.list" && sd_scan && sd_is base inside one two; }
+sd_case emptied "the file of the seen apps emptied by hand: all the apps from files are new"
+sd_do_deleted() { sd_on && "$REAL_RM" "$D/data/seen.list" && sd_scan && sd_none && sd_install inside new && sd_scan && sd_is new; }
+sd_case deleted "the file of the seen apps deleted by hand: no app is detached, a new one later is"
+sd_do_cutout() {
+    sd_on && grep -v '^com\.example\.inside' "$D/data/seen.list" >"$D/list" && cat "$D/list" >"$D/data/seen.list" && sd_scan && sd_is inside
+}
+sd_case cutout "one app taken out of the file of the seen apps by hand: only that app is new"
+sd_do_noend() { sd_on && printf %s "$(cat "$D/data/seen.list")" >"$D/list" && cat "$D/list" >"$D/data/seen.list" && sd_scan && sd_none; }
+sd_case noend "the file of the seen apps without the end of its last line: no app is detached"
+
+# --- what stays: the SD card ---
+
+sd_do_movedin() { sd_on && sd_out && sd_scan && sd_in && sd_change one "$SD_FILE" inside && sd_scan && sd_none && sd_out && sd_scan && sd_none; }
+sd_case movedin "an app moved from an SD card to the inside when the card is back: not detached"
+sd_do_cardloss() {
+    sd_on && cp "$D/data/seen.list" "$D/seen" && sd_out && sd_scan && sd_loss && sd_in && sd_scan && sd_none || return 1
+    # the last change of the seen apps did not reach the storage
+    cat "$D/seen" >"$D/data/seen.list" && sd_scan && sd_none
+}
+sd_case cardloss "a power loss while the SD card is away: no app is detached when it is back"
+# sd_dumps <empty|cut>: the dump is like that when the card goes, while it is away
+# and when it comes back
+sd_dumps() {
+    sd_on && sd_out || return 1
+    for how in "$1" "" "$1"; do
+        PD_TEST_PM_DUMP=$how
+        export PD_TEST_PM_DUMP
+        sd_scan || return 1
+    done
+    sd_in && sd_scan && sd_none || return 1
+    sd_out && sd_scan && sd_in && PD_TEST_PM_DUMP= && sd_scan && sd_none
+}
+sd_do_dumpempty() { sd_dumps empty; }
+sd_case dumpempty "the system's dump is empty while the SD card is away or comes back: no app is detached"
+sd_do_dumpcut() { sd_dumps cut; }
+sd_case dumpcut "the system's dump is cut off while the SD card is away or comes back: no app is detached"
+
+while read -r p n; do
+    check "$n" case_right "$p" "$SD"
+done <"$SD/cases"
+"$REAL_RM" -rf "$SD"
