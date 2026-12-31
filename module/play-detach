@@ -45,6 +45,7 @@ PROC=${PD_PROC:-/proc} # /proc, a fake one in the tests
 # Byte order mark a PC editor can put at the start of a file. The bytes
 # themselves: the sed of busybox and toybox knows no \xEF.
 BOM=$(printf '\357\273\277')
+CR=$(printf '\r')
 
 die() {
     echo "Error: $*" >&2
@@ -782,10 +783,10 @@ user_apps() {
     [ -z "$ua" ]
 }
 
-# Prints the auto-skip list without a byte order mark. Returns 1 when cat or
-# sed fail.
+# Prints the auto-skip list without a byte order mark and the CRs of Windows
+# line ends. Returns 1 when cat or sed fail.
 read_skip() {
-    { rd=$({ { cat "$SKIP_FILE" || echo cat >&3; } | { sed "1s/^$BOM//" || echo sed >&3; } >&4; } 3>&1); } 4>&1
+    { rd=$({ { cat "$SKIP_FILE" || echo cat >&3; } | { sed -e "1s/^$BOM//" -e "s/$CR\$//" || echo sed >&3; } >&4; } 3>&1); } 4>&1
     [ -z "$rd" ]
 }
 
@@ -823,7 +824,7 @@ scan_apps() {
                 IFS=$old_ifs
                 return 1
             }
-            case "$skip" in *" $inst "*) continue ;; esac
+            case "$skip" in *" $inst "* | *" $inst$CR "*) continue ;; esac
             n=$((n + 1))
             # Removed and installed again while still on the list: it stays
             # detached, only reported
