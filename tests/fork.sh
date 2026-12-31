@@ -2346,6 +2346,12 @@ bk_restored "a backup with a name added by hand without a line end: no warning" 
 bk_restored "a backup of nine apps with a tenth added by hand: no warning" "$F" "$(bk_names 10)" quiet
 { bk_line 3 && printf '\n%s' "$abc"; } >"$F"
 bk_restored "a backup with all names whose last line end is gone" "$F" "$abc"
+check "restore of a backup with all names whose last line end is gone: a warning names the last one" grep -q '^Warning: .*com\.example\.c$' "$C/err"
+{ bk_line 1 && printf '\ncom.example.sing'; } >"$F"
+bk_restored "a backup of one app cut off inside its name" "$F" com.example.sing
+check "restore of a backup of one app cut off inside its name: a warning names it" grep -q '^Warning: .*com\.example\.sing$' "$C/err"
+{ bk_line 3 && printf '\n%s\n  ' "$abc"; } >"$F"
+bk_restored "a whole backup with spaces after its last line: no warning" "$F" "$abc" quiet
 { bk_line 3 && printf '\ncom.example.a\ncom.example.b\ncom.example.b\n'; } >"$F"
 bk_restored "a backup with a name twice" "$F" "com.example.a
 com.example.b"
