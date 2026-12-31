@@ -5526,7 +5526,8 @@ sw_case_on() {
     sw_until 60 sw_more scan 3
     sw_is "watcher, an app installed: a scan and one more" [ "$(sw_calls)" = "scan check scan scan scan " ]
 }
-sw_data() { ls -l "$W/data"; cat "$W/data/status"; }
+# without the pipe of the events: each event gives it a new time
+sw_data() { ls -l "$W/data" | grep -v 'events\.fifo$'; cat "$W/data/status"; }
 sw_case_off() {
     sw_scanned && sw_until 200 sw_more check 0 && sw_off && sw_pause 20
     n=$(sw_lines calls)
