@@ -219,11 +219,12 @@ AUTH_H="$AUTH_DIR/header"
 (umask 077; printf 'Authorization: token %s\n' "$RELEASE_TOKEN" > "$AUTH_H")
 auth() { printf 'Authorization: token %s' "$RELEASE_TOKEN"; }
 # ask <file> <curl arguments>: a read, its answer in <file>, its HTTP status on stdout. No answer, a
-# broken one or a 5xx (the forge restarts) is asked again with growing pauses, no more once a minute
-# has passed. Not curl's --retry: it leaves the bad answer on stdout in front of the good one, does
-# not repeat a reset connection or every 5xx, and repeats 408 and 429
+# broken one or a 5xx (the forge restarts) is asked again with growing pauses, no more once two
+# minutes have passed (four tries at a host that is down). Not curl's --retry: it leaves the bad
+# answer on stdout in front of the good one, does not repeat a reset connection or every 5xx, and
+# repeats 408 and 429
 ask() {
-    local f="$1" code rc pause=1 end=$((SECONDS + 60)); shift
+    local f="$1" code rc pause=1 end=$((SECONDS + 120)); shift
     while :; do
         rc=0
         : > "$f" || return
