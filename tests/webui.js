@@ -3560,6 +3560,91 @@ async function pageRows() {
     await p.wait(20000);
     return alike(["User apps", p.names(), "alpha beta delta gamma fresh"], ["marked", [ALPHA, BETA, GAMMA, DELTA, FRESH].some(p.ghost), false], ["tries one right after the other", gaps(pmCalls(p, m)).filter((g) => g < 2500).length, 0], ["messages", [...said].join(), ""]);
   });
+
+  // --- the status when the list has a time in the future ----------------------------
+  // The list was changed while the clock was ahead, then the clock was set right. The
+  // status comes from the real play-detach at each look: nothing is remembered between
+  // two looks, and the time of the page goes on.
+  const AHEAD = 30 * 86400;
+  // the page with ALPHA detached; list, report: seconds from now, report null = none;
+  // runs: a Play Store that started a moment ago runs
+  const aheadPage = async (list, report, runs) => {
+    const p = await openPage({ list: [ALPHA] });
+    const now = () => Math.floor(p.clock.now / 1000);
+    const pidof = path.join(phone.dir, "bin/pidof");
+    const store = runs ? cp.spawn("sleep", ["60"], { stdio: "ignore" }) : null;
+    p.answer(LOOK, (cmd) => {
+      phone.known.clear();
+      fs.writeFileSync(pidof, `#!/bin/sh\n${store ? `echo ${store.pid}` : "exit 1"}\n`, { mode: 0o755 });
+      const r = phone.run(cmd);
+      fs.writeFileSync(pidof, "#!/bin/sh\nexit 1\n", { mode: 0o755 });
+      return r;
+    });
+    p.listTime = (sec) => { phone.files = { ...phone.files, "data/detach.list": { ...phone.files["data/detach.list"], time: now() + sec } }; };
+    p.report = (sec) => {
+      phone.put("status", `loaded=${now() + sec} packages=1\n`);
+      phone.put("hook", `hook=ok api=36 at=${now() + sec}\n`);
+    };
+    p.line = () => [p.$("status-text").textContent, p.$("status").dataset.state].join();
+    p.end = () => store && store.kill();
+    p.listTime(list);
+    if (report === null) ["status", "hook"].forEach((f) => phone.drop(f));
+    else p.report(report);
+    await p.wait(4000);
+    return p;
+  };
+  const [AH_OK, AH_WAITS] = ["Active in Play Store - 1 app detached,ok", "1 app detached - applies when the Play Store opens,warn"];
+  const AH_LOST = "Not working: Zygisk did not load the module in the Play Store,error";
+  await pageRow("page: the list has a time ahead, the Play Store started since: active, also at the next looks and in Status and settings", async () => {
+    const seen = [];
+    for (const ahead of [3600, AHEAD]) {
+      const p = await aheadPage(ahead, 0);
+      const first = p.line();
+      await p.wait(10000);
+      await openSheet(p);
+      seen.push(first, p.line(), p.$("check").dataset.state);
+    }
+    return alike(["the status line", seen.join(" | "), [AH_OK, AH_OK, "ok", AH_OK, AH_OK, "ok"].join(" | ")]);
+  });
+  await pageRow("page: the list has a time ahead, the Play Store runs without the module: not working", async () => {
+    const seen = [];
+    for (const report of [-1800, null]) {
+      const p = await aheadPage(AHEAD, report, true);
+      seen.push(p.line());
+      p.end();
+    }
+    return alike(["the status line", seen.join(" | "), [AH_LOST, AH_LOST].join(" | ")]);
+  });
+  await pageRow("page: the list was just changed, its time two seconds ahead: it applies when the Play Store opens, active after its start", async () => {
+    const p = await aheadPage(-120, -60);
+    p.listTime(2);
+    p.show(true); // it looks at once
+    await p.wait(500);
+    const first = p.line();
+    await p.wait(6000);
+    const later = p.line();
+    p.report(0);
+    await p.wait(4000);
+    return alike(["at first", first, AH_WAITS], ["later", later, AH_WAITS], ["after the start", p.line(), AH_OK]);
+  });
+  await pageRow("page: the list and the last report have times ahead: the later one counts", async () => {
+    const p = await aheadPage(AHEAD, AHEAD + 60);
+    const started = p.line();
+    p.listTime(AHEAD + 120);
+    await p.wait(4000);
+    return alike(["the report is later", started, AH_OK], ["the list is later", p.line(), AH_WAITS]);
+  });
+  await pageRow("page: the list has a time ahead: it is not read again at each look, a change with the same number of apps is shown", async () => {
+    const p = await aheadPage(AHEAD, 0);
+    await p.wait(4000);
+    const m = p.mark();
+    await p.wait(12000);
+    const again = reads(p.since(m));
+    phone.cli(`set ${BETA}`);
+    p.listTime(AHEAD + 60);
+    await p.wait(4000);
+    return alike(["readings of the list", again, 0], ["the switches", states(p), "off,on,off"]);
+  });
 }
 
 main().then(
