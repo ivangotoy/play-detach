@@ -432,7 +432,10 @@ bool installHook(zygisk::Api* api, JNIEnv* env) {
 
     api->pltHookRegister(dev, inode, kTransactSym, reinterpret_cast<void*>(transactHook),
                          reinterpret_cast<void**>(&g_transactOrig));
-    if (!api->pltHookCommit() || !g_transactOrig) {
+    // The answer is for the waiting hooks of all modules: false can come with
+    // this hook in place, and unloading the library then crashes the Play Store
+    api->pltHookCommit();
+    if (!g_transactOrig) {
         LOGE("PLT hook on IPCThreadState::transact failed");
         return false;
     }

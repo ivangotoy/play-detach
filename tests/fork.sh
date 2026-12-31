@@ -5526,9 +5526,10 @@ sw_case_on() {
     sw_until 60 sw_more scan 3
     sw_is "watcher, an app installed: a scan and one more" [ "$(sw_calls)" = "scan check scan scan scan " ]
 }
-sw_data() { ls -l "$W/data"; cat "$W/data/status"; }
+# without the pipe of the events: each event gives it a new time
+sw_data() { ls -l "$W/data" | grep -v 'events\.fifo$'; cat "$W/data/status"; }
 sw_case_off() {
-    sw_scanned && sw_off && sw_pause 5
+    sw_scanned && sw_until 200 sw_more check 0 && sw_off && sw_pause 20
     n=$(sw_lines calls)
     sw_install second
     sw_store_starts 1700000000
@@ -5543,10 +5544,10 @@ sw_case_off() {
     n=$(sw_count scan)
     sw_on
     sw_install third
-    sw_is "watcher, an app installed in the moment the module is switched on: a scan soon" sw_until 60 sw_more scan "$n"
+    sw_is "watcher, an app installed in the moment the module is switched on: a scan soon" sw_until 200 sw_more scan "$n"
     n=$(sw_count check)
     sw_store_starts 1700000100
-    sw_is "watcher, the Play Store starts after the module was switched on again: the self-check runs" sw_until 60 sw_more check "$n"
+    sw_is "watcher, the Play Store starts after the module was switched on again: the self-check runs" sw_until 200 sw_more check "$n"
 }
 sw_case_remove() {
     sw_scanned && sw_off remove && sw_pause 5
@@ -5844,3 +5845,991 @@ STUB
 else
     skipped "build.sh OUT_DIR (needs bash and zip)"
 fi
+
+# ---------------------------------------------------------------------------
+# Locks left by an ended command while the clock was ahead, a hook that was
+# undone while the phone's logging is off, "autodetach on" and "autobackup on"
+# given again or in the same moment as something else.
+#
+# How far ahead a lock is "left over": as far as an old one, by the same number
+# of seconds (30 for the list, 120 for a scan). A command that runs makes its
+# lock with the time of now, so its lock is ahead only when the clock was set
+# back meanwhile. The network time does that by some seconds after a boot, and
+# such a lock is never taken over. The rows ask for less than that number: a
+# lock 10 s ahead is kept, one 5 minutes ahead is taken over.
+#
+# Each case has its own folder, and all of them run at the same time: some of
+# them wait for a lock.
+# ---------------------------------------------------------------------------
+
+CM=$WORK/same-moment
+mkdir -p "$CM/bin" "$CM/fail-tr"
+# (sleep is built into mksh: the program is looked for in the folders of PATH)
+CM_SLEEP=$(IFS=:; for d in $PATH; do [ ! -x "$d/sleep" ] || { echo "$d/sleep"; break; }; done)
+# notes each wait for a lock; with CM_FAST it takes a tenth of the time, for a
+# command that waits for a lock nobody gives back
+cat >"$CM/bin/sleep" <<EOF
+#!/bin/sh
+[ "\$1" = 0.1 ] || exec $CM_SLEEP "\$@"
+echo >>"\$CM_CASE/waits"
+[ -z "\$CM_FAST" ] || set -- 0.01
+exec $CM_SLEEP "\$@"
+EOF
+# CM_NOW: the clock stands at that second
+cat >"$CM/bin/date" <<EOF
+#!/bin/sh
+[ -z "\$CM_NOW" ] || [ "\$*" != +%s ] || { echo "\$CM_NOW"; exit 0; }
+exec $(command -v date) "\$@"
+EOF
+# logcat -d: the lines in the file log. With logging off it finds none, prints
+# nothing and ends with 0; without the log service it ends with 1
+cat >"$CM/bin/logcat" <<'EOF'
+#!/bin/sh
+echo "logcat $*" >>"$CM_CASE/calls"
+[ ! -e "$CM_CASE/no-logd" ] || { echo "logcat: Unexpected EOF!" >&2; exit 1; }
+[ ! -s "$CM_CASE/log" ] || { echo "--------- beginning of main"; cat "$CM_CASE/log"; }
+exit 0
+EOF
+for c in su cmd am; do
+    printf '#!/bin/sh\necho "%s $*" >>"$CM_CASE/calls"\n' "$c" >"$CM/bin/$c"
+done
+printf '#!/bin/sh\nexit 1\n' >"$CM/bin/pidof"
+cat >"$CM/bin/dumpsys" <<'EOF'
+#!/bin/sh
+echo "    versionCode=84021 minSdk=29 targetSdk=35"
+echo "    versionName=44.1.20-31"
+echo "    userId=10123"
+EOF
+printf '#!/bin/sh\ncat >/dev/null\nexit 1\n' >"$CM/fail-tr/tr"
+# mkdir that, the first time a waiter makes the takeover folder of a lock,
+# lets another waiter be faster: the old lock is gone, and that one holds a new
+# one for half a second. In "between": was it still there at the end of that
+cat >"$CM/bin/mkdir" <<EOF
+#!/bin/sh
+case "\$CM_SWAP \$*" in "1 "*.lock.takeover.*)
+    if [ ! -e "\$CM_CASE/swapped" ]; then
+        : >"\$CM_CASE/swapped"
+        for a; do :; done
+        l=\${a%%.takeover.*}
+        $REAL_RMDIR "\$l"
+        $REAL_MKDIR "\$l"
+        id=\$(stat -c %i.%Y "\$l")
+        (
+            $CM_SLEEP 0.5
+            if [ "\$(stat -c %i.%Y "\$l" 2>/dev/null)" = "\$id" ]; then echo kept; else echo lost; fi >"\$CM_CASE/between"
+            $REAL_RMDIR "\$l"
+        ) >/dev/null 2>&1 &
+    fi ;;
+esac
+exec "$STUBS/mkdir" "\$@"
+EOF
+# rm and rmdir that, with CM_NEXT, let another command make the list lock the
+# moment it is given back (once, noted in "next")
+for c in rm rmdir; do
+    cat >"$CM/bin/$c" <<EOF
+#!/bin/sh
+"$STUBS/$c" "\$@"
+r=\$?
+if [ -n "\$CM_NEXT" ] && [ ! -e "\$CM_CASE/next" ]; then
+    for a; do case "\$a" in */list.lock)
+        [ -e "\$a" ] || { $REAL_MKDIR "\$a" && : >"\$CM_CASE/next"; } ;;
+    esac; done
+fi
+exit \$r
+EOF
+done
+"$REAL_CHMOD" 755 "$CM/bin"/* "$CM/fail-tr/tr"
+
+# cm_pd [VAR=value...] <command...>: play-detach for the case in $D; output in
+# $D/out, error output in $D/err (CM_OUT=<name>: $D/<name>.out and .err).
+# cm_exec the same in place of the shell: "cm_exec ... &", then $! is the command
+cm_exec() {
+    CM_OUT=
+    while :; do case "$1" in [A-Z]*=*) export "$1"; shift ;; *) break ;; esac; done
+    PATH="${CM_PATH:+$CM_PATH:}$CM/bin:$STUBS:$PATH" PD_BB=1 PD_DATA_DIR=$D/data PD_STORAGE=$D/storage PD_FS_ROOT=$D/root \
+        PD_TEST_PM=$D/pm.txt PD_PROC=${CM_PROC:-$D/memory/none} CM_CASE=$D
+    export PATH PD_BB PD_DATA_DIR PD_STORAGE PD_FS_ROOT PD_TEST_PM PD_PROC CM_CASE
+    exec "$SH" "$ROOT/module/play-detach" "$@" >"$D/${CM_OUT:+$CM_OUT.}out" 2>"$D/${CM_OUT:+$CM_OUT.}err"
+}
+cm_pd() { (cm_exec "$@"); }
+cm_apps() { for a; do echo "package:com.example.$a  installer=com.google.android.packageinstaller"; done >"$D/pm.txt"; }
+cm_list() { tr '\n' ' ' <"$D/data/detach.list" 2>/dev/null; }
+cm_has() { grep -qx "com.example.$1" "$D/data/detach.list" 2>/dev/null; }
+cm_backup() { grep -v '^#' "$D/storage/Play-Detach/play-detach-auto.txt" 2>/dev/null | tr '\n' ' '; }
+cm_out() { grep -qxF -- "$1" "$D/out"; }
+cm_clean() { [ -z "$(ls -A "$D/data" | grep -e lock -e '\.tmp\.')" ] && [ -z "$(ls -A "$D/storage/Play-Detach" | grep '^\.')" ]; }
+# cm_wait <tenths of a second> <command...>: until it is true, that long at most
+cm_wait() {
+    i=$1
+    shift
+    until "$@"; do
+        [ "$i" -gt 0 ] || return 1
+        sleep 0.1
+        i=$((i - 1))
+    done
+}
+cm_ended() { ! kill -0 "$1" 2>/dev/null; }
+# cm_there <flag> <pid>: that command stopped at the flag, or it ended
+cm_there() { [ -e "$1.reached" ] || cm_ended "$2"; }
+# cm_time <seconds from now> <path>
+cm_time() { touch -d "@$(($(date +%s) + $1))" "$2"; }
+cm_id() { stat -c %i.%Y "$1" 2>/dev/null; }
+# cm_lock <list|scan|skip> <seconds from now>: a lock whose command was killed
+cm_lock() {
+    L=$D/data/$1.lock
+    mkdir "$L"
+    cm_time "$2" "$L"
+}
+# cm_case <case> <name of the row>: runs cm_do_<case>
+cm_case() {
+    (
+        D=$CM/case-$1
+        mkdir -p "$D/data" "$D/storage/Download" "$D/storage/Play-Detach" "$D/memory/none" "$D/root"
+        : >"$D/calls"
+        cm_apps old
+        "cm_do_$1"
+    ) </dev/null >/dev/null 2>&1 &
+    echo "$! $2" >>"$CM/cases"
+}
+
+# --- a lock from the future ---
+
+cm_add_ahead() { cm_lock list "$1" && cm_pd CM_FAST=1 add com.example.a && cm_out "Detached: com.example.a" && cm_has a && cm_clean; }
+cm_do_ahead5m() { cm_add_ahead 300; }
+cm_case ahead5m "a list lock left while the clock was 5 minutes ahead: the next add takes it over"
+cm_do_ahead1h() { cm_add_ahead 3600; }
+cm_case ahead1h "a list lock left while the clock was an hour ahead: the next add takes it over"
+cm_do_ahead30d() { cm_add_ahead 2592000; }
+cm_case ahead30d "a list lock left while the clock was 30 days ahead: the next add takes it over"
+cm_do_killed() {
+    cm_pd add com.example.old || return 1
+    : >"$D/h.wait"
+    cm_exec PD_TEST_SORT_FLAG="$D/h" CM_OUT=held add com.example.lost &
+    p=$!
+    cm_wait 100 [ -s "$D/h.reached" ] || return 1
+    kill -9 "$p" "$(cat "$D/h.reached")"
+    wait "$p"
+    [ -d "$D/data/list.lock" ] || return 1
+    cm_time 3600 "$D/data/list.lock"
+    cm_pd CM_FAST=1 add com.example.new && [ "$(cm_list)" = "com.example.new com.example.old " ] && [ ! -e "$D/data/list.lock" ]
+}
+cm_case killed "a change is killed, then the clock is set back an hour: the next change works, the list is whole"
+cm_do_aheadscan() { cm_lock scan 3600 && cm_pd scan && grep -q '^Scan done' "$D/out" && [ -s "$D/data/seen.list" ] && cm_clean; }
+cm_case aheadscan "a scan lock left while the clock was an hour ahead: the next scan takes it over"
+cm_do_aheadscan5m() { cm_lock scan 300 && cm_pd scan && grep -q '^Scan done' "$D/out" && cm_clean; }
+cm_case aheadscan5m "a scan lock left while the clock was 5 minutes ahead: the next scan takes it over"
+cm_do_aheadon() { cm_lock scan 3600 && cm_pd CM_FAST=1 autodetach on && cm_out "Auto-detach: on" && [ -e "$D/data/auto-detach" ] && cm_clean; }
+cm_case aheadon "a scan lock left while the clock was an hour ahead: autodetach on works"
+cm_do_aheadlog() {
+    echo "1700000000 com.example.a" >"$D/data/auto.log"
+    cm_lock scan 3600 && cm_pd CM_FAST=1 autolog clear && [ ! -s "$D/data/auto.log" ] && cm_clean
+}
+cm_case aheadlog "a scan lock left while the clock was an hour ahead: autolog clear works"
+cm_do_aheadskip() { cm_lock skip 3600 && cm_pd CM_FAST=1 autoskip add com.example.store && [ "$(cat "$D/data/auto-skip")" = com.example.store ] && cm_clean; }
+cm_case aheadskip "a lock of the auto-skip list left while the clock was an hour ahead: autoskip add works"
+cm_do_aheadclear() {
+    cm_pd add com.example.a && [ -s "$D/data/history.log" ] || return 1
+    cm_lock list 3600 && cm_pd CM_FAST=1 history clear && [ ! -s "$D/data/history.log" ] && cm_has a && cm_clean
+}
+cm_case aheadclear "a list lock left while the clock was an hour ahead: history clear works"
+cm_do_aheadboth() {
+    cm_pd autodetach on || return 1
+    cm_apps old new
+    cm_lock scan 3600 && cm_lock list 3600 && cm_pd CM_FAST=1 scan && [ "$(cm_list)" = "com.example.new " ] && cm_clean
+}
+cm_case aheadboth "both locks left while the clock was an hour ahead: a scan detaches the new app"
+cm_history() { awk 'BEGIN { for (i = 1; i <= 201; i++) print 1700000000 + i " detach user com.example.a" }' >"$D/data/history.log"; }
+cm_cut() { [ "$(wc -l <"$D/data/history.log")" = "$1" ]; }
+cm_do_aheadtrim() { cm_history && cm_lock list 3600 && cm_pd scan && cm_cut 200 && cm_clean; }
+cm_case aheadtrim "a list lock left while the clock was an hour ahead: a scan cuts a long history again"
+
+# the takeover folder a waiter left that was killed as well
+cm_do_takeover() {
+    cm_lock scan -3600
+    g=$L.takeover.$(cm_id "$L")
+    mkdir "$g" && cm_time 3600 "$g"
+    cm_pd scan && grep -q '^Scan done' "$D/out" && cm_clean
+}
+cm_case takeover "an old lock and its takeover folder from an hour ahead: the next command takes the lock over"
+cm_do_takeovernew() {
+    cm_lock scan 3600
+    g=$L.takeover.$(cm_id "$L")
+    mkdir "$g" && cm_time 3610 "$g"
+    cm_pd scan && grep -q '^Scan done' "$D/out" && cm_clean
+}
+cm_case takeovernew "a lock and its takeover folder, both from an hour ahead: the next command takes the lock over"
+cm_do_takeovertwo() {
+    cm_lock list 3600
+    g=$L.takeover.$(cm_id "$L")
+    mkdir -p "$g/x" && cm_time 3620 "$g/x" && cm_time 3610 "$g"
+    cm_pd CM_FAST=1 add com.example.a && cm_has a && cm_clean
+}
+cm_case takeovertwo "a lock from an hour ahead, two waiters killed in their takeover: the next command takes the lock over"
+
+# b stops where it would remove that folder (alone, or with the left lock), a
+# comes meanwhile and stops where it would remove the lock (if it gets that
+# far); b goes on and stops while it holds the lock, then a goes on
+cm_do_takeoverrace() {
+    cm_lock list -3600
+    g=$L.takeover.$(cm_id "$L")
+    mkdir "$g" && cm_time 3600 "$g"
+    for f in a b held; do : >"$D/$f.wait"; done
+    cm_exec CM_OUT=b PD_TEST_RM_BLOCK="$g" PD_TEST_RM_FLAG="$D/b" PD_TEST_RMDIR_BLOCK="$g" PD_TEST_RMDIR_FLAG="$D/b" \
+        PD_TEST_SORT_FLAG="$D/held" add com.example.b &
+    b=$!
+    cm_wait 50 cm_there "$D/b" "$b"
+    cm_exec CM_OUT=a PD_TEST_RM_BLOCK="$L" PD_TEST_RM_FLAG="$D/a" add com.example.a &
+    a=$!
+    cm_wait 30 cm_there "$D/a" "$a"
+    # a that waits must not stop later
+    [ -e "$D/a.reached" ] || "$REAL_RM" -f "$D/a.wait"
+    "$REAL_RM" -f "$D/b.wait"
+    cm_wait 50 cm_there "$D/held" "$b"
+    id=$(cm_id "$L")
+    "$REAL_RM" -f "$D/a.wait"
+    # (one that removed the lock ends, one that waits for it does not)
+    if [ -e "$D/a.reached" ]; then cm_wait 100 cm_ended "$a"; else sleep 0.3; fi
+    r=0
+    [ -n "$id" ] && [ "$(cm_id "$L")" = "$id" ] || r=1
+    "$REAL_RM" -f "$D/held.wait"
+    wait "$a" || r=1
+    wait "$b" || r=1
+    [ "$r" = 0 ] && [ "$(cm_list)" = "com.example.a com.example.b " ] && cm_clean
+}
+cm_case takeoverrace "an old lock and its takeover folder from an hour ahead, two waiters: one takes the lock over, the other does not remove its new lock"
+
+# two waiters: b stops where it would remove the left lock, a comes meanwhile
+# and stops while it holds the lock (if it gets it), then b goes on
+cm_two() {
+    cm_lock list "$1"
+    : >"$D/a.wait"
+    : >"$D/b.wait"
+    cm_exec CM_OUT=b PD_TEST_RM_BLOCK="$L" PD_TEST_RM_FLAG="$D/b" add com.example.b &
+    b=$!
+    cm_wait 20 cm_there "$D/b" "$b"
+    cm_exec CM_OUT=a PD_TEST_SORT_FLAG="$D/a" add com.example.a &
+    a=$!
+    cm_wait 10 cm_there "$D/a" "$a"
+    # a that waits must not stop later, b would wait for it
+    [ -e "$D/a.reached" ] || "$REAL_RM" -f "$D/a.wait"
+    "$REAL_RM" -f "$D/b.wait"
+    [ ! -e "$D/a.reached" ] || sleep 0.5
+    "$REAL_RM" -f "$D/a.wait"
+    wait "$a"
+    ra=$?
+    wait "$b"
+    rb=$?
+    [ "$ra$rb" = 00 ] && [ "$(cm_list)" = "com.example.a com.example.b " ] && cm_clean
+}
+cm_do_twoahead() { cm_two 3600; }
+cm_case twoahead "a list lock from an hour ahead, two waiters: one takes it over, no change is lost"
+cm_do_manyahead() {
+    cm_lock list 3600
+    p=
+    for n in 1 2 3 4 5; do
+        cm_exec CM_OUT=$n add com.example.n$n &
+        p="$p $!"
+    done
+    r=
+    for n in $p; do wait "$n" || r=1; done
+    [ -z "$r" ] && [ "$(cm_list)" = "com.example.n1 com.example.n2 com.example.n3 com.example.n4 com.example.n5 " ] && cm_clean
+}
+cm_case manyahead "a list lock from an hour ahead, five changes at the same moment: all of them are on the list"
+cm_between() { cm_lock list "$1" && cm_pd CM_SWAP=1 add com.example.a && [ "$(cat "$D/between")" = kept ] && cm_has a && cm_clean; }
+cm_do_betweenahead() { cm_between 3600; }
+cm_case betweenahead "a lock from an hour ahead, another command was faster: its new lock is waited for, not removed"
+
+# --- locks: what stays ---
+
+cm_do_between() { cm_between -3600; }
+cm_case between "an old lock, another command was faster: its new lock is waited for, not removed"
+cm_refused() { ! cm_pd "$@" scan && grep -qxF "Error: a scan is already running" "$D/err" && [ "$(cm_id "$L")" = "$id" ]; }
+cm_scan_kept() { cm_lock scan "$1" && id=$(cm_id "$L") && cm_refused; }
+cm_do_scan0() { cm_scan_kept 0; }
+cm_case scan0 "a scan lock of now: a scan is already running"
+cm_do_scan2() { cm_scan_kept 2; }
+cm_case scan2 "a scan lock 2 s ahead, by a clock corrected since: a scan is already running"
+cm_do_scan10() { cm_scan_kept 10; }
+cm_case scan10 "a scan lock 10 s ahead, by a clock corrected since: a scan is already running"
+cm_now() { now=$(date +%s); }
+# cm_aged <lock> <seconds>: a lock that old for a clock that stands still at $now
+cm_aged() {
+    cm_now
+    L=$D/data/$1.lock
+    mkdir "$L" && touch -d "@$((now - $2))" "$L" && id=$(cm_id "$L")
+}
+cm_do_scan119() { cm_aged scan 119 && cm_refused CM_NOW="$now"; }
+cm_case scan119 "a scan lock 119 s old: a scan is already running"
+cm_do_scan120() { cm_aged scan 120 && cm_refused CM_NOW="$now"; }
+cm_case scan120 "a scan lock 120 s old: a scan is already running"
+cm_do_scan121() { cm_aged scan 121 && cm_pd CM_NOW="$now" scan && grep -q '^Scan done' "$D/out" && cm_clean; }
+cm_case scan121 "a scan lock 121 s old: taken over"
+cm_trim_kept() { cm_pd CM_NOW="$now" scan && cm_cut 201 && [ "$(cm_id "$L")" = "$id" ]; }
+cm_do_list29() { cm_history && cm_aged list 29 && cm_trim_kept; }
+cm_case list29 "a list lock 29 s old: a scan leaves it and the long history alone"
+cm_do_list30() { cm_history && cm_aged list 30 && cm_trim_kept; }
+cm_case list30 "a list lock 30 s old: a scan leaves it and the long history alone"
+cm_do_list31() { cm_history && cm_aged list 31 && cm_pd CM_NOW="$now" scan && cm_cut 200 && cm_clean; }
+cm_case list31 "a list lock 31 s old: a scan takes it over and cuts the history"
+cm_do_list10() { cm_history && cm_aged list -10 && cm_trim_kept; }
+cm_case list10 "a list lock 10 s ahead, by a clock corrected since: a scan leaves it and the long history alone"
+cm_do_skip30() {
+    cm_aged skip 30 && ! cm_pd CM_NOW="$now" CM_FAST=1 autoskip add com.example.store && grep -qxF "Error: busy, try again" "$D/err" &&
+        [ -d "$L" ] && [ ! -e "$D/data/auto-skip" ]
+}
+cm_case skip30 "a lock of the auto-skip list 30 s old: autoskip add is refused"
+cm_do_skip31() { cm_aged skip 31 && cm_pd CM_NOW="$now" autoskip add com.example.store && [ "$(cat "$D/data/auto-skip")" = com.example.store ] && cm_clean; }
+cm_case skip31 "a lock of the auto-skip list 31 s old: taken over"
+# another waiter is just taking the old lock over, the clock was corrected meanwhile
+cm_taking() {
+    cm_lock scan -3600
+    id=$(cm_id "$L")
+    g=$L.takeover.$id
+    mkdir "$g" && cm_time "$1" "$g"
+    cm_refused && [ -d "$g" ] && [ -z "$(ls -A "$g")" ]
+}
+cm_do_taking0() { cm_taking 0; }
+cm_case taking0 "an old lock that another command is taking over: left to that one"
+cm_do_taking10() { cm_taking 10; }
+cm_case taking10 "an old lock that another command is taking over, its folder 10 s ahead by a clock corrected since: left to that one"
+
+# a change that runs, and the clock is corrected meanwhile: for the clock its
+# lock is then from <seconds from now>
+cm_running() {
+    : >"$D/h.wait"
+    cm_exec PD_TEST_SORT_FLAG="$D/h" CM_OUT=held add com.example.first &
+    p=$!
+    cm_wait 100 [ -s "$D/h.reached" ] || return 1
+    cm_time "$1" "$D/data/list.lock"
+    id=$(cm_id "$D/data/list.lock")
+    cm_exec add com.example.second &
+    q=$!
+    sleep 1
+    r=0
+    kill -0 "$q" && ! cm_has second && [ "$(cm_id "$D/data/list.lock")" = "$id" ] || r=1
+    "$REAL_RM" -f "$D/h.wait"
+    wait "$p" || r=1
+    wait "$q" || r=1
+    [ "$r" = 0 ] && [ "$(cm_list)" = "com.example.first com.example.second " ] && cm_clean
+}
+cm_do_back() { cm_running 10; }
+cm_case back "the clock is set back 10 s while a change runs: the next one waits for it, both are on the list"
+cm_do_forward() { cm_running -10; }
+cm_case forward "the clock is set forward 10 s while a change runs: the next one waits for it, both are on the list"
+cm_do_backscan() {
+    : >"$D/h.wait"
+    cm_exec PD_TEST_SORT_FLAG="$D/h" CM_OUT=held scan &
+    p=$!
+    cm_wait 100 [ -s "$D/h.reached" ] || return 1
+    L=$D/data/scan.lock
+    r=0
+    for s in 10 -10; do
+        cm_time $s "$L"
+        id=$(cm_id "$L")
+        cm_refused || r=1
+    done
+    "$REAL_RM" -f "$D/h.wait"
+    wait "$p" && [ "$r" = 0 ] && grep -q '^Scan done' "$D/held.out" && cm_clean
+}
+cm_case backscan "the clock is set back or forward 10 s while a scan runs: a second one is refused, the first one ends well"
+
+# --- the hook was undone, and the log says nothing ---
+
+CM_UNDONE="Problem: your Zygisk undid the module's hook in the Play Store. Update ReZygisk or use Zygisk Next."
+CM_ACTIVE="Active: the Play Store uses the current list."
+# cm_hook <hooked|reverted|none>: the processes of the phone from now on
+cm_hook() {
+    CM_PROC=$D/memory/$1
+    [ -d "$CM_PROC" ] || fake_proc "$CM_PROC" "$1" 7fd0600000
+}
+# cm_store <seconds since the Play Store started> <hooked|reverted|none>: the
+# clock stands still at $now
+cm_store() {
+    cm_now
+    at=$((now - $1))
+    echo com.example.app >"$D/data/detach.list"
+    touch -d "@$((at - 60))" "$D/data/detach.list"
+    echo "loaded=$at packages=1" >"$D/data/status"
+    cm_hook "$2"
+}
+cm_status() { cm_pd CM_NOW="$now" status; }
+cm_check() { cm_pd CM_NOW="$now" check; }
+# cm_says <step> <last line>: that is what status says
+cm_says() { cm_status && [ ! -s "$D/err" ] && cm_out "hook=$1" && [ "$(tail -n 1 "$D/out")" = "$2" ]; }
+cm_notes() { [ "$(grep -c '^su 2000 -c cmd notification post' "$D/calls")" = "$1" ]; }
+cm_undo_notes() { cm_notes "$1" && [ "$(grep -c '^su 2000 -c cmd notification post.*your Zygisk undid its hook' "$D/calls")" = "$1" ]; }
+cm_log_reads() { grep -c '^logcat' "$D/calls"; }
+# the uid of the Play Store as a scan saved it
+cm_uid() { echo "code=84021 name=44.1.20-31 changed=0 uid=10123" >"$D/data/store"; }
+
+cm_do_undone() { cm_store 100 reverted && cm_says reverted "$CM_UNDONE" && cm_says reverted "$CM_UNDONE"; }
+cm_case undone "status, logging is off and the hook was undone: that is said, on every call"
+cm_do_undone61() { cm_store 61 reverted && cm_says reverted "$CM_UNDONE"; }
+cm_case undone61 "status 61 s after the start, logging is off and the hook was undone: that is said"
+cm_do_undonenote() { cm_store 100 reverted && cm_check && cm_check && cm_undo_notes 1; }
+cm_case undonenote "check, logging is off and the hook was undone: one notification"
+cm_do_undonelate() {
+    cm_store 100 hooked && cm_says unknown "$CM_ACTIVE" && cm_check && cm_notes 0 || return 1
+    cm_hook reverted
+    cm_says reverted "$CM_UNDONE" && cm_check && cm_check && cm_undo_notes 1
+}
+cm_case undonelate "logging is off, the hook is undone after a check that found it in place: status and check say so"
+cm_do_undoneold() {
+    cm_store 3600 reverted
+    echo "hook=unknown api=0 at=$at" >"$D/data/hook"
+    cm_says reverted "$CM_UNDONE" && cm_check && cm_undo_notes 1
+}
+cm_case undoneold "the hook was undone, an older version saved that there was no line in the log: status and check say so"
+cm_do_undoneother() {
+    cm_store 100 reverted
+    cm_uid
+    echo "$at.500 10999  6666  6666 I PlayDetach: active in Play Store, 1 package(s) detached, API 36" >"$D/log"
+    cm_says reverted "$CM_UNDONE"
+}
+cm_case undoneother "status, the log has only a line of another app and the hook was undone: that is said"
+cm_do_undonelogd() { : >"$D/no-logd" && cm_store 100 reverted && cm_status && cm_out hook=reverted && cm_out "$CM_UNDONE"; }
+cm_case undonelogd "status, the log cannot be read and the hook was undone: that is said"
+cm_do_undoneonce() { cm_store 100 reverted && cm_status && cm_check && cm_status && cm_out hook=reverted && [ "$(cm_log_reads)" -le 1 ]; }
+cm_case undoneonce "logging is off and the hook was undone: the slow log is read once for a start"
+
+# --- the self-check without a line: what stays ---
+
+cm_quiet() { cm_says unknown "$CM_ACTIVE" && cm_check && cm_notes 0 && cm_says unknown "$CM_ACTIVE"; }
+cm_do_inplace() { cm_store 100 hooked && cm_quiet && [ "$(cm_log_reads)" = 1 ]; }
+cm_case inplace "logging is off, the hook is in place: the words stay, no notification, the log is read once for a start"
+cm_do_inplaceold() {
+    cm_store 3600 hooked
+    echo "hook=unknown api=0 at=$at" >"$D/data/hook"
+    cm_quiet && [ "$(cm_log_reads)" = 0 ]
+}
+cm_case inplaceold "the hook is in place, an older version saved that there was no line in the log: the words stay, the log is not read"
+cm_do_noprocess() { cm_store 100 none && cm_quiet; }
+cm_case noprocess "logging is off, no Play Store runs: the words stay, no notification"
+cm_do_nomaps() { cm_store 100 reverted && "$REAL_RM" "$CM_PROC/1234/maps" && cm_quiet; }
+cm_case nomaps "logging is off, the memory map of the Play Store cannot be read: the words stay, no notification"
+cm_do_nomem() { cm_store 100 reverted && "$REAL_RM" "$CM_PROC/1234/mem" && cm_quiet; }
+cm_case nomem "logging is off, the memory of the Play Store cannot be read: the words stay, no notification"
+cm_do_hidden() {
+    cm_store 100 reverted
+    sed 's|/data/adb/modules/play-detach/zygisk/arm64-v8a.so|/memfd:jit-cache (deleted)|' "$CM_PROC/1234/maps" >"$D/maps"
+    cat "$D/maps" >"$CM_PROC/1234/maps"
+    cm_quiet
+}
+cm_case hidden "logging is off, the module's library is not in the memory map by name: the words stay, no notification"
+cm_do_foreign() {
+    cm_store 100 reverted
+    cm_uid
+    printf 'Name:\tcom.android.vending\nUid:\t10999\t10999\t10999\t10999\n' >"$CM_PROC/1234/status"
+    cm_quiet
+}
+cm_case foreign "logging is off, another app has given its process the name of the Play Store: the words stay, no notification"
+cm_young() { cm_store "$1" reverted && cm_quiet && [ ! -e "$D/data/hook" ]; }
+cm_do_young5() { cm_young 5; }
+cm_case young5 "5 s after the start, no line in the log yet and no hook: the words stay, nothing is saved, no notification"
+cm_do_young60() { cm_young 60; }
+cm_case young60 "60 s after the start, no line in the log and no hook: the words stay, nothing is saved, no notification"
+cm_do_lateline() {
+    cm_store 5 hooked && cm_says unknown "$CM_ACTIVE" || return 1
+    echo "$at.900  root  1234  1234 I PlayDetach: active in Play Store, 1 package(s) detached, API 36" >"$D/log"
+    cm_says ok "$CM_ACTIVE" && cm_out api=36 && grep -qx "hook=ok api=36 at=$at" "$D/data/hook"
+}
+cm_case lateline "the line in the log comes after the first look: active, with the API level, saved for that start"
+cm_do_stepfirst() {
+    cm_store 100 reverted
+    echo "$at.900  root  1234  1234 E PlayDetach: PLT hook on IPCThreadState::transact failed" >"$D/log"
+    cm_plt() { cm_says plt "Problem: the module could not start in the Play Store (step: plt)."; }
+    cm_plt && cm_check && cm_check && cm_notes 1 && grep -q 'notification post.*(step: plt)' "$D/calls" && cm_plt
+}
+cm_case stepfirst "the log names a failed step and there is no hook: the step is said and notified once, not the Zygisk"
+cm_do_notekept() { cm_store 100 none && echo reverted >"$D/data/notified" && cm_check && cm_notes 0 && [ "$(cat "$D/data/notified")" = reverted ]; }
+cm_case notekept "logging is off, no Play Store runs after a start where the hook was undone: no notification, what was notified stays"
+cm_do_undoneagain() {
+    cm_store 300 reverted && cm_check && cm_check && cm_notes 1 || return 1
+    cm_store 200 hooked && cm_check && cm_check && cm_notes 1 && cm_says unknown "$CM_ACTIVE" || return 1
+    cm_store 100 reverted && cm_check && cm_check && cm_notes 2
+}
+cm_case undoneagain "logging is off, the hook was undone, is in place at the next start and is undone at the one after: notified again"
+
+# --- autodetach on, given again ---
+
+cm_do_onagain() {
+    cm_pd autodetach on || return 1
+    cm_apps old new
+    cm_pd autodetach on && cm_out "Auto-detach: on" && cm_pd scan && [ "$(cm_list)" = "com.example.new " ] && cm_clean
+}
+cm_case onagain "autodetach on given again between an installation and its scan: exit 0, on, the new app is detached"
+cm_do_onseen() {
+    cm_pd autodetach on || return 1
+    cm_apps old new
+    cm_pd autodetach on && [ "$(cat "$D/data/seen.list")" = com.example.old ] && [ ! -s "$D/data/detach.list" ]
+}
+cm_case onseen "autodetach on given again after an installation: what was remembered stays as it is"
+# cm_onmeanwhile <command...>: it stops after it read the installed apps,
+# autodetach on is given, an app is installed, then the first command goes on
+cm_onmeanwhile() {
+    : >"$D/h.wait"
+    cm_exec PD_TEST_SORT_FLAG="$D/h" CM_OUT=held "$@" &
+    p=$!
+    cm_wait 100 [ -s "$D/h.reached" ] || return 1
+    cm_exec autodetach on &
+    q=$!
+    sleep 0.3
+    cm_apps old new
+    "$REAL_RM" -f "$D/h.wait"
+    wait "$p" && wait "$q" && cm_out "Auto-detach: on" && cm_pd scan && [ "$(cm_list)" = "com.example.new " ] && cm_clean
+}
+cm_do_onscan() { cm_pd autodetach on && cm_onmeanwhile scan; }
+cm_case onscan "an app is installed while a scan runs and autodetach on is given again: the next scan detaches it"
+cm_do_ontwice() { cm_onmeanwhile autodetach on; }
+cm_case ontwice "autodetach on given twice in the same moment and an app installed after that: the next scan detaches it"
+
+# --- autodetach on: what stays ---
+
+cm_do_onagainquiet() {
+    cm_pd autodetach on && before=$(stat -c '%Y %s %a' "$D/data/seen.list") && cm_pd autodetach on && cm_out "Auto-detach: on" && [ ! -s "$D/err" ] &&
+        [ "$(stat -c '%Y %s %a' "$D/data/seen.list")" = "$before" ] && cm_pd scan && [ ! -s "$D/data/detach.list" ] && cm_clean
+}
+cm_case onagainquiet "autodetach on given again, no app installed since: exit 0, on, nothing is detached"
+cm_do_offon() {
+    cm_pd autodetach on && cm_pd autodetach off || return 1
+    cm_apps old new
+    cm_pd autodetach on && cm_pd scan && [ ! -s "$D/data/detach.list" ] || return 1
+    cm_apps old new newer
+    cm_pd scan && [ "$(cm_list)" = "com.example.newer " ]
+}
+cm_case offon "autodetach off and on again: an app installed while it was off is not detached, one installed later is"
+# it is on, but what was remembered is lost
+cm_onlost() {
+    cm_apps old other
+    cm_pd autodetach on && cm_out "Auto-detach: on" && [ "$(cat "$D/data/seen.list")" = "com.example.old
+com.example.other" ] && cm_pd scan && [ ! -s "$D/data/detach.list" ] || return 1
+    cm_apps old other new
+    cm_pd scan && [ "$(cm_list)" = "com.example.new " ] && cm_clean
+}
+cm_do_onmissing() { : >"$D/data/auto-detach" && cm_onlost; }
+cm_case onmissing "autodetach on while it is on and the remembered apps are missing: they are remembered now"
+cm_do_onempty() { : >"$D/data/auto-detach" && : >"$D/data/seen.list" && cm_onlost; }
+cm_case onempty "autodetach on while it is on and the file of the remembered apps is empty: they are remembered now"
+if [ "$(id -u)" != 0 ]; then
+    cm_do_onunread() { cm_pd autodetach on && "$REAL_CHMOD" 000 "$D/data/seen.list" && cm_onlost; }
+    cm_case onunread "autodetach on while it is on and the remembered apps cannot be read: they are remembered now"
+else
+    skipped "autodetach on, the remembered apps cannot be read (root may read everything)"
+fi
+
+# --- autobackup on in the same moment as a change ---
+
+# autobackup on stops where its file takes the place of the old one; the change
+# starts; once it ended or waits for a while, autobackup on goes on
+cm_meanwhile() {
+    : >"$D/h.wait"
+    cm_exec PD_TEST_MV_FLAG="$D/h" CM_OUT=held autobackup on &
+    p=$!
+    cm_wait 100 cm_there "$D/h" "$p"
+    cm_exec "$@" &
+    q=$!
+    cm_wait 30 cm_ended "$q"
+    "$REAL_RM" -f "$D/h.wait"
+    wait "$p" && wait "$q" && grep -q '^Automatic backup: on' "$D/held.out" && [ "$(cm_backup)" = "$(cm_list)" ] && cm_clean
+}
+cm_do_bkadd() { cm_pd add com.example.old && cm_pd autobackup off && cm_meanwhile add com.example.new && cm_has new && cm_has old; }
+cm_case bkadd "autobackup on in the same moment as an add: the automatic backup has the added app"
+cm_do_bkremove() { cm_pd add com.example.old com.example.two && cm_meanwhile remove com.example.two && [ "$(cm_list)" = "com.example.old " ]; }
+cm_case bkremove "autobackup on again in the same moment as a remove: the automatic backup is the list without that app"
+cm_do_bkscan() {
+    cm_pd add com.example.listed && cm_pd autodetach on && cm_pd autobackup off || return 1
+    cm_apps old new
+    cm_meanwhile scan && cm_has new
+}
+cm_case bkscan "autobackup on in the same moment as a scan that detaches an app: the automatic backup has that app"
+
+# --- autobackup on: what stays ---
+
+cm_do_bkafter() {
+    cm_pd add com.example.old && cm_pd autobackup off || return 1
+    : >"$D/h.wait"
+    cm_exec PD_TEST_SORT_FLAG="$D/h" CM_OUT=held add com.example.new &
+    p=$!
+    cm_wait 100 [ -s "$D/h.reached" ] || return 1
+    cm_exec autobackup on &
+    q=$!
+    cm_wait 10 cm_ended "$q"
+    "$REAL_RM" -f "$D/h.wait"
+    wait "$p" && wait "$q" && cm_has new && [ "$(cm_backup)" = "com.example.new com.example.old " ] && cm_clean
+}
+cm_case bkafter "autobackup on while a change runs: once both have ended the automatic backup has that change"
+cm_do_bkbusy() {
+    cm_pd add com.example.old && cm_pd autobackup off && cm_pd add com.example.new && cm_lock list 0 || return 1
+    id=$(cm_id "$L")
+    cm_pd CM_FAST=1 autobackup on && [ ! -e "$D/data/no-auto-backup" ] &&
+        cm_out "Automatic backup: on, $D/storage/Play-Detach/play-detach-auto.txt" && [ "$(cm_id "$L")" = "$id" ] || return 1
+    # saved, or said that it is not
+    [ "$(cm_backup)" = "$(cm_list)" ] || [ -s "$D/err" ] || return 1
+    rmdir "$L"
+    cm_pd add com.example.newer && [ "$(cm_backup)" = "com.example.new com.example.newer com.example.old " ]
+}
+cm_case bkbusy "autobackup on, the list is busy for the whole wait: turned on, the backup is saved or a text says that it is not, the lock stays"
+cm_do_bkahead() {
+    cm_pd add com.example.old && cm_pd autobackup off && cm_pd add com.example.new && cm_lock list 3600 &&
+        cm_pd autobackup on && [ "$(cm_backup)" = "com.example.new com.example.old " ]
+}
+cm_case bkahead "autobackup on with a list lock from an hour ahead: turned on and saved"
+cm_do_bkempty() {
+    cm_pd add com.example.old && cm_pd clear && cm_pd autobackup off && cm_pd autobackup on && [ "$(cm_backup)" = "com.example.old " ] && cm_clean
+}
+cm_case bkempty "autobackup on with an empty list: the automatic backup stays"
+cm_do_bkunread() {
+    cm_pd add com.example.old && cm_pd autobackup off || return 1
+    CM_PATH=$CM/fail-tr
+    cm_pd autobackup on
+    [ ! -e "$D/data/no-auto-backup" ] && [ "$(cm_backup)" = "com.example.old " ] && cm_clean
+}
+cm_case bkunread "autobackup on, the list cannot be read: the automatic backup stays"
+cm_do_bksignal() {
+    cm_pd add com.example.old && : >"$D/h.wait" || return 1
+    cm_exec PD_TEST_MV_FLAG="$D/h" CM_OUT=held autobackup on &
+    p=$!
+    cm_wait 100 [ -s "$D/h.reached" ] || return 1
+    kill -TERM "$p"
+    "$REAL_RM" -f "$D/h.wait"
+    ! wait "$p" && cm_clean && cm_pd CM_FAST=1 add com.example.new && [ "$(cm_backup)" = "com.example.new com.example.old " ]
+}
+cm_case bksignal "autobackup on ended by a signal: no lock and no temporary folder is left, the next change is saved"
+cm_do_bkoff() {
+    cm_pd add com.example.old && cm_lock list 0 && cm_pd autobackup && grep -q '^Automatic backup: on' "$D/out" &&
+        cm_pd autobackup off && cm_out "Automatic backup: off" && [ ! -e "$D/waits" ]
+}
+cm_case bkoff "autobackup and autobackup off, the list is busy: they do not wait for it"
+# a command that holds the lock and makes the backup does not wait for itself
+cm_alone() { cm_pd "$@" && [ ! -s "$D/err" ] && [ ! -e "$D/waits" ] && [ "$(cm_backup)" = "${want-$(cm_list)}" ] && cm_clean; }
+cm_do_alone() {
+    unset want
+    echo com.example.i >"$D/file.txt"
+    cm_pd autodetach on && cm_alone add com.example.a com.example.b && cm_alone remove com.example.b && cm_alone set com.example.c || return 1
+    cm_alone import "$D/file.txt" && cm_alone restore "$D/file.txt" && cm_alone autobackup on || return 1
+    cm_apps old new
+    cm_alone scan && cm_has new || return 1
+    want=$(cm_list)
+    cm_alone clear && [ -z "$(cm_list)" ]
+}
+# add shows that the stand-in made the lock of the next command
+cm_do_bknext() {
+    L=$D/data/list.lock
+    cm_pd CM_NEXT=1 add com.example.a && [ -e "$D/next" ] && [ -d "$L" ] && rmdir "$L" && "$REAL_RM" "$D/next" || return 1
+    cm_pd CM_NEXT=1 autobackup on && cm_out "Automatic backup: on, $D/storage/Play-Detach/play-detach-auto.txt" || return 1
+    [ ! -e "$D/next" ] || [ -d "$L" ]
+}
+cm_case bknext "add and autobackup on, another command takes the list lock the moment it is given back: that lock is not removed"
+cm_case alone "add, remove, set, import, restore, clear, a scan and autobackup on, nothing else runs: none of them waits, the automatic backup is right"
+
+# --- the watcher: a start of the Play Store with logging off ---
+# The real service.sh and the real command, on the fast clock of the rows
+# above ("switched off"): the last look at the log comes half a minute after
+# the start, when a missing line says nothing yet.
+
+"$SH" -c 'read -t 0.1 x </dev/null' 2>/dev/null
+if [ $? -le 1 ]; then
+    mkdir -p "$SW/undone" "$SW/poll" "$SW/quiet" "$SW/ahead"
+    : >"$SW/ticks"
+    "$REAL_RM" -f "$SW/uptime"
+    sw_ticks &
+    sw_ticker=$!
+    cm_wait 100 [ -e "$SW/uptime" ]
+    sw_now
+    cm_now
+    CM_BASE=$((now - t))
+    cat >"$SW/cli" <<EOF
+#!/bin/sh
+read -r t _ <"$SW/uptime"
+echo "\${t%.*} \$1" >>"\$PD_TEST_WATCH/calls"
+W=\$PD_TEST_WATCH
+export PATH="$CM/bin:\$PATH" PD_BB=1 PD_STORAGE="\$W/storage" PD_FS_ROOT="\$W/root" PD_PROC="\$W/memory" PD_TEST_PM="\$W/pm.txt"
+export CM_CASE="\$W/said" CM_NOW=\$(($CM_BASE + \${t%.*}))
+exec "$SH" "$ROOT/module/play-detach" "\$@"
+EOF
+    # cm_watch <hooked|reverted> [<seconds>]: the watcher runs and the Play
+    # Store starts (for its report the clock is that far ahead)
+    cm_watch() {
+        mkdir -p "$W/said" "$W/storage/Download" "$W/storage/Play-Detach" "$W/root" "$W/data"
+        : >"$W/said/calls"
+        echo "package:com.example.old  installer=com.android.vending" >"$W/pm.txt"
+        echo com.example.app >"$W/data/detach.list"
+        touch -d @1700000000 "$W/data/detach.list"
+        fake_proc "$W/memory" "$1" 7fd0600000
+        sw_start
+        sw_now
+        sw_store_starts $((CM_BASE + t + ${2:-0}))
+    }
+    cm_noted() { grep -q '^su 2000 -c cmd notification post.*your Zygisk undid its hook' "$W/said/calls"; }
+    cm_do_watchundone() { cm_watch reverted; sw_until 150 cm_noted; }
+    cm_do_watchpoll() {
+        : >"$W/no-inotifyd"
+        cm_watch reverted
+        sw_until 200 cm_noted
+    }
+    # cm_few <seconds>: a few checks in that time and no notification
+    cm_few() {
+        sw_pause "$1"
+        n=$(sw_count check)
+        [ "$n" -ge 1 ] && [ "$n" -le 8 ] && ! grep -q 'notification post' "$W/said/calls"
+    }
+    cm_do_watchquiet() { cm_watch hooked; cm_few 150; }
+    # the result of such a start is not saved: its first minute does not end
+    cm_do_watchahead() { cm_watch hooked 86400; cm_few 300; }
+    for c in undone poll quiet ahead; do
+        (
+            W=$SW/$c
+            "cm_do_watch$c"
+            r=$?
+            "$REAL_RM" -rf "${W:?}/mod"
+            sw_event n "$W/app" last
+            exit $r
+        ) </dev/null >/dev/null 2>&1 &
+        case $c in
+            poll) echo "$! watcher without inotifyd, logging is off and the hook was undone after the Play Store started: the notification comes" ;;
+            ahead) echo "$! watcher, logging is off and the Play Store started while the clock was a day ahead: a few checks and no more" ;;
+            undone) echo "$! watcher, logging is off and the hook was undone after the Play Store started: the notification comes" ;;
+            quiet) echo "$! watcher, logging is off and the hook is in place: no notification, a few checks and no more" ;;
+        esac >>"$CM/cases"
+    done
+else
+    sw_ticker=
+    skipped "watcher with logging off ($SH has no read -t for a part of a second)"
+fi
+
+while read -r p n; do
+    if wait "$p"; then ok "$n"; else no "$n"; fi
+done <"$CM/cases"
+rm -f "$SW/ticks"
+[ -z "$sw_ticker" ] || wait "$sw_ticker"
+if have pkill; then pkill -f "$SW/.*/mod/service.sh" 2>/dev/null; fi
+"$REAL_CHMOD" -R u+rwX "$CM"
+
+# ---------------------------------------------------------------------------
+# src/zygisk/main.cpp: a whole start of the library in the Play Store. A
+# Zygisk places the waiting hooks of all modules at once and answers for all
+# of them: when one of another module fails, the hook of this module can be in
+# its place all the same. Then the library stays and works; it is unloaded only
+# when its own hook is not there. The real main.cpp is built with the host C++
+# compiler and stand-ins of the Android headers (tests/native_hook.cpp says
+# more), then the real command reads the log and the status file of such a
+# start. The module build is untouched.
+# ---------------------------------------------------------------------------
+
+if have c++; then
+    NH=$WORK/native-hook
+    mkdir -p "$NH/inc/android" "$NH/32"
+    cat >"$NH/inc/jni.h" <<'EOF2'
+#pragma once
+#include <stdint.h>
+typedef int32_t jint;
+typedef int64_t jlong;
+typedef uint8_t jboolean;
+struct _jobject {};
+typedef _jobject *jobject;
+typedef jobject jclass, jstring, jintArray, jobjectArray;
+struct _jfieldID {};
+typedef _jfieldID *jfieldID;
+struct JNINativeMethod { const char *name; const char *signature; void *fnPtr; };
+enum { JNI_FINE, JNI_NO_CLASS, JNI_NO_FIELD, JNI_ZERO };
+struct JNIEnv {
+    int mode;
+    jint code;
+    jclass FindClass(const char *) { return mode == JNI_NO_CLASS ? nullptr : reinterpret_cast<jclass>(8); }
+    void ExceptionClear() {}
+    jfieldID GetStaticFieldID(jclass, const char *, const char *) { return mode == JNI_NO_FIELD ? nullptr : reinterpret_cast<jfieldID>(8); }
+    jint GetStaticIntField(jclass, jfieldID) { return mode == JNI_ZERO ? 0 : code; }
+    void DeleteLocalRef(jobject) {}
+    const char *GetStringUTFChars(jstring s, jboolean *) { return reinterpret_cast<const char *>(s); }
+    void ReleaseStringUTFChars(jstring, const char *) {}
+};
+EOF2
+    echo 'extern "C" int android_get_device_api_level();' >"$NH/inc/android/api-level.h"
+    cat >"$NH/inc/android/log.h" <<'EOF2'
+#pragma once
+enum { ANDROID_LOG_VERBOSE = 2, ANDROID_LOG_DEBUG, ANDROID_LOG_INFO, ANDROID_LOG_WARN, ANDROID_LOG_ERROR, ANDROID_LOG_FATAL };
+extern "C" int __android_log_print(int prio, const char *tag, const char *fmt, ...);
+EOF2
+    # The data folder of the rows ($WORK/case, see fresh) for the one of the
+    # phone; the folder of the Play Store belongs to the user of the test
+    mkdir -p "$NH/store"
+    sed -e "s|\"/data/adb/play-detach/|\"$WORK/case/data/|g" -e "s|\"/data/user_de/0/com.android.vending\"|\"$NH/store\"|g" \
+        "$ROOT/src/zygisk/main.cpp" >"$NH/main.cpp"
+    cp "$ROOT/src/zygisk/zygisk.hpp" "$NH/zygisk.hpp"
+    # nh_build <folder> [compiler flag]: the library as Android.mk builds it
+    # (no C++ library: APP_STL is none), so that closing it removes it (g++
+    # keeps a library with a unique symbol loaded)
+    nh_build() {
+        nh_unique=
+        echo 'int x;' >"$NH/try.cpp"
+        c++ -fno-gnu-unique -c -o "$NH/try.o" "$NH/try.cpp" >/dev/null 2>&1 && nh_unique=-fno-gnu-unique
+        c++ $2 -std=c++20 -fPIC -shared -DBINDER -o "$1/libbinder.so" "$ROOT/tests/native_hook.cpp" &&
+            c++ $2 $nh_unique -std=c++20 -fno-exceptions -fno-rtti -fno-threadsafe-statics -nostdinc++ -D_FILE_OFFSET_BITS=64 \
+                -fPIC -shared -I "$NH/inc" -o "$1/library.so" "$NH/main.cpp" &&
+            c++ $2 -std=c++20 -Wall -Wextra -D_FILE_OFFSET_BITS=64 -rdynamic -I "$NH/inc" -I "$NH" \
+                -o "$1/native_hook" "$ROOT/tests/native_hook.cpp" -ldl
+    }
+    # nh_start <folder> <kind of start>: a start with the list of the fake phone
+    nh_start() { "$1/native_hook" start "$1/libbinder.so" "$1/library.so" "$PD_DATA_DIR" "$LOGSTUB" "$2" >"$C/start" 2>&1; }
+    nh_came() { [ "$(tail -n 1 "$C/start")" = "$1" ]; }
+    # the self-check after a start and what the status says then
+    nh_check() { PD_PROC=$C/noproc pd check && [ ! -s "$C/err" ]; }
+    nh_hook() { grep -q "^hook=$1 at=[0-9]*\$" "$PD_DATA_DIR/hook"; }
+    nh_says() { PD_PROC=$C/noproc pd status && [ ! -s "$C/err" ] && [ "$(tail -n 1 "$C/out")" = "$1" ]; }
+    nh_notes() { grep -c '^su 2000 -c cmd notification post' "$WORK/calls.log"; }
+    NH_ACTIVE="Active: the Play Store uses the current list."
+    NH_PLT="Problem: the module could not start in the Play Store (step: plt)."
+    stub logcat <<EOF2
+[ -f "$LOGSTUB" ] && cat "$LOGSTUB"
+exit 0
+EOF2
+
+    if nh_build "$NH" >"$NH/build.log" 2>&1; then
+        fresh
+        rm -f "$LOGSTUB"
+        "$NH/native_hook" rows "$NH/libbinder.so" "$NH/library.so" "$PD_DATA_DIR" "$NH/log" >"$NH/out" 2>&1
+        nrc=$?
+        while read -r r n; do
+            case "$r" in
+                ok) ok "native start: $n" ;;
+                FAIL) no "native start: $n" ;;
+            esac
+        done <"$NH/out"
+        grep -q '^ok a start without an error, API 36: ' "$NH/out" || no "native start: test ran"
+        [ "$nrc" = 0 ] || grep -q '^FAIL' "$NH/out" || no "native start: test ended with $nrc"
+
+        # --- the command after such a start ---
+
+        # nh_phone: three detached apps, the Play Store was not started yet
+        nh_phone() {
+            fresh
+            rm -f "$LOGSTUB"
+            pd add com.example.app com.example.other com.example.two
+            : >"$WORK/calls.log"
+        }
+        nh_phone
+        nh_start "$NH" clean
+        check "self-check after a start without an error: the hook is in place, no notification" \
+            all 'nh_came works' nh_check 'nh_hook "ok api=36"' '[ "$(nh_notes)" = 0 ]' 'nh_says "$NH_ACTIVE"'
+        nh_phone
+        nh_start "$NH" other
+        check "self-check after another module's waiting hook failed: the hook is in place, no notification" \
+            all nh_check 'nh_hook "ok api=36"' '[ "$(nh_notes)" = 0 ]'
+        check "status after another module's waiting hook failed: active" nh_says "$NH_ACTIVE"
+        for nh_kind in "missing:the hook was not placed" "both:the hook was not placed and another module's failed too"; do
+            nh_phone
+            nh_start "$NH" "${nh_kind%%:*}"
+            check "self-check after ${nh_kind#*:}: the step is named, one notification" \
+                all 'nh_came unloaded' nh_check nh_check 'nh_hook "plt api=0"' '[ "$(nh_notes)" = 1 ]' 'nh_says "$NH_PLT"'
+        done
+        # the start before, a while ago, could not place the hook
+        nh_phone
+        now=$(($(date +%s) - 100))
+        echo "$now.100  root  1234  1234 E PlayDetach: PLT hook on IPCThreadState::transact failed" >"$LOGSTUB"
+        echo "loaded=$now packages=3" >"$PD_DATA_DIR/status"
+        nh_check
+        nh_noted=$(nh_notes)
+        nh_start "$NH" other
+        check "self-check, the hook was not placed, then a start where only another module's failed: in place, the note is cleared" \
+            all '[ "$nh_noted" = 1 ]' nh_check 'nh_hook "ok api=36"' '[ "$(nh_notes)" = 1 ]' '[ ! -e "$PD_DATA_DIR/notified" ]'
+
+        # --- the same in a 32-bit process ---
+
+        # a compiler can build them on a machine that cannot run them: without
+        # arguments the test ends with 2
+        if nh_build "$NH/32" -m32 >"$NH/build32.log" 2>&1 && { "$NH/32/native_hook" >/dev/null 2>&1; [ $? = 2 ]; }; then
+            nh_phone
+            nh_start "$NH/32" other
+            check "32-bit process, another module's waiting hook fails: the module works" nh_came works
+            nh_phone
+            nh_start "$NH/32" clean
+            check "32-bit process, a start without an error: the module works" nh_came works
+            nh_phone
+            nh_start "$NH/32" both
+            check "32-bit process, the hook is not placed: the library is unloaded" nh_came unloaded
+        else
+            skipped "native start in a 32-bit process (c++ builds none here)"
+        fi
+    else
+        sed 's/^/    /' "$NH/build.log"
+        no "native start: the library built from main.cpp with the host compiler"
+    fi
+    rm -f "$LOGSTUB"
+else
+    skipped "native start (no c++)"
+fi
+
+# ---------------------------------------------------------------------------
+# play-detach backup with an empty list (what stays as it is): the command saves
+# the list it is told to save, also an empty one and over another file, and says so.
+# Only the automatic backup is never replaced by an empty list, and a list that
+# cannot be read is not an empty one. The WebUI's rows are in tests/webui.js.
+# ---------------------------------------------------------------------------
+
+# bk_saved <file> <number of apps> <names>: exit 0, only the line that tells it, and
+# the file has a first line with that number and then the names, nothing else
+bk_saved() {
+    rc_is 0 && out_is "Saved $2 package(s) to $1" && [ ! -s "$C/err" ] &&
+        sed -n 1p "$1" | grep -q "^# Play Detach backup, .*, $2 package(s)\$" && [ "$(sed 1d "$1")" = "$3" ]
+}
+bk_old='# Play Detach backup, 2001-02-03 04:05, 2 package(s)
+com.example.old
+com.example.older'
+for bk_how in "cleared" "never made" "only comments and empty lines"; do
+    fresh
+    bk_f="$PD_STORAGE/Download/My list.txt"
+    case "$bk_how" in
+        cleared)
+            pd add com.example.app
+            pd clear
+            ;;
+        only*) printf '# com.example.app\r\n\n  \n' >"$PD_DATA_DIR/detach.list" ;;
+    esac
+    pd backup "$bk_f"
+    rc=$?
+    check "backup, empty list ($bk_how), a new file: saved with 0 packages, exit 0" bk_saved "$bk_f" 0 ""
+    printf '%s\n' "$bk_old" >"$bk_f"
+    pd backup "$bk_f"
+    rc=$?
+    check "backup, empty list ($bk_how), over a file: saved with 0 packages, exit 0" bk_saved "$bk_f" 0 ""
+done
+bk_f=$PD_STORAGE/Play-Detach/play-detach-backup.txt
+pd backup
+rc=$?
+check "backup without a file, empty list: the default backup is saved with 0 packages, exit 0" bk_saved "$bk_f" 0 ""
+pd add com.example.one
+pd backup
+rc=$?
+check "backup without a file, one app: replaces the one with 0 packages, exit 0" bk_saved "$bk_f" 1 com.example.one
+pd add com.example.two
+pd backup
+rc=$?
+check "backup without a file, two apps: replaces the one with 1 package, exit 0" bk_saved "$bk_f" 2 "com.example.one
+com.example.two"
+
+# the automatic backup, by each command that leaves an empty list or finds one
+fresh
+bk_a=$PD_STORAGE/Play-Detach/play-detach-auto.txt
+bk_kept() { rc_is 0 && [ "$(cat "$bk_a")" = "$bk_old" ] && [ ! -s "$C/err" ]; }
+for bk_how in clear set "remove com.example.app" "autobackup on"; do
+    printf 'com.example.app\n' >"$PD_DATA_DIR/detach.list"
+    [ "$bk_how" != "autobackup on" ] || : >"$PD_DATA_DIR/detach.list"
+    printf '%s\n' "$bk_old" >"$bk_a"
+    # shellcheck disable=SC2086 # a command and its argument
+    pd $bk_how
+    rc=$?
+    check "$bk_how, the list is empty then: the automatic backup stays" all bk_kept '[ -z "$(cat "$PD_DATA_DIR/detach.list")" ]'
+done
+
+# a list that cannot be read (tr fails) is not an empty one
+printf 'com.example.app\n' >"$PD_DATA_DIR/detach.list"
+bk_f=$PD_STORAGE/Download/b.txt
+printf '%s\n' "$bk_old" >"$bk_f"
+for bk_to in "$bk_f" "$PD_STORAGE/Download/new.txt"; do
+    PATH="$STUBS/fail-tr:$PATH" pd backup "$bk_to"
+    rc=$?
+    case "$bk_to" in */b.txt) bk_how="over a file: it stays" ;; *) bk_how="a new file: none is made" ;; esac
+    check "backup, the list cannot be read, $bk_how, exit 1, only an error" \
+        all 'rc_is 1' '[ ! -s "$C/out" ]' 'err_has "Error: cannot read $PD_DATA_DIR/detach.list"' \
+        '[ "$(cat "$bk_f")" = "$bk_old" ]' '[ "$(ls -A "$PD_STORAGE/Download")" = b.txt ]'
+done

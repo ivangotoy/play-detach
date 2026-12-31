@@ -44,6 +44,15 @@ checked() {
     [ -z "$sline" ] || [ "${hline##*at=}" = "$l" ]
 }
 
+# The log line can come a moment after the status file: check again a few
+# times until the result for this start is saved. The last time is more than a
+# minute after the start: only then a missing line is a result too.
+check_start() {
+    "$CLI" check >/dev/null 2>&1
+    tries=$((tries + 1))
+    if checked || [ "$tries" -ge 6 ]; then check_at=0; else check_at=$((now + 5 * tries)); fi
+}
+
 find_inotifyd() {
     for bb in busybox /data/adb/ksu/bin/busybox /data/adb/magisk/busybox /data/adb/ap/bin/busybox; do
         if "$bb" --list 2>/dev/null | grep -qx inotifyd; then
@@ -122,13 +131,7 @@ watch_events() {
             safety_at=$((now + SAFETY))
             "$CLI" scan >/dev/null 2>&1
         fi
-        if [ "$check_at" -gt 0 ] && [ "$now" -ge "$check_at" ]; then
-            "$CLI" check >/dev/null 2>&1
-            # The log line can come a moment after the status file: retry a
-            # few times until the result for this start is saved.
-            tries=$((tries + 1))
-            if checked || [ "$tries" -ge 4 ]; then check_at=0; else check_at=$((now + 5 * tries)); fi
-        fi
+        if [ "$check_at" -gt 0 ] && [ "$now" -ge "$check_at" ]; then check_start; fi
     done
     [ "$alive" = 1 ] && kill "$ipid" 2>/dev/null
     exec 3<&-
@@ -142,6 +145,7 @@ poll_loop() {
     last_status=
     last_scan=0
     recheck=0
+    check_at=0
     while [ -d "$MODDIR" ]; do
         if ! paused; then
             uptime_s
@@ -159,8 +163,10 @@ poll_loop() {
             st=$(stat -c %y "$STATUS" 2>/dev/null)
             if [ "$st" != "$last_status" ]; then
                 last_status=$st
-                "$CLI" check >/dev/null 2>&1
+                check_at=$now
+                tries=0
             fi
+            if [ "$check_at" -gt 0 ] && [ "$now" -ge "$check_at" ]; then check_start; fi
         fi
         sleep 3
     done
