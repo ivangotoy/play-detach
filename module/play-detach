@@ -974,7 +974,8 @@ $what "*) echo "$ts $what" ;; esac ;;
     # done until the current apps can be remembered. Every stage reports a
     # failure (a later here-document can fail too, after the check above).
     st=$({ { for f in 1 1,3-; do
-        { { lines_of "$cur" && lines_of "$away"; } || echo lines >&3; } | { cut -d' ' -f$f || echo cut >&3; }
+        { { lines_of "$cur" && lines_of "$away"; } || echo lines >&3; } | { cut -d' ' -f$f || echo cut >&3; } |
+            { sed 's/ $//' || echo sed >&3; } # busybox up to 1.37 leaves the space before a missing field
     done | { sed '/^$/d' || echo sed >&3; } | sort -u || echo sort >&3; } |
         cat >"$SEEN.tmp.$$" || echo write >&3; } 3>&1)
     [ -z "$st" ] || {
@@ -1248,9 +1249,11 @@ $p
             [ "$rep" -lt $((started - 5)) ]; then
             notloaded=1
         fi
-        # later than the report by the clock of then and by that of now
+        # later than the report by the clock of then and by that of now (rep
+        # can be a second off: it counts when the clock was put forward)
         updated=0
-        [ "$store_changed" -gt "$loaded" ] && [ "$store_changed" -gt "$rep" ] && updated=1
+        [ "$store_changed" -gt "$loaded" ] &&
+            { [ "$store_changed" -gt "$rep" ] || [ $((rep - loaded)) -le 1 ]; } && updated=1
         # A report from before the boot says nothing about the module now
         # (5 s: the clock can be corrected a little after the boot)
         this_boot=1
@@ -1276,7 +1279,7 @@ $p
         echo "zygisk=$(zygisk_name)"
         if [ "$hook" = reverted ]; then
             echo "Problem: your Zygisk undid the module's hook in the Play Store. Update ReZygisk or use Zygisk Next."
-        elif [ "$hook" != ok ] && [ "$hook" != unknown ]; then
+        elif [ "$hook" != ok ] && [ "$hook" != unknown ] && { [ "$hook" != list ] || [ "$count" -gt 0 ]; }; then
             echo "Problem: the module could not start in the Play Store (step: $hook)."
         elif [ "$notloaded" = 1 ]; then
             echo "Problem: the module did not load in the running Play Store. Is Zygisk active?"

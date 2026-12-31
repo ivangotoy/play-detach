@@ -55,7 +55,7 @@
 - Auto-detach also finds an app that was removed and at once installed again from a file
 - A start of the Play Store in which the module got no list is now reported, not only written to the log
 - The status stays right when the clock is set after the Play Store started, or when the list was changed while the clock was ahead
-- WebUI: the apps on an SD card that comes back are shown as installed again without a reload
+- WebUI: when an SD card comes back, the next scan also makes an open page show its apps as installed again
 
 ### Fork changes after v1.5.3-ci23
 
