@@ -76,17 +76,22 @@ if type(v) is not int or v<0: sys.exit("update.json versionCode is not an intege
 print(v)'; }
 # highest versionCode of the published releases in a forge release list on stdin (JSON): from
 # the body line "versionCode N" (drafts and bodies without it are not counted, 0 when none
-# has one); not a list: an error
+# has one); after it the commit of the highest one that is no pre-release, from its body line
+# "Built by module-release #N from <commit>" (empty when none has one); not a list: an error
 release_vc() { python3 -I -c 'import json,re,sys
 try: d=json.load(sys.stdin)
 except ValueError: sys.exit("release list is not JSON")
 if not isinstance(d,list): sys.exit("release list is not a list")
-best=0
+best=top=0; src=""
 for r in d:
     if not isinstance(r,dict) or r.get("draft") is not False: continue
-    m=re.search(r"^versionCode ([0-9]+)\r?$", re.split(r"\r?\n[ \t]*\r?\n", str(r.get("body") or ""), maxsplit=1)[0], re.M)
-    if m: best=max(best,int(m.group(1)))
-print(best)'; }
+    head=re.split(r"\r?\n[ \t]*\r?\n", str(r.get("body") or ""), maxsplit=1)[0]
+    m=re.search(r"^versionCode ([0-9]+)\r?$", head, re.M)
+    if not m: continue
+    vc=int(m.group(1)); best=max(best,vc)
+    b=re.search(r"^Built by module-release #[0-9]+ from ([0-9a-f]+) ", head, re.M)
+    if b and vc>top and not r.get("prerelease"): top,src=vc,b.group(1)
+print(best,src)'; }
 pack_paths() { (cd "$WORK" && zip -qr9 -X "$OUT/module.zip" "$@" -x '*/.gitkeep'); }
 load_conf() {
     UPSTREAM_URL="" UPSTREAM_BRANCH="" ZIP_PREFIX="${REPOSITORY#*/}" VERSION_CODE_FLOOR=0 VERSION_CODE_OFFSET=0
@@ -254,14 +259,24 @@ VERSION="$(printf '%s' "$BUILT_VERSION" | sed -E 's/-(fork|ci)[0-9]+$//')-ci$RUN
 VC=$((BUILT_VC + VERSION_CODE_OFFSET))
 # Never at or below what is already offered: the update.json at main's tip (this clone) and the
 # published releases. Read before anything is published; one that cannot be read stops here.
-LAST_VC=0
+LAST_VC=0 FEED_TAG=""
 if git cat-file -e "HEAD:$UPDATE_JSON_PATH" 2>/dev/null; then
     LAST_VC="$(git show "HEAD:$UPDATE_JSON_PATH" | feed_vc)" || die "$UPDATE_JSON_PATH on main has no integer versionCode"
+    FEED_TAG="$(git show "HEAD:$UPDATE_JSON_PATH" | sed -n 's|.*/releases/download/\([^/"]*\)/.*|\1|p')"
 fi
 REL_VC="$(api GET "/releases?limit=50" | release_vc)" || die "cannot read the release list"
+REL_SRC="${REL_VC#* }" REL_VC="${REL_VC%% *}"
 case "$LAST_VC" in ''|*[!0-9]*) die "versionCode '$LAST_VC' of $UPDATE_JSON_PATH is not a number" ;; esac
 case "$REL_VC" in ''|*[!0-9]*) die "versionCode '$REL_VC' of the release list is not a number" ;; esac
 [ "$REL_VC" -le "$LAST_VC" ] || LAST_VC=$REL_VC
+# An old run started again after a newer release would offer older code as an update: the commit must
+# contain that of the newest release and of the one update.json names. One that is unknown here or not
+# in main stops nothing: no later commit could ever contain it.
+for c in "$REL_SRC" "refs/tags/$FEED_TAG"; do
+    if git merge-base --is-ancestor "$c" HEAD 2>/dev/null && ! git merge-base --is-ancestor "$c" "$BASE_SHA"; then
+        die "$BASE_SHA does not contain the newest published release (${c#refs/tags/}): older code would be offered as an update, start a new run on main instead"
+    fi
+done
 if [ "$VC" -le "$LAST_VC" ]; then
     log "versionCode $VC is not above $LAST_VC (update.json on main or a published release): using $((LAST_VC + 1))"
     VC=$((LAST_VC + 1))

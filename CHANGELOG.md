@@ -21,6 +21,13 @@
 - A list or auto-skip file edited by hand without a line end at its end keeps its last name when another one is added
 - `play-detach restore` refuses a backup file that is empty or was cut off with apps missing, and warns when it holds fewer packages than its first line says or when its last name may be cut off
 - Commands that change something refuse arguments they would drop: `play-detach clear com.example.app` no longer re-attaches every app
+- After a reboot the status no longer says "Active" because of a report from before it: until the Play Store opens again it says that the list is not loaded yet
+- The list is forced to storage before it replaces the old one, so a power loss right after a change no longer leaves an empty list
+- With the automatic detach on, apps on an adopted SD card that was away for a while are no longer taken for new ones and detached
+- WebUI: installed system apps are no longer shown as "Not installed" when the root manager was just started and names no apps yet
+- WebUI: a switch keeps its new state when the app list is drawn again while the change is saved
+- WebUI: a change of the list from the command line shows up also when the number of detached apps stays the same
+- An old release run that is started again after a newer release stops instead of offering older code as an update
 
 ### Fork changes after v1.5.3-ci23
 

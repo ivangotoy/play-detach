@@ -2848,3 +2848,685 @@ check "two changes at once: both exit 0, both on the list and in the automatic b
     eval '[ "$rs_first" = 0 ] && rs_rc both 0 && [ "$(rs_list both)" = "com.example.a com.example.b $RS_OLD" ] && rs_saved both "$(rs_list both)"'
 check "two changes at once: one restart each, the last with both on the list" eval 'rs_restarts both 2 && rs_in_force both none'
 "$REAL_RM" -rf "$RS"
+
+# ---------------------------------------------------------------------------
+# The status after a reboot. The module reports each time the Play Store
+# starts, so a report from before the boot says nothing about the module now:
+# until the Play Store reports again the list is not in force yet. The boot
+# time is worked out from the clock, which can be corrected by a few seconds
+# after the boot, so a report of about that time counts as one of this boot.
+# ---------------------------------------------------------------------------
+
+bo_boot() {
+    read -r up _ </proc/uptime
+    boot=$(($(date +%s) - ${up%.*}))
+}
+# bo_report <seconds after the boot, less than 0: before it> [<step> | -]: the
+# last report of the module and its self-check (-: none saved), the list is
+# a minute older
+bo_report() {
+    bo_boot
+    at=$((boot + $1))
+    echo "loaded=$at packages=1" >"$PD_DATA_DIR/status"
+    if [ "$2" = - ]; then "$REAL_RM" -f "$PD_DATA_DIR/hook"; else echo "hook=${2:-ok} api=36 at=$at" >"$PD_DATA_DIR/hook"; fi
+    touch -d "@$((at - 60))" "$PD_DATA_DIR/detach.list"
+}
+bo_phone() {
+    fresh
+    mkdir -p "$C/noproc"
+    echo com.example.app >"$PD_DATA_DIR/detach.list"
+    bo_report "$@"
+}
+# bo_says <text>: status works, and that is its last line
+bo_says() { PD_PROC=$C/noproc pd status && [ ! -s "$C/err" ] && [ "$(tail -n 1 "$C/out")" = "$1" ]; }
+# bo_waits: status works, and its last line says that the list is not in force yet
+bo_waits() {
+    PD_PROC=$C/noproc pd status && [ ! -s "$C/err" ] || return 1
+    case "$(tail -n 1 "$C/out")" in
+        "The Play Store has not loaded the list yet." | "The list changed, it applies when the Play Store opens.") ;;
+        *) return 1 ;;
+    esac
+}
+BO_ACTIVE="Active: the Play Store uses the current list."
+BO_NOTLOADED="Problem: the module did not load in the running Play Store. Is Zygisk active?"
+
+bo_phone -3600
+check "status after a reboot, the last report is an hour older than the boot: the list is not in force yet" bo_waits
+bo_boot
+bo_keys() {
+    for k in "loaded=$at" loaded_packages=1 "list_changed=$((at - 60))" detached=1 hook=ok api=36 store_changed=0 autodetach=off not_loaded=0 store_started=0; do
+        grep -qx "$k" "$C/out" || return 1
+    done
+    b=$(sed -n 's/^boot=//p' "$C/out")
+    [ $((b - boot)) -ge -2 ] && [ $((b - boot)) -le 2 ]
+}
+check "status after a reboot, before the Play Store reports: its values are those of the last report" bo_keys
+now=$(date +%s)
+echo "loaded=$now packages=1" >"$PD_DATA_DIR/status"
+echo "hook=ok api=36 at=$now" >"$PD_DATA_DIR/hook"
+check "status after a reboot, once the Play Store reported: active" bo_says "$BO_ACTIVE"
+bo_phone -120
+check "status after a reboot, the last report is two minutes older than the boot: the list is not in force yet" bo_waits
+bo_phone -3600 -
+check "status after a reboot, the last report has no saved self-check: the list is not in force yet" bo_waits
+
+for s in -3 -1 0 1 3; do
+    bo_phone "$s"
+    case "$s" in
+        -*) n="${s#-} s before the boot by a clock corrected since" ;;
+        0) n="in the second of the boot" ;;
+        *) n="$s s after the boot" ;;
+    esac
+    check "status, a report $n: active, the same on every call" \
+        eval 'bo_says "$BO_ACTIVE" && bo_says "$BO_ACTIVE" && bo_says "$BO_ACTIVE"'
+done
+
+# a process that plays the running Play Store
+sleep 60 &
+bo_store=$!
+bo_running() { PD_TEST_PIDOF=$bo_store bo_says "$1"; }
+bo_phone 0
+now=$(date +%s)
+echo "loaded=$now packages=1" >"$PD_DATA_DIR/status"
+echo "hook=ok api=36 at=$now" >"$PD_DATA_DIR/hook"
+check "status, the Play Store runs and reported: active" bo_running "$BO_ACTIVE"
+check "status, the Play Store reported after the boot and was closed since: active" bo_says "$BO_ACTIVE"
+bo_phone -3600
+check "status after a reboot, the Play Store runs without the module: not loaded" bo_running "$BO_NOTLOADED"
+: >"$PD_DATA_DIR/detach.list"
+touch -d "@$((at - 60))" "$PD_DATA_DIR/detach.list"
+bo_running_waits() { PD_TEST_PIDOF=$bo_store bo_waits; }
+check "status after a reboot, the Play Store runs without the module and no app is detached: the list is not in force yet" bo_running_waits
+kill "$bo_store"
+wait "$bo_store" 2>/dev/null
+
+bo_phone -3600 plt
+check "status after a reboot, the last start failed: the failed step comes first" \
+    bo_says "Problem: the module could not start in the Play Store (step: plt)."
+bo_phone -3600 reverted
+check "status after a reboot, the hook was undone in the last start: that comes first" \
+    bo_says "Problem: your Zygisk undid the module's hook in the Play Store. Update ReZygisk or use Zygisk Next."
+bo_phone -3600
+echo "code=84021 name=44.1 changed=$(date +%s)" >"$PD_DATA_DIR/store"
+check "status after a reboot, the Play Store was updated since: that comes first" \
+    bo_says "The Play Store was updated, the module is checked when it opens."
+bo_phone -3600
+touch "$PD_DATA_DIR/detach.list"
+check "status after a reboot, the list changed since: it applies when the Play Store opens" bo_waits
+bo_phone 0
+touch -d "@$at" "$PD_DATA_DIR/detach.list"
+check "status, the list saved in the second of the report: active" bo_says "$BO_ACTIVE"
+touch -d "@$((at + 1))" "$PD_DATA_DIR/detach.list"
+check "status, the list saved a second after the report: it applies when the Play Store opens" \
+    bo_says "The list changed, it applies when the Play Store opens."
+
+# The self-check of the background watcher
+bo_notes() { grep -c '^su 2000 -c cmd notification post' "$WORK/calls.log"; }
+bo_check() { PD_PROC=$C/noproc pd check; }
+bo_phone -3600
+echo plt >"$PD_DATA_DIR/notified"
+check "check after a reboot, the last start worked: no notification, an earlier note is cleared" \
+    eval 'bo_check && [ "$(bo_notes)" = 0 ] && [ ! -e "$PD_DATA_DIR/notified" ]'
+bo_phone -3600 plt
+check "check after a reboot, the last start failed: notified once" \
+    eval 'bo_check && bo_check && [ "$(bo_notes)" = 1 ] && [ "$(cat "$PD_DATA_DIR/notified")" = plt ]'
+
+# ---------------------------------------------------------------------------
+# A power loss right after a change of the list. A file system may store the
+# rename before the content of the new file, and the list is then empty. So
+# the content is forced out before the new file takes the place of the list.
+# The commands that can do that are stand-ins here: they note which content
+# they forced out, and mv compares it with the file it puts in place.
+# Each case has its own folder: data, storage, out, err, rc, forced (the
+# contents), renames ("safe" or "early") and whole (all of the storage flushed).
+# ---------------------------------------------------------------------------
+
+FO=$WORK/forced-out
+FO_SETSID=
+mkdir -p "$FO/bin"
+REAL_DD=$(command -v dd)
+# notes one file as forced out; PD_TEST_FORCE_FLAG: it waits (hold) first
+cat >"$FO/bin/note-forced" <<'EOF'
+#!/bin/sh
+d=${PD_DATA_DIR%/data}
+if [ -n "$PD_TEST_FORCE_FLAG" ]; then
+    : >"$PD_TEST_FORCE_FLAG.reached"; i=0
+    while [ -e "$PD_TEST_FORCE_FLAG.wait" ] && [ $i -lt 300 ]; do sleep 0.1; i=$((i + 1)); done
+fi
+[ ! -f "$1" ] || cp "$1" "$d/forced/$(stat -c %i "$1")"
+EOF
+# fsync of toybox and busybox: one or more files. PD_TEST_FORCE: missing (as
+# the shell reports it) or fails (a storage error)
+cat >"$FO/bin/fsync" <<'EOF'
+#!/bin/sh
+[ "$PD_TEST_FORCE" != missing ] || { echo "sh: fsync: not found" >&2; exit 127; }
+rc=0
+for f; do
+    case "$f" in -*) continue ;; esac
+    if [ ! -e "$f" ]; then echo "fsync: $f: No such file or directory" >&2; rc=1
+    elif [ "$PD_TEST_FORCE" = fails ]; then echo "fsync: can't sync '$f': I/O error" >&2; rc=1
+    else note-forced "$f"; fi
+done
+exit $rc
+EOF
+# sync of toybox takes no file: it flushes all of the storage, whatever is given
+cat >"$FO/bin/sync" <<'EOF'
+#!/bin/sh
+echo "sync $*" >>"${PD_DATA_DIR%/data}/whole"
+for f in "$PD_DATA_DIR"/*; do note-forced "$f"; done
+EOF
+# dd forces its output file out at its end with conv=fsync
+cat >"$FO/bin/dd" <<EOF
+#!/bin/sh
+$REAL_DD "\$@" || exit
+of=\$(readlink "/proc/\$\$/fd/1") force=
+for a; do case "\$a" in of=*) of=\${a#of=} ;; conv=*fsync*) force=1 ;; esac; done
+[ -n "\$force" ] || exit 0
+[ "\$PD_TEST_FORCE" != fails ] || { echo "dd: \$of: fsync: I/O error" >&2; exit 1; }
+note-forced "\$of"
+EOF
+# the same commands started through busybox (its sync takes files) or toybox
+cat >"$FO/bin/busybox" <<'EOF'
+#!/bin/sh
+a=$1
+[ $# = 0 ] || shift
+case "$a" in
+    sync) [ $# = 0 ] || a=fsync ;;
+    fsync | dd) ;;
+    *) echo "$a: applet not found" >&2; exit 127 ;;
+esac
+exec "$a" "$@"
+EOF
+cat >"$FO/bin/toybox" <<'EOF'
+#!/bin/sh
+case "$1" in fsync | dd | sync) exec "$@" ;; esac
+echo "toybox: Unknown command $1" >&2
+exit 127
+EOF
+cat >"$FO/bin/mv" <<EOF
+#!/bin/sh
+src= dst=
+for a; do src=\$dst dst=\$a; done
+case "\$dst" in */detach.list)
+    d=\${PD_DATA_DIR%/data}
+    if cmp -s "\$src" "\$d/forced/\$(stat -c %i "\$src")" 2>/dev/null; then echo safe; else echo early; fi >>"\$d/renames" ;;
+esac
+exec $REAL_MV "\$@"
+EOF
+"$REAL_CHMOD" 755 "$FO/bin"/*
+
+# fo_phone <case>: com.example.old and com.example.two are on the list
+fo_phone() {
+    D=$FO/$1
+    mkdir -p "$D/data" "$D/storage/Download" "$D/storage/Play-Detach" "$D/forced"
+    : >"$D/renames"
+    printf 'com.example.old\ncom.example.two\n' >"$D/data/detach.list"
+    printf 'com.example.new\ncom.example.old\n' >"$D/file.txt"
+    # automatic detach is on, com.example.new is a new app
+    : >"$D/data/auto-detach"
+    echo com.example.old >"$D/data/seen.list"
+    printf 'package:com.example.%s\n' "old  installer=com.android.vending" "new  installer=com.google.android.packageinstaller" >"$D/pm.txt"
+}
+# fo_start [VAR=value...] <command...>: play-detach for the case in $D;
+# FO_SETSID=setsid: as the first process of its own group
+fo_start() {
+    (
+        while :; do case "$1" in [A-Z]*=*) export "$1"; shift ;; *) break ;; esac; done
+        exec env PATH="$FO/bin:$STUBS:$PATH" PD_BB=1 PD_DATA_DIR="$D/data" PD_STORAGE="$D/storage" PD_TEST_PM="$D/pm.txt" \
+            $FO_SETSID "$SH" "$ROOT/module/play-detach" "$@" >"$D/out" 2>"$D/err"
+    ) &
+    fo_pid=$!
+}
+fo_run() {
+    fo_start "$@"
+    wait "$fo_pid"
+    rc=$?
+}
+fo_list() { tr '\n' ' ' <"$D/data/detach.list"; }
+fo_clean() { [ -z "$(ls -A "$D/data" | grep -e lock -e '\.tmp\.')" ]; }
+# fo_changed <list>: the change worked, and that is the list
+fo_changed() { [ "$rc" = 0 ] && [ "$(fo_list)" = "$1" ] && [ ! -s "$D/err" ] && fo_clean; }
+# fo_until <command...>: until it is true, 15 s at most
+fo_until() {
+    i=0
+    until "$@"; do
+        [ $i -lt 150 ] || return 1
+        sleep 0.1
+        i=$((i + 1))
+    done
+}
+FO_OLD="com.example.old com.example.two "
+FO_NEW="com.example.new com.example.old com.example.two "
+
+fo_whole=
+fo_kind() { # fo_kind <name> <list after it> <command...>
+    n=$1 want=$2
+    shift 2
+    fo_run "$@"
+    check "$n: the new list is on the storage before it takes the place of the old one" \
+        eval 'fo_changed "$want" && [ "$(sort -u "$D/renames")" = safe ]'
+    [ ! -e "$D/whole" ] || fo_whole="$fo_whole $n"
+}
+fo_phone add
+fo_kind add "$FO_NEW" add com.example.new
+fo_phone remove
+fo_kind remove "com.example.old " remove com.example.two
+fo_phone set
+fo_kind set "com.example.new com.example.old " set com.example.old com.example.new
+fo_phone import
+fo_kind import "$FO_NEW" import "$D/file.txt"
+fo_phone restore
+fo_kind restore "com.example.new com.example.old " restore "$D/file.txt"
+fo_phone scan
+fo_kind "automatic detach" "$FO_NEW" scan
+fo_phone first
+"$REAL_RM" -f "$D/data/detach.list"
+fo_kind "add of the first app" "com.example.new " add com.example.new
+fo_phone clear
+fo_run clear
+[ ! -e "$D/whole" ] || fo_whole="$fo_whole clear"
+check "clear: the list is empty" fo_changed ""
+check "a change of the list never flushes all of the storage" [ -z "$fo_whole" ]
+
+# The list cannot be forced out: the change is made as always, and all of the
+# storage is not flushed instead
+for how in missing fails; do
+    fo_whole=
+    case "$how" in missing) n="the command to force a file out is missing" ;; *) n="forcing a file out fails" ;; esac
+    fo_phone "$how-add"
+    fo_run "PD_TEST_FORCE=$how" add com.example.new
+    [ ! -e "$D/whole" ] || fo_whole="$fo_whole add"
+    check "add, $n: works, no other message, backed up" \
+        eval 'fo_changed "$FO_NEW" && [ "$(cat "$D/out")" = "Detached: com.example.new" ] && grep -qx com.example.new "$D/storage/Play-Detach/play-detach-auto.txt"'
+    fo_phone "$how-scan"
+    fo_run "PD_TEST_FORCE=$how" scan
+    [ ! -e "$D/whole" ] || fo_whole="$fo_whole scan"
+    check "automatic detach, $n: works" eval 'fo_changed "$FO_NEW" && grep -qx "Detached automatically: com.example.new" "$D/out"'
+    check "a change of the list, $n: never flushes all of the storage instead" [ -z "$fo_whole" ]
+done
+
+# The same list as before: nothing takes its place
+fo_phone same
+touch -d @1000000000 "$D/data/detach.list"
+fo_was=$(stat -c %i.%Y "$D/data/detach.list")
+fo_run add com.example.old
+check "add of a listed app: the list file is not written" \
+    eval 'fo_changed "$FO_OLD" && [ ! -s "$D/renames" ] && [ "$(stat -c %i.%Y "$D/data/detach.list")" = "$fo_was" ]'
+
+# An add that is ended while it forces the list out (or after its end, when it
+# never does), and another change in that moment
+fo_there() { [ -e "$D/hold.reached" ] || ! kill -0 "$fo_pid" 2>/dev/null; }
+# fo_ended <signal> <process or group>: the add, ended there; fo_was: the list then
+fo_ended() {
+    : >"$D/hold.wait"
+    fo_start "PD_TEST_FORCE_FLAG=$D/hold" add com.example.new
+    fo_until fo_there
+    {
+        kill -"$1" "$2$fo_pid"
+        "$REAL_RM" -f "$D/hold.wait"
+        wait "$fo_pid"
+    } 2>/dev/null
+    fo_was=$(fo_list)
+}
+fo_goes_on() {
+    { [ "$fo_was" = "$FO_OLD" ] || [ "$fo_was" = "$FO_NEW" ]; } && fo_run add com.example.more &&
+        [ "$rc" = 0 ] && [ "$(fo_list)" = "com.example.more $fo_was" ]
+}
+fo_phone term
+fo_ended TERM ""
+check "add ended by a signal while the list is forced out: no lock or temporary file left" fo_clean
+check "add ended by a signal while the list is forced out: the old or the new list, the next change works" fo_goes_on
+if have setsid; then
+    # with all its processes; its lock is taken over once it is old
+    fo_phone kill
+    FO_SETSID=setsid
+    fo_ended KILL -
+    FO_SETSID=
+    [ ! -d "$D/data/list.lock" ] || touch -d @1000000000 "$D/data/list.lock"
+    check "add killed while the list is forced out: the old or the new list, the next change works" fo_goes_on
+else
+    skipped "add killed while the list is forced out (no setsid)"
+fi
+fo_phone both
+: >"$D/hold.wait"
+fo_start "PD_TEST_FORCE_FLAG=$D/hold" add com.example.new
+fo_until fo_there
+fo_first=$fo_pid
+fo_start add com.example.more
+sleep 0.3
+"$REAL_RM" -f "$D/hold.wait"
+wait "$fo_first"
+fo_first=$?
+wait "$fo_pid"
+rc=$?
+check "another add while the list is forced out: both on the list" \
+    eval '[ "$fo_first" = 0 ] && fo_changed "com.example.more $FO_NEW"'
+"$REAL_RM" -rf "$FO"
+
+# ---------------------------------------------------------------------------
+# Automatic detach on a phone with apps on an adopted SD card. While the card
+# is away its apps are not in the package list, but the system still knows
+# them; an app that was removed is known nowhere. An app that is there again
+# with its card is not new; one that is installed again is.
+#
+# The stand-ins answer from the case's folder as Android does: apps (one line
+# "<package> <installer> <inside|card|system>") and card (there while the card is
+# in). An app on a card that is away: pm list packages names it only with -u,
+# without a source folder, dumpsys package shows it with pkg=null, sm and
+# /proc/mounts do not list the volume and /mnt/expand has no folder for it.
+# ---------------------------------------------------------------------------
+
+SD=$WORK/adopted-card
+SD_UUID=5f3b1c9e-6a0d-4c57-9e0b-2d8f4a71c603
+mkdir -p "$SD/bin"
+# PD_TEST_PM_ONCE: this file is made at the first call, and a call that finds it
+# fails; PD_TEST_PM_CUT: only the first line, then an error
+cat >"$SD/bin/pm" <<'EOF'
+#!/bin/sh
+echo "pm $*" >>"$PD_TEST_PHONE/calls"
+gone() { echo "cmd: Can't find service: package" >&2; exit 20; }
+[ -z "$PD_TEST_PM_DOWN" ] || gone
+if [ -n "$PD_TEST_PM_ONCE" ]; then
+    [ ! -e "$PD_TEST_PM_ONCE" ] || gone
+    : >"$PD_TEST_PM_ONCE"
+fi
+in=
+[ ! -e "$PD_TEST_PHONE/card" ] || in=1
+case "$1 $2" in
+    "list packages") shift 2 ;;
+    "path "?*)
+        awk -v p="$2" -v in_="$in" -v u="$PD_TEST_UUID" '$1 == p && ($3 != "card" || in_ != "") {
+            print "package:" ($3 == "card" ? "/mnt/expand/" u "/app/" : "/data/app/") p "-1/base.apk"; f = 1 } END { exit !f }' "$PD_TEST_PHONE/apps"
+        exit ;;
+    "dump "?*) exec dumpsys package "$2" ;;
+    *) echo "Unknown command: $1" >&2; exit 255 ;;
+esac
+third= sys= inst= known= src= uid= code= filter=
+while [ $# -gt 0 ]; do
+    case "$1" in
+        -3) third=1 ;;
+        -s) sys=1 ;;
+        -i) inst=1 ;;
+        -u) known=1 ;;
+        -f) src=1 ;;
+        -U) uid=1 ;;
+        -a | -e | -l) ;;
+        --show-versioncode) code=1 ;;
+        --user) shift ;;
+        -*) echo "Error: Unknown option: $1"; exit 255 ;;
+        *) filter=$1 ;;
+    esac
+    shift
+done
+awk -v third="$third" -v sys="$sys" -v inst="$inst" -v known="$known" -v src="$src" -v uid="$uid" -v code="$code" \
+    -v filter="$filter" -v in_="$in" -v u="$PD_TEST_UUID" '
+    NF < 3 || (filter != "" && !index($1, filter)) { next }
+    { away = ($3 == "card" && in_ == "") }
+    (away && known == "") || (third != "" && $3 == "system") || (sys != "" && $3 != "system") { next }
+    {
+        l = "package:"
+        if (src != "") l = l (away ? "null" : ($3 == "card" ? "/mnt/expand/" u "/app/" : "/data/app/") $1 "-1/base.apk") "="
+        l = l $1
+        if (code != "") l = l " versionCode:1"
+        if (inst != "") l = l "  installer=" $2
+        if (uid != "") l = l " uid:" 10100 + NR
+        print l
+    }' "$PD_TEST_PHONE/apps" | if [ -n "$PD_TEST_PM_CUT" ]; then sed -n 1p; else cat; fi
+[ -z "$PD_TEST_PM_CUT" ] || exit 1
+EOF
+cat >"$SD/bin/cmd" <<EOF
+#!/bin/sh
+[ "\$1" != package ] || { shift; exec pm "\$@"; }
+exec "$STUBS/cmd" "\$@"
+EOF
+cat >"$SD/bin/dumpsys" <<'EOF'
+#!/bin/sh
+echo "dumpsys $*" >>"$PD_TEST_PHONE/calls"
+in=
+[ ! -e "$PD_TEST_PHONE/card" ] || in=1
+case "$1" in
+    package) ;;
+    mount)
+        echo "Volumes:"
+        [ -z "$in" ] || printf '  VolumeInfo{private:179,3}:\n    type=PRIVATE diskId=disk:179,0 state=MOUNTED \n    fsType=ext4 fsUuid=%s fsLabel= \n    path=/mnt/expand/%s internalPath=null \n' "$PD_TEST_UUID" "$PD_TEST_UUID"
+        exit 0 ;;
+    *) echo "Can't find service: $1" >&2; exit 0 ;;
+esac
+awk -v p="$2" -v in_="$in" -v u="$PD_TEST_UUID" '
+    BEGIN { if (p == "packages") p = ""; print "Packages:" }
+    NF < 3 || (p != "" && $1 != p) { next }
+    {
+        away = ($3 == "card" && in_ == ""); f = 1
+        print "  Package [" $1 "] (7b5c2e1):"
+        print "    appId=" 10100 + NR
+        print "    pkg=" (away ? "null" : "Package{1a2b3c4 " $1 "}")
+        print "    codePath=" ($3 == "card" ? "/mnt/expand/" u "/app/" : "/data/app/") $1 "-1"
+        print "    versionCode=1" (away ? "" : " minSdk=29") " targetSdk=35"
+        if (!away) print "    versionName=1.0"
+        print "    installerPackageName=" $2
+        if ($3 == "card") print "    volumeUuid=" u
+        print "    User 0: ceDataInode=0 installed=true hidden=false suspended=false stopped=false"
+    }
+    END { if (p != "" && !f) print "Unable to find package: " p }' "$PD_TEST_PHONE/apps"
+EOF
+cat >"$SD/bin/sm" <<'EOF'
+#!/bin/sh
+echo "sm $*" >>"$PD_TEST_PHONE/calls"
+[ "$1" = list-volumes ] || exit 0
+case "$2" in emulated | private | public | stub) ;; *) set -- "$1" all ;; esac
+case "$2" in private | all)
+    echo "private mounted null"
+    [ ! -e "$PD_TEST_PHONE/card" ] || echo "private:179,3 mounted $PD_TEST_UUID" ;;
+esac
+case "$2" in emulated | all) echo "emulated;0 mounted null" ;; esac
+EOF
+"$REAL_CHMOD" 755 "$SD/bin"/*
+
+SD_FILE=com.google.android.packageinstaller
+sd_pd() {
+    PATH="$SD/bin:$STUBS:$PATH" PD_BB=1 PD_DATA_DIR=$D/data PD_STORAGE=$D/storage PD_FS_ROOT=$D/root PD_PROC=$D/proc \
+        PD_TEST_PHONE=$D PD_TEST_UUID=$SD_UUID "$SH" "$ROOT/module/play-detach" "$@" >"$D/out" 2>"$D/err"
+}
+# the card with the folders of its apps
+sd_in() {
+    : >"$D/card"
+    mkdir -p "$D/root/mnt/expand/$SD_UUID/app"
+    sed -n 's/^\([^ ]*\) .* card$/\1/p' "$D/apps" | while read -r a; do
+        mkdir -p "$D/root/mnt/expand/$SD_UUID/app/$a-1" && : >"$D/root/mnt/expand/$SD_UUID/app/$a-1/base.apk"
+    done
+    echo "/dev/block/dm-9 /mnt/expand/$SD_UUID ext4 rw 0 0" >"$D/proc/mounts"
+}
+sd_out() {
+    "$REAL_RM" -rf "$D/card" "${D:?}/root/mnt/expand/$SD_UUID"
+    : >"$D/proc/mounts"
+}
+sd_install() { # sd_install <inside|card> <name...> [from <installer>]
+    where=$1 from=$SD_FILE
+    shift
+    case " $* " in *" from "*) for from; do :; done ;; esac
+    for a; do
+        [ "$a" != from ] || break
+        echo "com.example.$a $from $where" >>"$D/apps"
+    done
+    [ ! -e "$D/card" ] || sd_in
+}
+sd_remove() {
+    for a; do
+        sed "/^com\.example\.$a /d" "$D/apps" >"$D/apps.new"
+        "$REAL_MV" "$D/apps.new" "$D/apps"
+        "$REAL_RM" -rf "$D/root/mnt/expand/$SD_UUID/app/com.example.$a-1"
+    done
+}
+# sd_phone <case>: two apps inside, two on the card, all from files and
+# installed before automatic detach was turned on
+sd_phone() {
+    D=$SD/$1
+    mkdir -p "$D/data" "$D/storage/Download" "$D/storage/Play-Detach" "$D/root/mnt/expand" "$D/proc"
+    printf '%s com.android.vending system\n' android com.android.vending >"$D/apps"
+    : >"$D/card"
+    sd_install inside base inside
+    sd_install card one two
+}
+sd_on() { sd_pd autodetach on && sd_scan; }
+sd_scan() {
+    sd_pd scan || return 1
+    cat "$D/out" >>"$D/said"
+}
+sd_is() { # sd_is <name...>: these apps are on the list, and only they
+    for a; do echo "com.example.$a"; done | "$REAL_SORT" >"$D/want"
+    [ "$(cat "$D/data/detach.list" 2>/dev/null)" = "$(cat "$D/want")" ]
+}
+# nothing was detached at any time
+sd_none() { sd_is && [ ! -s "$D/data/auto.log" ] && ! grep -q '^Detached auto' "$D/said"; }
+sd_clean() { [ -z "$(ls -A "$D/data" | grep -e lock -e '\.tmp\.')" ]; }
+sd_time() { stat -c %Y "$D/data/seen.list"; }
+# sd_case <case> <name of the row>: runs sd_do_<case>, all cases at once
+sd_case() {
+    (
+        sd_phone "$1"
+        "sd_do_$1"
+    ) </dev/null >/dev/null 2>&1 &
+    echo "$! $2" >>"$SD/cases"
+}
+
+sd_do_once() { sd_on && sd_out && sd_scan && sd_in && sd_scan && sd_scan && sd_none; }
+sd_case once "an app on an SD card that was away during a scan: not detached when it is there again"
+sd_do_long() {
+    sd_on && sd_out && sd_scan && sd_scan && sd_install inside shop from com.android.vending && sd_scan &&
+        sd_remove shop && sd_scan && sd_in && sd_scan && sd_none
+}
+sd_case long "apps on an SD card that was away while other apps came and went: not detached when they are there again"
+sd_do_twice() { sd_on && sd_out && sd_scan && sd_in && sd_scan && sd_out && sd_scan && sd_in && sd_scan && sd_none; }
+sd_case twice "apps on an SD card that was away two times: not detached"
+sd_do_backnew() { sd_on && sd_out && sd_scan && sd_in && sd_install inside new && sd_scan && sd_is new; }
+sd_case backnew "a new app in the moment the SD card is there again: only the new app is detached"
+sd_do_five() { sd_on && sd_out && sd_scan && sd_in && sd_install inside a b c d e && sd_scan && sd_is a b c d e; }
+sd_case five "five new apps in the moment the SD card is there again: the five are detached, the apps on the card do not count"
+sd_do_oldseen() {
+    : >"$D/data/auto-detach"
+    printf 'com.example.%s\n' base inside one two >"$D/data/seen.list"
+    sd_out && sd_scan && sd_in && sd_scan && sd_none
+}
+sd_case oldseen "the seen apps saved by an older version, the SD card away at the first scan: its apps are not detached later"
+sd_do_turnon() { sd_scan && sd_out && sd_scan && sd_pd autodetach on && sd_scan && sd_in && sd_scan && sd_none; }
+sd_case turnon "automatic detach turned on while the SD card is away: its apps, seen before, are not detached later"
+sd_do_pmonce() {
+    sd_on && sd_out || return 1
+    PD_TEST_PM_ONCE=$D/once
+    export PD_TEST_PM_ONCE
+    sd_pd scan
+    unset PD_TEST_PM_ONCE
+    sd_in && sd_scan && sd_none
+}
+sd_case pmonce "pm answers once and then fails while the SD card is away: the apps on it are not detached later"
+sd_do_mixed() { sd_on && sd_out && sd_remove inside && sd_scan && sd_in && sd_install inside inside && sd_scan && sd_is inside; }
+sd_case mixed "an app removed in the moment the SD card goes away and installed again: detached, the apps on the card are not"
+
+sd_do_newcard() { sd_on && sd_install card new && sd_scan && sd_is new; }
+sd_case newcard "a new app on an SD card: detached"
+sd_do_store() { sd_on && sd_install card shop from com.android.vending && sd_install card saved from com.miui.backup && sd_scan && sd_none; }
+sd_case store "new apps on an SD card from the Play Store and from a backup app: not detached"
+sd_do_again() { sd_on && sd_remove one && sd_scan && sd_is && sd_install card one && sd_scan && sd_is one; }
+sd_case again "an app removed from an SD card and installed again from a file: detached"
+sd_do_awayagain() { sd_on && sd_out && sd_remove inside && sd_scan && sd_install inside inside && sd_scan && sd_is inside; }
+sd_case awayagain "an app removed and installed again from a file while the SD card is away: detached"
+sd_do_awaygone() {
+    sd_on && sd_out && sd_scan && sd_remove one && sd_scan && sd_install inside one && sd_scan && sd_is one
+}
+sd_case awaygone "an app on an SD card removed while the card is away and installed again from a file: detached"
+sd_do_awaynew() { sd_on && sd_out && sd_scan && sd_install inside new && sd_scan && sd_is new; }
+sd_case awaynew "a new app while the SD card is away: detached"
+sd_do_nocard() {
+    sd_remove one two && sd_out && sd_on && sd_remove inside && sd_install inside other from com.android.vending && sd_scan && sd_is &&
+        [ "$(cat "$D/data/seen.list")" = "com.example.base
+com.example.other" ] && sd_install inside inside && sd_scan && sd_is inside &&
+        [ "$(cat "$D/data/seen.list")" = "com.example.base
+com.example.inside
+com.example.other" ]
+}
+sd_case nocard "a phone without an SD card: an app installed again is detached, the seen apps are those installed now"
+sd_do_quiet() {
+    sd_remove one two && sd_out && sd_on && sd_scan && : >"$D/calls" && sd_scan && [ "$(wc -l <"$D/calls")" -le 2 ]
+}
+sd_case quiet "a scan that finds nothing changed: asks the system no more than before"
+sd_do_listed() {
+    sd_pd add com.example.one && sd_on && sd_out && sd_scan && sd_is one && sd_in && sd_scan && grep -qx com.example.one "$D/data/detach.list"
+}
+sd_case listed "a detached app on an SD card stays on the list while the card is away and after"
+sd_do_still() {
+    sd_pd add com.example.inside && sd_on && sd_remove inside && sd_scan && sd_install inside inside && sd_scan && sd_is inside &&
+        grep -qx "Still detached: com.example.inside" "$D/out"
+}
+sd_case still "a detached app removed and installed again on a phone with an SD card: still detached, and said so"
+# sd_failed <VAR=value>: a scan with that ends with its error and changes nothing
+sd_failed() {
+    before=$(cat "$D/data/seen.list" "$D/data/auto.log" "$D/data/detach.list" 2>/dev/null)
+    (
+        export "$1"
+        sd_pd scan
+    )
+    [ $? = 1 ] && [ "$(cat "$D/err")" = "Error: the scan could not finish, try again" ] && sd_clean &&
+        [ "$(cat "$D/data/seen.list" "$D/data/auto.log" "$D/data/detach.list" 2>/dev/null)" = "$before" ]
+}
+sd_do_pmdown() {
+    sd_on && sd_install inside new && sd_scan && sd_is new && sd_out && sd_failed PD_TEST_PM_DOWN=1 && sd_failed PD_TEST_PM_CUT=1 &&
+        sd_in && sd_scan && sd_is new
+}
+sd_case pmdown "pm fails or its list is cut while the SD card is away: exit 1, nothing changed, the next scan is right"
+sd_do_names() {
+    sd_on || return 1
+    for step in sd_out sd_in; do
+        "$step" && sd_scan || return 1
+        [ -s "$D/data/seen.list" ] && ! grep -qv '^[A-Za-z0-9_.]*$' "$D/data/seen.list" &&
+            [ -z "$("$REAL_SORT" "$D/data/seen.list" | uniq -d)" ] && [ "$(stat -c %a "$D/data/seen.list")" = 600 ] || return 1
+    done
+    [ "$(cat "$D/data/seen.list")" = "com.example.base
+com.example.inside
+com.example.one
+com.example.two" ]
+}
+sd_case names "the seen apps with an SD card away and there again: one name per line, each once"
+# sd_moved <old|new>: the time of the seen apps after a scan
+sd_moved() {
+    touch -d @1000000000 "$D/data/seen.list"
+    sd_scan || return 1
+    if [ "$(sd_time)" = 1000000000 ]; then [ "$1" = old ]; else [ "$1" = new ]; fi
+}
+sd_do_times() {
+    sd_on && sd_moved old && sd_install card shop from com.android.vending && sd_moved new && sd_moved old && sd_remove shop && sd_moved new &&
+        sd_out && sd_scan && sd_moved old && sd_install inside shop from com.android.vending && sd_moved new && sd_remove shop && sd_moved new
+}
+sd_case times "the time of the seen apps: new when an app is installed or removed, else kept, also while an SD card is away"
+sd_do_log() {
+    sd_on && sd_install card new && sd_install inside other && sd_scan && sd_is new other && sd_remove new && sd_scan &&
+        [ "$(sed 's/^[0-9]* //' "$D/data/auto.log")" = com.example.other ]
+}
+sd_case log "an automatically detached app removed from an SD card: it leaves the log, the others stay"
+sd_do_logaway() {
+    sd_on && sd_install card new && sd_install inside other && sd_scan && sd_is new other && cp "$D/data/auto.log" "$D/log" &&
+        sd_out && sd_scan && cmp -s "$D/data/auto.log" "$D/log" && sd_in && sd_scan && cmp -s "$D/data/auto.log" "$D/log" &&
+        sd_out && sd_remove new && sd_scan && [ "$(sed 's/^[0-9]* //' "$D/data/auto.log")" = com.example.other ]
+}
+sd_case logaway "an automatically detached app on an SD card that is away: it stays in the log, and leaves it when it is removed"
+sd_do_ended() {
+    sd_on && sd_out && : >"$D/hold.wait" || return 1
+    (
+        PD_TEST_SORT_FLAG=$D/hold
+        export PD_TEST_SORT_FLAG
+        exec env PATH="$SD/bin:$STUBS:$PATH" PD_BB=1 PD_DATA_DIR="$D/data" PD_STORAGE="$D/storage" PD_FS_ROOT="$D/root" PD_PROC="$D/proc" \
+            PD_TEST_PHONE="$D" PD_TEST_UUID="$SD_UUID" "$SH" "$ROOT/module/play-detach" scan >"$D/out" 2>"$D/err"
+    ) &
+    p=$!
+    fo_until [ -e "$D/hold.reached" ] || return 1
+    kill -TERM "$p"
+    "$REAL_RM" -f "$D/hold.wait"
+    wait "$p"
+    [ $? = 1 ] && sd_clean && sd_in && sd_scan && sd_none
+}
+sd_case ended "a scan ended by a signal while the SD card is away: no lock or temporary file left, the next scan detaches nothing"
+
+while read -r p n; do
+    wait "$p"
+    check "$n" [ $? = 0 ]
+done <"$SD/cases"
+"$REAL_RM" -rf "$SD"

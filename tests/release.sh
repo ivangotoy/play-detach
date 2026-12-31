@@ -29,7 +29,7 @@ printf '%s\n' "$*" >>"$S/argv.log"
 # a child of the release step that got the token in its environment
 [ -z "${RELEASE_TOKEN+x}${FORGEJO_TOKEN+x}${GITHUB_TOKEN+x}" ] || echo curl >>"$S/token-env"
 [ -z "${RELEASE_SIGN_KEY+x}" ] || echo curl >>"$S/key-env"
-m=GET out="" w="" url="" upload="" data="" ct=- mt=- retry=- auth=none hfile=- hmode=-
+m=GET out="" w="" url="" upload="" data="" ct=- mt=- retry=- auth=none hfile=- hmode=- fail=""
 while [ $# -gt 0 ]; do
     case "$1" in
         -X) m=$2; shift ;;
@@ -49,6 +49,9 @@ while [ $# -gt 0 ]; do
             esac
             shift ;;
         -d) data=$2; shift ;;
+        --fail | --fail-with-body) fail=1 ;;
+        --*) ;;
+        -*f*) fail=1 ;;
         -*) ;;
         *) url=$1 ;;
     esac
@@ -59,14 +62,57 @@ printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$m" "$url" "$ct" "$mt" "$retry" "$aut
 api="$SERVER_URL/api/v1/repos/$REPOSITORY"
 web="$SERVER_URL/$REPOSITORY"
 say() { if [ -n "$out" ]; then printf '%s' "$1" >"$out"; else printf '%s' "$1"; fi; }
+# answer <status> <body>: with -w the status follows the body; a 404 ends a --fail call with 22
+answer() {
+    say "$2"
+    [ -z "$w" ] || printf '%s' "$1"
+    [ "$1" != 404 ] || [ -z "$fail" ] || { echo "curl: (22) The requested URL returned error: 404" >&2; exit 22; }
+    exit 0
+}
+not_found() { answer 404 "{\"errors\": null, \"message\": \"The target couldn't be found.\", \"url\": \"$SERVER_URL/api/swagger\"}"; }
+# rels list <url> | latest | tag <name>: that answer from $S/releases.json; status 1: no such
+# release. What is no list is handed on as it is
+rels() {
+    [ -f "$S/releases.json" ] || { [ "$1" = list ] && echo "[]"; return; }
+    python3 -I - "$S/releases.json" "$@" <<'PY'
+import json, sys, urllib.parse
+text = open(sys.argv[1]).read()
+what, arg = sys.argv[2], (sys.argv[3:] or [""])[0]
+try: d = json.loads(text)
+except ValueError: d = None
+if not isinstance(d, list):
+    print(text)
+    sys.exit(what != "list")
+if what == "list":
+    q = dict(urllib.parse.parse_qsl(urllib.parse.urlsplit(arg).query))
+    for param, key in ("draft", "draft"), ("pre-release", "prerelease"):
+        if q.get(param): d = [r for r in d if bool(r.get(key)) == (q[param].lower() in ("1", "true"))]
+    n, page = min(int(q.get("limit") or 30), 50), int(q.get("page") or 1)
+    print(json.dumps(d[(page - 1) * n:page * n]))
+    sys.exit(0)
+if what == "latest": d = [r for r in d if not r.get("draft") and not r.get("prerelease")]
+else: d = [r for r in d if r.get("tag_name") == arg]
+if not d: sys.exit(1)
+print(json.dumps(d[0]))
+PY
+}
 case "$m $url" in
     # the release list: $S/releases.json, else none; "listfail": the call fails
     "GET $api/releases?"*)
         [ "$CURL_FAIL" = listfail ] && exit 22
-        if [ -f "$S/releases.json" ]; then say "$(cat "$S/releases.json")"; else say "[]"; fi ;;
-    "GET $api/releases/tags/"* | "GET $api/tags/"*)
-        if [ -n "$w" ]; then printf 404; exit 0; fi
-        say "{\"commit\": {\"sha\": \"$(cat "$S/base")\"}}" ;;
+        say "$(rels list "$url")" ;;
+    "GET $api/releases/latest")
+        r=$(rels latest) || not_found
+        answer 200 "$r" ;;
+    "GET $api/releases/tags/"*)
+        r=$(rels tag "${url##*/}") || not_found
+        answer 200 "$r" ;;
+    # a tag: one of the forge's repo, or the one the publish request of this run makes
+    "GET $api/tags/"*)
+        sha=$("$CURL_GIT" --git-dir="$SERVER_URL/$REPOSITORY.git" rev-parse -q --verify "refs/tags/${url##*/}^{commit}")
+        [ -n "$sha" ] || [ ! -f "$S/published" ] || [ "${url##*/}" != "$(dirname "$(cat "$S/tag")")" ] || sha=$(cat "$S/base")
+        [ -n "$sha" ] || not_found
+        answer 200 "{\"name\": \"${url##*/}\", \"commit\": {\"sha\": \"$sha\"}}" ;;
     "POST $api/releases")
         printf '%s' "$data" >"$S/draft.json"
         # the signing key file must be gone before the draft
@@ -150,7 +196,8 @@ chmod 755 "$STUBS/git"
 # main; with "back" the asset downloaded back is corrupt (fails after the draft);
 # with "publishlost" or "draftlost" the publish or draft request gets no reply; with
 # "listfail" the release list cannot be read. SEED_FEED: an update.json committed on main
-# after the dispatched commit; RELEASES: the forge's release list (JSON).
+# after the dispatched commit; RELEASES: the forge's release list (JSON). HISTORY: a function that
+# makes earlier commits, releases and tags on the forge and sets BASE, the dispatched commit.
 release_case() {
     local built=$2 d="$W/$1"
     rm -rf "$d"
@@ -196,6 +243,12 @@ EOF2
         git -C "$d/seed" push -q "$d/forge/$REPOSITORY.git" main
     fi
     [ -z "${RELEASES:-}" ] || printf '%s' "$RELEASES" >"$d/state/releases.json"
+    if [ -n "${HISTORY:-}" ]; then
+        H=$d
+        "$HISTORY"
+        echo "$BASE" >"$d/state/base"
+        git --git-dir="$d/forge/$REPOSITORY.git" for-each-ref >"$d/state/refs-before"
+    fi
     [ -z "${PUSH_LOST:-}" ] || : >"$d/state/push-lost"
     [ -z "${PUSH_REFUSED:-}" ] || : >"$d/state/push-refused"
     # PLANT_SRC: the build leaves a source-sha file naming another commit (the build merges
@@ -808,3 +861,286 @@ check "release body: a section over the cap is cut to at most 60000 characters f
 b = sys.argv[1]; head, sep, notes = b.partition("\n\n")
 want = "### Fork fixes after 2.0-ci1\n\n" + "a" * 70000
 sys.exit(0 if sep and 59000 < len(notes) <= 60000 and want.startswith(notes) else 1)' "$nt_big"
+
+# ---------------------------------------------------------------------------
+# A run started again after a newer release: a run whose commit does not contain the newest
+# published release would offer older code as an update, so it stops before anything is made or
+# published. Every other run goes on as before. The run here is number 3; the releases before it are
+# number 2 (an earlier one) and number 4 (one that came out after run 3 was dispatched and failed).
+# ---------------------------------------------------------------------------
+
+# in a HISTORY function ($H: the folder of the case):
+# past_commit <text>: a commit on main, its id in C
+past_commit() {
+    echo "$1" >"$H/seed/code.txt"
+    git -C "$H/seed" add -A
+    git -C "$H/seed" commit -qm "$1"
+    git -C "$H/seed" push -q "$H/forge/$REPOSITORY.git" main
+    C=$(git -C "$H/seed" rev-parse HEAD)
+}
+# past_stray: a commit on top of C that is on no branch, its id in STRAY
+past_stray() { STRAY=$(git -C "$H/seed" commit-tree "$C^{tree}" -p "$C" -m stray); }
+# past_release <tag> <versionCode> <commit> [draft|pre|hand|notag]: a release at the top of the
+# forge's list, with the text and the tag the release step gives it. draft: no tag yet; pre: a
+# pre-release; hand: made by hand, no versionCode in its text; notag: its tag is gone
+past_release() {
+    case "${4:-}" in draft | notag) ;; *) git -C "$H/seed" push -q "$H/forge/$REPOSITORY.git" "$3:refs/tags/$1" ;; esac
+    python3 -I - "$H/state/releases.json" "$H/forge/$REPOSITORY" "$@" <<'PY'
+import json, os, sys
+path, web, tag, vc, sha = sys.argv[1:6]
+kind = (sys.argv[6:] or [""])[0]
+rels = json.load(open(path)) if os.path.exists(path) else []
+body = (f"Built by module-release #{tag.rsplit('-', 1)[-1].lstrip('cifork')} from {sha[:12]} (test build).\nversionCode {vc}\n"
+        f"sha256 {'0' * 64}  mod-{tag}.zip\nupdateJson {web}/raw/branch/main/.forgejo/update.json")
+if kind == "hand": body = "A release made by hand."
+rels.insert(0, {"id": 20 + len(rels), "tag_name": tag, "target_commitish": "main" if kind in ("draft", "hand") else sha,
+                "name": "mod " + tag, "body": body, "draft": kind == "draft", "prerelease": kind == "pre"})
+json.dump(rels, open(path, "w"))
+PY
+}
+# past_feed <tag> <versionCode>: the commit of update.json and module.prop that ends a release
+past_feed() {
+    printf '{\n  "version": "%s",\n  "versionCode": %s,\n  "zipUrl": "%s",\n  "changelog": ""\n}\n' \
+        "$1" "$2" "$H/forge/$REPOSITORY/releases/download/$1/mod-$1.zip" >"$H/seed/.forgejo/update.json"
+    printf 'id=mod\nname=Mod\nversion=%s\nversionCode=%s\nupdateJson=%s\n' \
+        "$1" "$2" "$H/forge/$REPOSITORY/raw/branch/main/.forgejo/update.json" >"$H/seed/module.prop"
+    past_commit "update.json: $1 (versionCode $2)"
+}
+
+# nothing made or published: no request that changes the forge, no push, every branch and tag as it
+# was, no zip of the release
+nothing_released() {
+    [ "$RC" != 0 ] && [ ! -f "$D/state/published" ] && ! grep -qsE '^(POST|PATCH|PUT|DELETE)' "$D/state/calls.tsv" &&
+        ! awk -F'\t' '$1 == "push" { p = 1 } END { exit !p }' "$D/state/git-env.tsv" &&
+        [ "$(git --git-dir="$D/forge/$REPOSITORY.git" for-each-ref)" = "$(cat "$D/state/refs-before")" ] &&
+        [ -z "$(find "$D/run" -name 'mod-*.zip*')" ]
+}
+# the run failed and its output has a line about the newer release (by its tag, its commit or in words); the line about
+# the raised versionCode, which every run may print, is none. $1: that tag, else v1.0-ci4
+says_newer_release() {
+    [ "$RC" != 0 ] && grep -v ' is not above ' "$D/log" |
+        grep -qiE -e "${1:-v1.0-ci4}|$(printf %.7s "$NEWER")|newer|newest|latest|last release|published|contain|ancestor|older"
+}
+refused_for_newer() { nothing_released && says_newer_release "$@"; }
+# released from the dispatched commit with versionCode $1
+released_from_base() {
+    [ "$RC" = 0 ] && [ -f "$D/state/published" ] && released_vc "$1" && grep -q "from $(cut -c1-12 "$D/state/base") " "$D/state/draft.json"
+}
+show_log() { sed 's/^/    /' "$D/log"; }
+
+# the newer release is of the commit right after the dispatched one
+past_newer() {
+    past_commit one; BASE=$C
+    past_commit two; NEWER=$C
+    past_release v1.0-ci4 6 "$NEWER"; past_feed v1.0-ci4 6
+}
+# (the name of the case is in every path of its log: no word that says_newer_release looks for)
+HISTORY=past_newer release_case again v1.0
+check "run started again after a newer release: refused, nothing made or published" nothing_released
+check "run started again after a newer release: update.json still offers the newer release" [ "$(main_vc)" = 6 ]
+check "run started again after a newer release: the output says why" says_newer_release
+check "run started again after a newer release: token in no argv and no output, header file removed" \
+    sh -c '! grep -rqsF "$2" "$1/log" "$1/state" && for f in $(cut -f7 "$1/state/calls.tsv" 2>/dev/null | sort -u); do [ "$f" = - ] || [ ! -e "$f" ] || exit 1; done' sh "$D" "$TOKEN"
+
+past_between() {
+    past_commit one; past_release v1.0-ci2 6 "$C"; past_feed v1.0-ci2 6
+    past_commit two; BASE=$C
+    past_commit three; NEWER=$C
+    past_release v1.0-ci4 7 "$NEWER"; past_feed v1.0-ci4 7
+    past_commit four; past_commit five
+}
+HISTORY=past_between release_case between v1.0
+check "run started again, its commit contains the last release but one, not the newest, and main moved on: refused with the reason" refused_for_newer
+
+# the newer release came out, but its run ended before the commit of update.json
+past_nofeed() {
+    past_commit one; past_release v1.0-ci2 6 "$C"; past_feed v1.0-ci2 6
+    past_commit two; BASE=$C
+    past_commit three; NEWER=$C
+    past_release v1.0-ci4 7 "$NEWER"
+}
+HISTORY=past_nofeed release_case nofeed v1.0
+check "run started again after a newer release that update.json does not name yet: refused with the reason" refused_for_newer
+
+# the forge sorts its list by date, not by versionCode
+past_order() {
+    past_commit one; BASE=$C
+    past_commit two; NEWER=$C
+    past_release v1.0-ci4 7 "$NEWER"
+    past_release v1.0-ci2 6 "$BASE"
+    past_release by-hand 0 "$BASE" hand
+    past_feed v1.0-ci4 7
+}
+HISTORY=past_order release_case order v1.0
+check "run started again, the newest release is not at the top of the forge's list: refused with the reason" refused_for_newer
+
+past_covered() {
+    past_commit one; BASE=$C
+    past_commit two; NEWER=$C
+    past_release v1.0-ci4 6 "$NEWER"; past_feed v1.0-ci4 6
+    past_release v1.0-ci5 40 "$BASE" pre
+    past_release v1.0-ci6 50 "$BASE" draft
+}
+HISTORY=past_covered release_case covered v1.0
+check "run started again after a newer release, a pre-release and a draft have a higher versionCode: refused with the reason" refused_for_newer
+
+# the commit counts, not the versionCode: the dispatched commit builds 5, the newer release has 4
+# (its commit took back a raised versionCode)
+past_lower() {
+    past_commit one; BASE=$C
+    past_commit two; NEWER=$C
+    past_release v1.0-ci4 4 "$NEWER"; past_feed v1.0-ci4 4
+}
+HISTORY=past_lower release_case lower v1.0
+check "run started again after a newer release with a lower versionCode than this run builds: refused with the reason" refused_for_newer
+
+# neither commit contains the other: the dispatched one came to main with a merge after the release
+past_side() {
+    past_commit one
+    git -C "$H/seed" checkout -q -b topic
+    echo topic >"$H/seed/topic.txt"
+    git -C "$H/seed" add topic.txt
+    git -C "$H/seed" commit -qm topic
+    BASE=$(git -C "$H/seed" rev-parse HEAD)
+    git -C "$H/seed" checkout -q main
+    past_commit two; NEWER=$C
+    past_release v1.0-ci4 6 "$NEWER"; past_feed v1.0-ci4 6
+    git -C "$H/seed" merge -q -m merge topic
+    git -C "$H/seed" push -q "$H/forge/$REPOSITORY.git" main
+}
+HISTORY=past_side release_case merged v1.0
+check "run of a commit from a branch merged after the newest release: refused with the reason" refused_for_newer
+
+# nor does the run number count: a new run dispatched on an old commit
+past_late() {
+    past_commit one; BASE=$C
+    past_commit two; NEWER=$C
+    past_release v1.0-ci2 6 "$NEWER"; past_feed v1.0-ci2 6
+}
+HISTORY=past_late release_case late v1.0
+check "new run of a commit before the newest release: refused with the reason" refused_for_newer v1.0-ci2
+
+# What goes on as before.
+past_tip() {
+    past_commit one; past_release v1.0-ci2 6 "$C"; past_feed v1.0-ci2 6
+    past_commit two; BASE=$C
+}
+HISTORY=past_tip release_case tip v1.0
+check "run on the tip of main after a release: released one above it" released_from_base 7
+[ "$RC" = 0 ] || show_log
+check "run on the tip of main after a release: the version, the zip, the publish and update.json in the output, no error" \
+    sh -c 'grep -qx "==> version v1.0-ci3 versionCode 7 tag v1.0-ci3" "$1" && grep -q "^==> zip mod-v1.0-ci3.zip sha256 " "$1" &&
+        grep -qx "==> published v1.0-ci3" "$1" && grep -q "^==> done: .*/update.json -> v1.0-ci3$" "$1" && ! grep -q "^ERROR" "$1"' sh "$D/log"
+RACE=1 HISTORY=past_tip release_case tiprace v1.0
+check "run after a release, main moves while it runs: released" released_from_base 7
+check "run after a release, main moves while it runs: the commit in between kept" \
+    git --git-dir="$D/forge/$REPOSITORY.git" cat-file -e main:foreign.txt
+
+past_moved() {
+    past_tip
+    past_commit three; past_commit four
+}
+HISTORY=past_moved release_case moved v1.0
+check "failed run started again, no newer release, main moved on with other commits: released" released_from_base 7
+check "failed run started again, no newer release, main moved on with other commits: they are kept" \
+    [ "$(git --git-dir="$D/forge/$REPOSITORY.git" show main:code.txt)" = four ]
+
+# the commit of update.json comes after the released commit: neither of these two contains it
+past_same() {
+    past_commit one; BASE=$C
+    past_release v1.0-ci2 6 "$C"; past_feed v1.0-ci2 6
+}
+HISTORY=past_same release_case same v1.0
+check "the commit of the last release once more with a new run number: released one above it" released_from_base 7
+past_twice() {
+    past_commit one; BASE=$C
+    past_release v1.0-ci4 6 "$C"; past_feed v1.0-ci4 6
+}
+HISTORY=past_twice release_case twice v1.0
+check "failed run started again after a later run released the same commit: released one above it" released_from_base 7
+past_during() {
+    past_commit one; past_release v1.0-ci2 6 "$C"
+    past_commit two; BASE=$C
+    past_feed v1.0-ci2 6
+}
+HISTORY=past_during release_case during v1.0
+check "a commit that came to main while the last release ran, before its update.json: released" released_from_base 7
+
+# the last release is public, but its run ended before the commit of update.json
+past_unfed() {
+    past_commit one; past_release v1.0-ci1 6 "$C"; past_feed v1.0-ci1 6
+    past_commit two; past_release v1.0-ci2 7 "$C"
+    past_commit three; BASE=$C
+}
+HISTORY=past_unfed release_case unfed v1.0
+check "run after a release that update.json does not name, its commit contained: released one above that release" released_from_base 8
+# the same for this very run: its own release is public already
+past_own() {
+    past_commit one; past_release v1.0-ci2 6 "$C"; past_feed v1.0-ci2 6
+    past_commit two; BASE=$C
+    past_release v1.0-ci3 7 "$C"
+}
+HISTORY=past_own release_case own v1.0
+check "run started again after its own release came out: stops at the existing release, nothing made twice" \
+    sh -c '[ "$1" != 0 ] && grep -qF "ERROR: release v1.0-ci3 exists" "$2/log" && ! grep -qE "^(POST|PATCH|DELETE)" "$2/state/calls.tsv" &&
+        [ "$(git --git-dir="$3" for-each-ref)" = "$(cat "$2/state/refs-before")" ]' sh "$RC" "$D" "$D/forge/$REPOSITORY.git"
+
+# a tag alone is no release: upstream's tags are in the clone too, here one on a commit main lacks
+past_tagonly() {
+    past_commit one; past_stray
+    git -C "$H/seed" push -q "$H/forge/$REPOSITORY.git" "$STRAY:refs/tags/v9.0"
+    past_commit two; BASE=$C
+}
+HISTORY=past_tagonly release_case tagonly v1.0
+check "first release, a tag without a release is on a commit main does not have: released" released_from_base 5
+
+# nor do these stop a run for ever: main contains none of their commits
+past_hand() {
+    past_commit one; past_stray; past_release v1.0-ci2 6 "$C"; past_feed v1.0-ci2 6
+    past_commit two; BASE=$C
+    past_release v9.0 0 "$STRAY" hand
+}
+HISTORY=past_hand release_case hand v1.0
+check "run after a hand-made release without a versionCode, its commit not on main: released" released_from_base 7
+past_old() {
+    past_commit one; past_stray; past_release v1.0-ci1 6 "$STRAY"
+    past_commit two; past_release v1.0-ci2 7 "$C"; past_feed v1.0-ci2 7
+    past_commit three; BASE=$C
+}
+HISTORY=past_old release_case old v1.0
+check "run after a release, an older release is of a commit not on main: released" released_from_base 8
+past_notag() {
+    past_commit one
+    past_release v1.0-ci2 6 0123456789abcdef0123456789abcdef01234567 notag; past_feed v1.0-ci2 6
+    past_commit two; BASE=$C
+}
+HISTORY=past_notag release_case notag v1.0
+check "run after a release whose tag and commit are gone from the repository: released one above it" released_from_base 7
+
+# drafts and pre-releases are no published release (whether a pre-release raises the versionCode is
+# left open here: above what update.json offers is enough)
+past_draft() {
+    past_commit one; past_release v1.0-ci2 6 "$C"; past_feed v1.0-ci2 6
+    past_commit two; BASE=$C
+    past_commit three; past_release v1.0-ci4 50 "$C" draft
+}
+HISTORY=past_draft release_case draft v1.0
+check "failed run started again, a later commit has only a draft: released, the draft not counted" released_from_base 7
+past_pre() {
+    past_commit one; past_release v1.0-ci2 6 "$C"; past_feed v1.0-ci2 6
+    past_commit two; BASE=$C
+    past_commit three; past_release v1.0-ci4 40 "$C" pre
+}
+HISTORY=past_pre release_case pre v1.0
+PRE_VC=$(main_vc)
+check "failed run started again, a later commit has only a pre-release: released above update.json" \
+    sh -c '[ "$1" = true ] && [ "$2" -gt 6 ]' sh "$(released_from_base "$PRE_VC" && echo true)" "${PRE_VC:-0}"
+
+# an update.json with fewer keys, of a release with the older kind of tag
+past_oldfeed() {
+    past_commit one; past_release v1.0-fork2 6 "$C"
+    printf '{"version": "v1.0-fork2", "versionCode": 6}\n' >"$H/seed/.forgejo/update.json"
+    past_commit "update.json: v1.0-fork2"; BASE=$C
+}
+HISTORY=past_oldfeed release_case oldfeed v1.0
+check "run after a release with an older kind of update.json and tag: released one above it" released_from_base 7

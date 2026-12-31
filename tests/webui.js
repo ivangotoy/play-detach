@@ -807,6 +807,1261 @@ async function main() {
   rf = await restoreFile("", true);
   check("Add to list with an empty file: the error is shown, the list and its marks stay",
     rf.said.length === 1 && rf.said[0].startsWith("error:Error: no packages in ") && rf.marked === kept && rf.list === kept);
+
+  // The status line after a reboot, from the output of the real play-detach
+  // (root, pidof and the log are stand-ins): a report from before the boot is
+  // not "Active", the list waits for the Play Store; a report of this boot is,
+  // also with a clock corrected by a few seconds since
+  const aw = path.join(work, "after-boot");
+  for (const d of ["bin", "data", "storage", "noproc"]) fs.mkdirSync(path.join(aw, d), { recursive: true });
+  const awBin = { id: 'echo "${AW_UID:-0}"', pidof: '[ -n "$AW_PID" ] && echo "$AW_PID"', logcat: '[ -z "$AW_LOG" ] || echo "$AW_LOG"', magisk: "exit 1" };
+  for (const [c, text] of Object.entries(awBin)) fs.writeFileSync(path.join(aw, "bin", c), `#!/bin/sh\n${text}\n`, { mode: 0o755 });
+  const awFile = (n) => path.join(aw, "data", n);
+  // one status read of a page: rep = the last report in seconds after the
+  // boot (null: none), its step (null: no saved self-check), env, the detached
+  // apps the page knows, and the store file; the list is a minute older
+  const awPage = () => {
+    const env = { ...process.env, PATH: `${aw}/bin:${process.env.PATH}`, PD_BB: "1", PD_DATA_DIR: `${aw}/data`,
+      PD_STORAGE: `${aw}/storage`, PD_PROC: `${aw}/noproc`, PD_FS_ROOT: aw };
+    const now = {};
+    const read = new Function("exec", "CLI", "updateCounts", stateBody)(
+      async (cmd) => {
+        const r = cp.spawnSync("sh", ["-c", cmd], { cwd: work, encoding: "utf8", env: { ...env, ...now.env } });
+        return { errno: r.status, stdout: r.stdout || "", stderr: r.stderr || "" };
+      }, `${sq(process.env.SH || "sh")} ${sq(path.join(root, "module/play-detach"))}`, () => now.count);
+    return async (rep, { step = "ok", env: e = {}, count = 1, store = "" } = {}) => {
+      const boot = Math.floor(Date.now() / 1000) - Math.floor(Number(fs.readFileSync("/proc/uptime", "utf8").split(" ")[0]));
+      const at = rep === null ? 0 : boot + rep;
+      for (const n of ["status", "hook", "store"]) fs.rmSync(awFile(n), { force: true });
+      fs.writeFileSync(awFile("detach.list"), "com.example.app\n");
+      fs.utimesSync(awFile("detach.list"), (at || boot) - 60, (at || boot) - 60);
+      if (at) fs.writeFileSync(awFile("status"), `loaded=${at} packages=1\n`);
+      if (at && step) fs.writeFileSync(awFile("hook"), `hook=${step} api=36 at=${at}\n`);
+      if (store) fs.writeFileSync(awFile("store"), store);
+      Object.assign(now, { env: e, count });
+      return { s: await read(), at };
+    };
+  };
+  const awRead = (...a) => awPage()(...a);
+  check("status after a reboot, the last report is an hour older than the boot = pending", is(await awRead(-3600), "warn", "pending"));
+  check("status after a reboot, the last report is two minutes older than the boot = pending", is(await awRead(-120), "warn", "pending"));
+  check("status after a reboot, the last report has no saved self-check = pending", is(await awRead(-3600, { step: null }), "warn", "pending"));
+  for (const [n, s] of [["3 s before the boot by a clock corrected since", -3], ["in the second of the boot", 0], ["3 s after the boot", 3]]) {
+    check(`status, a report ${n} = ok`, is(await awRead(s), "ok", "ok"));
+  }
+  r = await awRead(-3600);
+  check("status after a reboot, before the Play Store reports: the time and the self-check of the last report stay",
+    r.s.loaded === r.at && r.s.hook === "ok" && r.s.api === 36 && r.s.detached === 1);
+  for (const step of ["plt", "reverted"]) {
+    check(`status after a reboot, step ${step} of the last start = error`, is(await awRead(-3600, { step }), "error", "fail"));
+  }
+  check("status after a reboot, the Play Store runs without the module = error",
+    is(await awRead(-3600, { env: { AW_PID: String(process.pid) } }), "error", "notloaded"));
+  check("status after a reboot, the Play Store was updated since = warn",
+    is(await awRead(-3600, { store: `code=84021 name=44.1 changed=${now}\n` }), "warn", "store"));
+  check("status after a reboot, no detached app = idle", is(await awRead(-3600, { count: 0 }), "idle", "none"));
+  check("status, no report saved but active in the log = ok",
+    is(await awRead(null, { env: { AW_LOG: `${now}.1 root 1 1 I PlayDetach: active in Play Store, 1 package(s) detached, API 36` } }), "ok", "ok"));
+  {
+    // one page that stays open
+    const page = awPage();
+    const { at } = await page(-3600);
+    r = await page(-3600, { env: { AW_UID: "2000" } });
+    check("status after a reboot, then a status that cannot be read = error, the values of the last read stay",
+      is(r, "error", "log") && r.s.logError.startsWith("Error: root is required") && r.s.loaded === at);
+    r = await page(3);
+    check("status after a reboot, once the Play Store reported = ok", is(r, "ok", "ok"));
+    r = await page(3, { env: { AW_UID: "2000" } });
+    check("status, a report of this boot, then a status that cannot be read = error, not ok", is(r, "error", "log"));
+  }
+
+  await pageRows();
+}
+
+// ---------------------------------------------------------------------------
+// The whole page: index.html, i18n.js and app.js run in a small document, every
+// command they send is run by sh with the real play-detach (stand-ins only for
+// Android's commands and for the root manager's calls). The page has a clock of
+// its own that is moved by hand: waits take no time, and every run is the same.
+// The rows look only at what a person sees and at what is on the list.
+// ---------------------------------------------------------------------------
+
+// A small document: what a WebView does as far as the pages can use it
+const VOID_TAGS = new Set(["meta", "link", "input", "br", "hr", "img"]);
+const unEsc = (x) => x.replace(/&(amp|lt|gt|quot|nbsp);/g, (_, k) => ({ amp: "&", lt: "<", gt: ">", quot: '"', nbsp: "\u00a0" })[k]);
+const camel = (k) => k.replace(/-(.)/g, (_, c) => c.toUpperCase());
+const kebab = (k) => k.replace(/[A-Z]/g, (c) => `-${c.toLowerCase()}`);
+
+class PageNode {
+  constructor(doc) { this.ownerDocument = doc; this.parentNode = null; this.childNodes = []; this.handlers = []; }
+  get parentElement() { return this.parentNode instanceof PageElement ? this.parentNode : null; }
+  get isConnected() { let n = this; while (n.parentNode) n = n.parentNode; return n === this.ownerDocument || n.isDoc === true; }
+  get firstChild() { return this.childNodes[0] || null; }
+  get lastChild() { return this.childNodes[this.childNodes.length - 1] || null; }
+  get children() { return this.childNodes.filter((n) => n instanceof PageElement); }
+  get firstElementChild() { return this.children[0] || null; }
+  get lastElementChild() { return this.children[this.children.length - 1] || null; }
+  get childElementCount() { return this.children.length; }
+  sibling(d, list) { const l = this.parentNode ? this.parentNode[list] : []; return l[l.indexOf(this) + d] || null; }
+  get nextSibling() { return this.sibling(1, "childNodes"); }
+  get previousSibling() { return this.sibling(-1, "childNodes"); }
+  get nextElementSibling() { return this.sibling(1, "children"); }
+  get previousElementSibling() { return this.sibling(-1, "children"); }
+  get textContent() { return this.childNodes.map((n) => n.textContent).join(""); }
+  set textContent(v) { this.replaceChildren(...(v === "" || v === null ? [] : [String(v)])); }
+  contains(n) { for (; n; n = n.parentNode) if (n === this) return true; return false; }
+  insertAt(at, nodes) {
+    for (const x of nodes) {
+      const n = x instanceof PageNode ? x : this.ownerDocument.createTextNode(String(x));
+      const next = n.isFragment ? [...n.childNodes] : [n];
+      for (const c of next) {
+        const mark = this.childNodes[at];
+        if (c.parentNode) c.parentNode.drop(c);
+        if (mark && mark !== c) at = this.childNodes.indexOf(mark);
+        c.parentNode = this;
+        this.childNodes.splice(at++, 0, c);
+      }
+    }
+  }
+  drop(n) {
+    const active = this.ownerDocument.activeElement;
+    if (active && n.contains(active)) this.ownerDocument.activeElement = this.ownerDocument.body;
+    this.childNodes.splice(this.childNodes.indexOf(n), 1);
+    n.parentNode = null;
+  }
+  append(...nodes) { this.insertAt(this.childNodes.length, nodes); }
+  prepend(...nodes) { this.insertAt(0, nodes); }
+  appendChild(n) { this.append(n); return n; }
+  removeChild(n) { this.drop(n); return n; }
+  insertBefore(n, ref) { this.insertAt(ref ? this.childNodes.indexOf(ref) : this.childNodes.length, [n]); return n; }
+  replaceChild(n, old) { old.replaceWith(n); return old; }
+  replaceChildren(...nodes) { for (const c of [...this.childNodes]) this.drop(c); this.append(...nodes); }
+  before(...nodes) { this.parentNode.insertAt(this.parentNode.childNodes.indexOf(this), nodes); }
+  after(...nodes) { this.parentNode.insertAt(this.parentNode.childNodes.indexOf(this) + 1, nodes); }
+  replaceWith(...nodes) { if (!this.parentNode) return; this.before(...nodes); this.remove(); }
+  remove() { if (this.parentNode) this.parentNode.drop(this); }
+  addEventListener(type, fn, opt) { if (fn) this.handlers.push({ type, fn, once: !!(opt && opt.once) }); }
+  removeEventListener(type, fn) { this.handlers = this.handlers.filter((h) => h.type !== type || h.fn !== fn); }
+  dispatchEvent(e) {
+    e.target = e.target || this;
+    for (let n = this; n && !e.stopped; n = e.bubbles ? n.parentNode || (n.isDoc ? n.defaultView : null) : null) {
+      e.currentTarget = n;
+      for (const h of [...n.handlers]) {
+        if (h.type !== e.type) continue;
+        if (h.once) n.removeEventListener(h.type, h.fn);
+        if (typeof h.fn === "function") h.fn.call(n, e);
+        else h.fn.handleEvent(e);
+      }
+    }
+    return !e.defaultPrevented;
+  }
+  *walk() { for (const c of this.childNodes) if (c instanceof PageElement) { yield c; yield* c.walk(); } }
+  querySelectorAll(sel) { return [...this.walk()].filter((e) => e.matches(sel)); }
+  querySelector(sel) { return this.querySelectorAll(sel)[0] || null; }
+}
+class PageText extends PageNode {
+  constructor(doc, text) { super(doc); this.data = text; }
+  get textContent() { return this.data; }
+  set textContent(v) { this.data = String(v); }
+}
+class PageEvent {
+  constructor(type, o = {}) { Object.assign(this, { bubbles: false, defaultPrevented: false, clientX: 0, clientY: 0 }, o); this.type = type; }
+  preventDefault() { this.defaultPrevented = true; }
+  stopPropagation() { this.stopped = true; }
+  stopImmediatePropagation() { this.stopped = true; }
+}
+class PageElement extends PageNode {
+  constructor(doc, tag) {
+    super(doc);
+    this.localName = tag;
+    this.attrs = new Map();
+    this.style = { setProperty(k, v) { this[k] = v; }, removeProperty(k) { delete this[k]; } };
+    this.dataset = new Proxy({}, {
+      get: (_, k) => (typeof k === "string" && this.attrs.has(`data-${kebab(k)}`) ? this.attrs.get(`data-${kebab(k)}`) : undefined),
+      set: (_, k, v) => (this.setAttribute(`data-${kebab(k)}`, v), true),
+      has: (_, k) => this.attrs.has(`data-${kebab(k)}`),
+      deleteProperty: (_, k) => (this.removeAttribute(`data-${kebab(k)}`), true),
+    });
+    Object.assign(this, { checked: false, disabled: false, value: "", scrollTop: 0 });
+  }
+  get tagName() { return this.localName.toUpperCase(); }
+  getAttribute(k) { return this.attrs.has(k) ? this.attrs.get(k) : null; }
+  hasAttribute(k) { return this.attrs.has(k); }
+  setAttribute(k, v) {
+    this.attrs.set(k, String(v));
+    if (k === "checked" || k === "disabled") this[k] = true;
+    if (k === "value") this.value = String(v);
+    this.ownerDocument.changed(this, k);
+  }
+  removeAttribute(k) { this.attrs.delete(k); if (k === "disabled") this.disabled = false; this.ownerDocument.changed(this, k); }
+  toggleAttribute(k, on = !this.attrs.has(k)) { if (on) this.setAttribute(k, ""); else this.removeAttribute(k); return on; }
+  get classList() {
+    const names = () => this.className.split(/\s+/).filter(Boolean);
+    const put = (l) => (this.className = l.join(" "));
+    return {
+      contains: (c) => names().includes(c),
+      add: (...cs) => put([...new Set([...names(), ...cs])]),
+      remove: (...cs) => put(names().filter((n) => !cs.includes(n))),
+      toggle(c, on = !names().includes(c)) { if (on) this.add(c); else this.remove(c); return on; },
+    };
+  }
+  set innerHTML(html) { this.replaceChildren(); parseHtml(html, this); }
+  matches(sel) { return sel.split(/,(?![^(]*\))/).some((s) => matchPath(this, s.trim().split(/\s*(>)\s*|\s+/).filter(Boolean))); }
+  closest(sel) { for (let n = this; n instanceof PageElement; n = n.parentNode) if (n.matches(sel)) return n; return null; }
+  focus() { if (this.isConnected) this.ownerDocument.activeElement = this; }
+  blur() { this.ownerDocument.activeElement = this.ownerDocument.body; }
+  select() {}
+  scrollIntoView() {}
+  getBoundingClientRect() { return { top: 0, left: 0, right: 0, bottom: 0, width: 0, height: 0 }; }
+  // A click: a label hands it on to its switch, as a browser does
+  click() {
+    if (this.disabled) return;
+    const box = this.localName === "input" && this.getAttribute("type") === "checkbox";
+    if (box) this.checked = !this.checked;
+    const kept = this.dispatchEvent(new PageEvent("click", { bubbles: true }));
+    if (box && !kept) this.checked = !this.checked;
+    else if (box) for (const type of ["input", "change"]) this.dispatchEvent(new PageEvent(type, { bubbles: true }));
+    else if (kept && this.localName === "label") { const i = this.querySelector("input"); if (i) i.click(); }
+  }
+}
+for (const [prop, attr] of [["id", "id"], ["className", "class"], ["type", "type"], ["title", "title"], ["lang", "lang"], ["src", "src"], ["href", "href"]]) {
+  Object.defineProperty(PageElement.prototype, prop, {
+    get() { return this.getAttribute(attr) || ""; },
+    set(v) { this.setAttribute(attr, v); },
+  });
+}
+for (const attr of ["hidden", "inert"]) {
+  Object.defineProperty(PageElement.prototype, attr, { get() { return this.hasAttribute(attr); }, set(v) { this.toggleAttribute(attr, !!v); } });
+}
+function matchPath(el, path) {
+  if (!matchOne(el, path[path.length - 1])) return false;
+  if (path.length === 1) return true;
+  if (path[path.length - 2] === ">") return el.parentElement !== null && matchPath(el.parentElement, path.slice(0, -2));
+  for (let n = el.parentElement; n; n = n.parentElement) if (matchPath(n, path.slice(0, -1))) return true;
+  return false;
+}
+function matchOne(el, one) {
+  const parts = one.match(/:not\([^)]*\)|\[[^\]]*\]|[#.:]?[\w*-]+/g) || [];
+  if (!parts.length || parts.join("") !== one) throw new Error(`the test's document does not know the selector ${one}`);
+  return parts.every((p) => {
+    if (p === "*") return true;
+    if (p[0] === "#") return el.id === p.slice(1);
+    if (p[0] === ".") return el.classList.contains(p.slice(1));
+    if (p.startsWith(":not(")) return !el.matches(p.slice(5, -1));
+    if (p === ":checked" || p === ":disabled") return el[p.slice(1)];
+    if (p === ":first-child") return el.previousElementSibling === null;
+    if (p === ":last-child") return el.nextElementSibling === null;
+    if (p[0] === "[") {
+      const m = p.match(/^\[([\w-]+)(?:([~^$*]?)=["']?(.*?)["']?)?\]$/);
+      const v = el.getAttribute(m[1]);
+      if (v === null || m[3] === undefined) return v !== null;
+      const w = m[3].replace(/\\(.)/g, "$1");
+      return { "": v === w, "~": v.split(/\s+/).includes(w), "^": v.startsWith(w), $: v.endsWith(w), "*": v.includes(w) }[m[2]];
+    }
+    if (p[0] === ":") throw new Error(`the test's document does not know the selector ${one}`);
+    return el.localName === p.toLowerCase();
+  });
+}
+function parseHtml(html, into) {
+  let at = into;
+  for (const m of html.matchAll(/<!--[\s\S]*?-->|<!\w[^>]*>|<\/([\w-]+)\s*>|<([\w-]+)((?:\s+[\w:-]+(?:\s*=\s*"[^"]*")?)*)\s*(\/?)>|[^<]+/g)) {
+    if (m[1]) {
+      for (let n = at; n !== into; n = n.parentNode) if (n.localName === m[1].toLowerCase()) { at = n.parentNode; break; }
+    } else if (m[2]) {
+      const el = new PageElement(into.ownerDocument, m[2].toLowerCase());
+      for (const a of m[3].matchAll(/([\w:-]+)(?:\s*=\s*"([^"]*)")?/g)) el.setAttribute(a[1], unEsc(a[2] || ""));
+      at.append(el);
+      if (!m[4] && !VOID_TAGS.has(el.localName)) at = el;
+    } else if (m[0][0] !== "<") at.append(new PageText(into.ownerDocument, unEsc(m[0])));
+  }
+}
+
+// The page's clock: timers run in their order when it is moved
+class PageClock {
+  constructor(now) { Object.assign(this, { now, seq: 0, timers: new Map(), after: null }); }
+  set(fn, ms = 0, every = 0) {
+    this.timers.set(++this.seq, { at: this.now + Math.max(0, Number(ms) || 0), n: this.seq, fn, every });
+    return this.seq;
+  }
+  clear(id) { this.timers.delete(id); }
+  async move(ms) {
+    const end = this.now + ms;
+    for (;;) {
+      await new Promise((r) => setImmediate(r)); // everything that waits for no timer
+      if (this.after) this.after();
+      let id = 0, next = null;
+      for (const [i, x] of this.timers) if (x.at <= end && (!next || x.at < next.at || (x.at === next.at && x.n < next.n))) [id, next] = [i, x];
+      if (!next) break;
+      this.now = next.at;
+      if (next.every) Object.assign(next, { at: this.now + next.every, n: ++this.seq });
+      else this.timers.delete(id);
+      try { next.fn(); } catch (e) { console.log(`# ${e.stack}`); }
+    }
+    this.now = end;
+  }
+}
+
+// The phone: the module's folders, Android's commands and the installed apps.
+// Its files are kept here and written to the scratch folder when a command has
+// to run: a command that was run before with the same files, at the same time
+// when it changes something, gives what it gave then.
+class Phone {
+  constructor(dir) {
+    this.dir = dir;
+    this.known = new Map();
+    this.onDisk = null;
+    for (const d of ["bin", "mod", "proc", "storage/Play-Detach", "storage/Download"]) fs.mkdirSync(path.join(dir, d), { recursive: true });
+    const put = (file, text) => fs.writeFileSync(path.join(dir, file), `#!/bin/sh\n${text}\n`, { mode: 0o755 });
+    for (const c of ["am", "cmd", "su", "magisk", "logcat", "dumpsys"]) put(`bin/${c}`, "exit 0");
+    put("bin/id", "echo 0");
+    put("bin/pidof", "exit 1");
+    // the time of the page's clock
+    put("bin/date", 'case "$1" in +%s) echo "$PAGE_NOW" ;; *) echo "2001-02-03 04:05" ;; esac');
+    const mv = cp.spawnSync("sh", ["-c", "command -v mv"], { encoding: "utf8" }).stdout.trim();
+    put("bin/mv", `[ ! -f "${dir}/data/disk-full" ] || { echo "mv: No space left on device" >&2; exit 1; }\nexec "${mv}" "$@"`);
+    // pm list packages: one line per app in no order, two spaces before
+    // installer=; -u also names the apps that are removed for the user; pm path
+    // says nothing and exits 1 for an app that is not there
+    put("bin/pm", `[ ! -f "${dir}/data/pm-fails" ] || { echo "cmd: Can't find service: package" >&2; exit 20; }
+[ ! -f "${dir}/data/pm-empty" ] || exit 0
+[ "$1" != path ] || { while read -r p k i there; do [ "$p" = "$2" ] && [ "$there" = 1 ] && echo "package:/data/app/$p/base.apk" && exit 0; done <"${dir}/data/pm-apps"; exit 1; }
+[ "$1 $2" = "list packages" ] || exit 255
+shift 2
+kind= inst= gone= dis= filter=
+while [ $# -gt 0 ]; do
+    case "$1" in
+        -3) kind=user ;; -s) kind=system ;; -i) inst=1 ;; -u) gone=1 ;; -d) dis=1 ;; -e) ;; --user) shift ;;
+        -*) echo "Error: Unknown option: $1"; exit 255 ;;
+        *) filter=$1 ;;
+    esac
+    shift
+done
+[ -z "$dis" ] || exit 0
+while read -r p k i there; do
+    [ -z "$kind" ] || [ "$kind" = "$k" ] || continue
+    [ "$there" = 1 ] || [ -n "$gone" ] || continue
+    case "$p" in *"$filter"*) echo "package:$p\${inst:+  installer=$i}" ;; esac
+done <"${dir}/data/pm-apps"`);
+    // the command's own folder is the repository: the copy only starts it
+    put("mod/play-detach", `exec "${process.env.SH || "sh"}" "${root}/module/play-detach" "$@"`);
+    this.env = { ...process.env, PATH: `${dir}/bin:${process.env.PATH}`, PD_BB: "1", PD_DATA_DIR: `${dir}/data`, PD_STORAGE: `${dir}/storage`, PD_PROC: `${dir}/proc` };
+  }
+  setApps(apps) { this.files = { ...this.files, "data/pm-apps": { text: apps.map((a) => `${a.pkg} ${a.system ? "system" : "user"} ${a.by} ${a.gone ? 0 : 1}\n`).join(""), time: 1 } }; }
+  put(name, text) { this.files = { ...this.files, [`data/${name}`]: { text, time: Math.floor(this.clock.now / 1000) } }; }
+  drop(name) { const { [`data/${name}`]: _, ...rest } = this.files; this.files = rest; }
+  run(cmd) {
+    const now = Math.floor(this.clock.now / 1000);
+    const had = `${cmd}\n${JSON.stringify(Object.entries(this.files).sort())}`;
+    const old = this.known.get(had) || this.known.get(`${now} ${had}`);
+    if (old) {
+      this.files = old.files;
+      return old.res;
+    }
+    const at = (name) => path.join(this.dir, name);
+    if (this.onDisk !== this.files) {
+      fs.rmSync(at("data"), { recursive: true, force: true });
+      fs.mkdirSync(at("data"));
+      for (const [name, f] of Object.entries(this.files)) {
+        fs.writeFileSync(at(name), f.text);
+        fs.utimesSync(at(name), f.time, f.time);
+      }
+    }
+    const real = cmd.split("/data/adb/modules/play-detach").join(at("mod")).split("/data/adb/play-detach").join(at("data")).split("/data/media/0").join(at("storage"));
+    const r = cp.spawnSync("sh", ["-c", real], { cwd: work, encoding: "utf8", env: { ...this.env, PAGE_NOW: String(now) } });
+    const back = (x) => (x || "").split(at("data")).join("/data/adb/play-detach").split(at("storage")).join("/data/media/0");
+    const res = { errno: r.status, stdout: back(r.stdout), stderr: back(r.stderr) };
+    const files = {};
+    let same = true;
+    for (const name of ["mod/module.prop", ...fs.readdirSync(at("data")).map((f) => `data/${f}`)]) {
+      const s = fs.statSync(at(name));
+      if (!s.isFile()) continue;
+      const before = this.files[name];
+      if (before && s.mtimeMs === before.time * 1000) files[name] = before;
+      else {
+        files[name] = { text: fs.readFileSync(at(name), "utf8"), time: now };
+        fs.utimesSync(at(name), now, now);
+        same = false;
+      }
+    }
+    same = same && Object.keys(this.files).length === Object.keys(files).length;
+    if (!same) this.files = files;
+    this.onDisk = this.files;
+    this.known.set(same ? had : `${now} ${had}`, { files: this.files, res });
+    return res;
+  }
+  // the command line, used outside the page
+  cli(args) {
+    const r = this.run(`/data/adb/modules/play-detach/play-detach ${args}`);
+    if (r.errno !== 0) throw new Error(`play-detach ${args}: ${r.stderr}`);
+    return r.stdout;
+  }
+  listed() { return this.cli("list").split("\n").filter(Boolean).sort().join(" "); }
+}
+
+const PAGE_APPS = [
+  { pkg: "com.example.gamma", label: "Gamma", by: "com.google.android.packageinstaller" },
+  { pkg: "com.example.alpha", label: "Alpha", by: "com.android.vending" },
+  { pkg: "com.example.delta", label: "Delta", by: "com.android.vending" },
+  { pkg: "com.example.beta", label: "Beta", by: "com.android.vending" },
+  { pkg: "com.example.video", label: "Video", system: true, by: "com.android.vending" },
+  { pkg: "com.android.settings", label: "Settings", system: true, by: "null" },
+];
+const [ALPHA, BETA, GAMMA, DELTA, VIDEO, GONE] = ["alpha", "beta", "gamma", "delta", "video", "gone"].map((n) => `com.example.${n}`);
+const PAGE_START = Math.floor(Date.now() / 1000) * 1000;
+let phone = null;
+
+// Opens the page. o.list: the detached apps; o.apps: the apps on the phone;
+// o.api false: a manager without the package calls; o.manager(what, apps,
+// seconds since the start): what it answers for "user", "system" (names) and
+// "info" (entries), undefined = as a manager that works; o.files: files in the
+// data folder; o.fresh: the list was changed just now; o.each(p): called at
+// every step of the clock; o.first: how long to wait for the first drawing
+async function openPage(o = {}) {
+  phone = phone || new Phone(path.join(work, "page"));
+  const clock = new PageClock(PAGE_START);
+  phone.clock = clock;
+  const hour = Math.floor(PAGE_START / 1000) - 3600;
+  phone.files = { "mod/module.prop": { text: fs.readFileSync(path.join(root, "module/module.prop"), "utf8"), time: hour } };
+  let apps = o.apps || PAGE_APPS;
+  phone.setApps(apps);
+  phone.put("no-auto-backup", "");
+  phone.put("lang", "en\n");
+  // the Play Store has started since the list was changed, the module works
+  phone.put("status", `loaded=${hour + 600} packages=1 api=4\n`);
+  phone.put("hook", `hook=ok api=36 at=${hour + 600}\n`);
+  if (o.list !== null) phone.put("detach.list", (o.list || []).map((n) => `${n}\n`).join(""));
+  phone.put("seen.list", apps.filter((a) => !a.system && !a.gone).map((a) => `${a.pkg}\n`).sort().join(""));
+  for (const [name, text] of Object.entries(o.files || {})) phone.put(name, text);
+  for (const f of Object.values(phone.files)) f.time = Math.min(f.time, hour);
+  if (o.fresh) phone.files["data/detach.list"].time = PAGE_START / 1000;
+
+  const doc = new PageNode(null);
+  doc.ownerDocument = doc;
+  const win = { handlers: [], parentNode: null, scrollY: 0 };
+  let watching = [];
+  Object.assign(doc, {
+    isDoc: true, defaultView: win, hidden: false, activeElement: null, readyState: "complete",
+    get visibilityState() { return this.hidden ? "hidden" : "visible"; },
+    createElement: (tag) => new PageElement(doc, tag.toLowerCase()),
+    createElementNS: (_, tag) => new PageElement(doc, tag),
+    createTextNode: (x) => new PageText(doc, String(x)),
+    createDocumentFragment: () => Object.assign(new PageNode(doc), { isFragment: true }),
+    getElementById: (id) => { for (const e of doc.walk()) if (e.id === id) return e; return null; },
+    changed(target, attributeName) {
+      for (const w of watching) {
+        if (w.target !== target) continue;
+        if (!w.records.length) queueMicrotask(() => w.fn(w.records.splice(0)));
+        w.records.push({ type: "attributes", target, attributeName });
+      }
+    },
+  });
+  parseHtml(fs.readFileSync(path.join(root, "module/webroot/index.html"), "utf8"), doc);
+  doc.documentElement = doc.querySelector("html");
+  doc.head = doc.querySelector("head");
+  doc.body = doc.activeElement = doc.querySelector("body");
+  const box = new Map();
+  const storage = { getItem: (k) => (box.has(k) ? box.get(k) : null), setItem: (k, v) => void box.set(k, String(v)), removeItem: (k) => void box.delete(k) };
+  storage.setItem("pd-lang", "en");
+  const entries = [null];
+  const go = (n) => clock.set(() => {
+    if (n >= 0 || entries.length + n < 1) return;
+    entries.splice(entries.length + n);
+    win.dispatchEvent(new PageEvent("popstate"));
+  });
+  const p = { doc, win, clock, sent: [], holds: [], answers: [], scrolled: 0 };
+  Object.assign(win, {
+    document: doc, console, queueMicrotask, isSecureContext: true, innerHeight: 800,
+    addEventListener: PageNode.prototype.addEventListener, removeEventListener: PageNode.prototype.removeEventListener, dispatchEvent: PageNode.prototype.dispatchEvent,
+    localStorage: storage, sessionStorage: { getItem: () => null, setItem() {}, removeItem() {} },
+    navigator: { language: "en", languages: ["en"], clipboard: { writeText: async () => {} }, vibrate() {} },
+    location: { href: "https://page.invalid/index.html", search: "", hash: "", reload() {} },
+    history: { get state() { return entries[entries.length - 1]; }, get length() { return entries.length; }, pushState: (s) => void entries.push(s), replaceState: (s) => void (entries[entries.length - 1] = s), back: () => go(-1), go },
+    MutationObserver: class {
+      constructor(fn) { this.fn = fn; }
+      observe(target) { watching.push({ target, fn: this.fn, records: [] }); }
+      disconnect() { watching = watching.filter((w) => w.fn !== this.fn); }
+    },
+    Event: PageEvent, CustomEvent: PageEvent, HTMLElement: PageElement, Element: PageElement, Node: PageNode, CSS: { escape: (x) => x.replace(/[^\w-]/g, "\\$&") },
+    setTimeout: (fn, ms) => clock.set(fn, ms), clearTimeout: (id) => clock.clear(id),
+    setInterval: (fn, ms) => clock.set(fn, ms, Math.max(1, ms)), clearInterval: (id) => clock.clear(id),
+    requestAnimationFrame: (fn) => clock.set(() => fn(clock.now - PAGE_START), 16), cancelAnimationFrame: (id) => clock.clear(id),
+    requestIdleCallback: (fn) => clock.set(() => fn({ didTimeout: false, timeRemaining: () => 10 }), 1), cancelIdleCallback: (id) => clock.clear(id),
+    performance: { now: () => clock.now - PAGE_START },
+    Date: class extends Date { constructor(...a) { if (a.length) super(...a); else super(clock.now); } static now() { return clock.now; } },
+    scrollTo() { p.scrolled++; },
+  });
+  win.window = win.self = win.globalThis = win;
+
+  const seconds = () => (clock.now - PAGE_START) / 1000;
+  const ofManager = (what, works) => {
+    const own = o.manager && o.manager(what, apps, seconds());
+    return JSON.stringify(own === undefined ? works() : own);
+  };
+  const info = (names) => names.map((n) => {
+    const a = apps.find((x) => x.pkg === n && !x.gone);
+    return a ? { packageName: n, versionName: "1.0", versionCode: 1, appLabel: a.label, isSystem: !!a.system, uid: 10100 } : { packageName: n, error: "Package not found or inaccessible" };
+  });
+  win.ksu = {
+    // the command runs at once, its answer comes a moment later
+    exec(cmd, opt, cb) {
+      p.sent.push({ cmd, at: clock.now });
+      const own = p.answers.find((a) => a.what.test(cmd));
+      const r = own ? own.give(cmd) : phone.run(cmd);
+      const cut = (x) => x.replace(/\n$/, "");
+      const answer = () => clock.set(() => typeof win[cb] === "function" && win[cb](r.errno, cut(r.stdout), cut(r.stderr)), 40);
+      const hold = p.holds.find((h) => h.what.test(cmd));
+      if (hold) hold.waiting.push(answer);
+      else answer();
+    },
+  };
+  if (o.api !== false) {
+    const names = (system) => apps.filter((a) => !a.gone && !!a.system === system).map((a) => a.pkg).sort();
+    win.ksu.listPackages = (type) => ofManager(type, () => (type === "system" ? names(true) : type === "user" ? names(false) : [...names(false), ...names(true)].sort()));
+    win.ksu.getPackagesInfo = (json) => ofManager("info", () => info(JSON.parse(json)));
+  }
+
+  const $ = (id) => doc.getElementById(id);
+  // a row of the list: the label around a switch that names the package
+  const rows = () => $("list").querySelectorAll("input").map((i) => i.closest("label") || i.parentNode);
+  const nameOf = (r) => (r.querySelector(".pkg") || r).textContent.trim();
+  Object.assign(p, {
+    $, rows,
+    row: (pkg) => rows().find((r) => nameOf(r) === pkg) || null,
+    names: () => rows().map((r) => nameOf(r).replace(/^com\.(example|android)\./, "")).join(" "),
+    // "on" or "off", "no row"
+    sw: (pkg) => { const r = p.row(pkg); return r ? (r.querySelector("input").checked ? "on" : "off") : "no row"; },
+    locked: (pkg) => { const r = p.row(pkg), i = r.querySelector("input"); return i.disabled || i.getAttribute("aria-disabled") === "true" || r.closest("[inert]") !== null; },
+    ghost: (pkg) => { const r = p.row(pkg); return !!r && r.textContent.includes("Not installed"); },
+    flip: (pkg) => p.row(pkg).click(),
+    tap: (id) => $(id).click(),
+    tab: (name) => doc.querySelectorAll(".tab").find((b) => b.dataset.tab === name).click(),
+    search(text) { $("search").value = text; $("search").dispatchEvent(new PageEvent("input", { bubbles: true })); },
+    language(l) { $("lang-btn").click(); doc.querySelectorAll("[data-lang]").find((b) => b.dataset.lang === l).click(); },
+    wait: (ms) => clock.move(ms),
+    count: (id) => Number($(id).textContent),
+    toast: () => ($("toast").classList.contains("show") ? $("toast").textContent : ""),
+    note: () => ($("ghost-note").hidden ? "" : $("ghost-text").textContent),
+    // the commands sent since the mark, without the module's path
+    mark: () => p.sent.length,
+    since: (n) => p.sent.slice(n).map((s) => s.cmd.split("/data/adb/modules/play-detach/play-detach").join("play-detach")),
+    // the answers of these commands come only after open()
+    hold(what) {
+      const h = { what, waiting: [], open() { p.holds = p.holds.filter((x) => x !== h); h.waiting.splice(0).forEach((f) => f()); } };
+      p.holds.push(h);
+      return h;
+    },
+    answer(what, give) { const a = { what, give }; p.answers.push(a); return () => (p.answers = p.answers.filter((x) => x !== a)); },
+    show(on) { doc.hidden = !on; doc.dispatchEvent(new PageEvent("visibilitychange", { bubbles: true })); if (on) win.dispatchEvent(new PageEvent("focus")); },
+    // the apps on the phone change; the background check sees it
+    setApps(next) { apps = next; phone.setApps(next); phone.cli("scan"); },
+    press: async (pkg) => {
+      const r = p.row(pkg);
+      r.dispatchEvent(new PageEvent("pointerdown", { bubbles: true }));
+      await clock.move(700);
+      r.dispatchEvent(new PageEvent("pointerup", { bubbles: true }));
+      r.click();
+    },
+  });
+  if (o.each) clock.after = () => o.each(p);
+  const names = Object.keys(win).filter((k) => !/^(handlers|parentNode|ksu)$/.test(k));
+  const load = (file) => new Function(...names, `"use strict";\n{\n${fs.readFileSync(path.join(root, "module/webroot", file), "utf8")}\n}`).apply(undefined, names.map((k) => win[k]));
+  load("i18n.js");
+  load("app.js");
+  await clock.move(o.first || 1500);
+  if (!o.late && !rows().length) throw new Error("the page shows no apps");
+  return p;
+}
+
+// One row of the results: good when f gives true; what went wrong otherwise is
+// said on a line of its own
+async function pageRow(name, f) {
+  let good = false;
+  try {
+    const r = await f();
+    good = r === true;
+    if (!good) console.log(`#   ${name}: ${r}`);
+  } catch (e) {
+    console.log(`#   ${name}: ${e.stack}`);
+  }
+  check(name, good);
+}
+// true, or what is not as wanted: [what, seen, wanted], ...
+const alike = (...list) => {
+  const bad = list.filter(([, seen, want]) => String(seen) !== String(want));
+  return bad.length === 0 || bad.map(([what, seen, want]) => `${what}: ${seen}, wanted ${want}`).join("; ");
+};
+
+async function pageRows() {
+  process.on("unhandledRejection", (e) => console.log(`# ${e && e.stack}`));
+  const plus = (p) => ({ pkg: p, label: p.replace("com.example.", "New "), by: "com.google.android.packageinstaller" });
+  const without = (...names) => PAGE_APPS.filter((a) => !names.includes(a.pkg));
+  const listed = (...names) => names.sort().join(" ");
+  const installed = new Set(PAGE_APPS.map((a) => a.pkg));
+  const answerOf = (errno, stdout, stderr) => () => ({ errno, stdout, stderr });
+  const reads = (sent) => sent.filter((c) => /play-detach list\b/.test(c)).length;
+  // the same rows as before, not new ones that look like them
+  const kept = (before, now) => before.length === now.length && before.every((r, i) => r === now[i]);
+
+  // --- the manager's app list is empty ---------------------------------------
+  // A manager that was started a moment ago answers with an empty list until it
+  // has read the apps; some never fill it
+  const nothing = (kinds, until) => (what, apps, sec) => (sec < until && kinds.includes(what) ? [] : undefined);
+  for (const [who, kinds] of [["the manager names no apps", ["user", "system", "info"]], ["the manager names no system apps", ["system"]]]) {
+    for (const [long, until] of [["for the first seconds", 3], ["all the time", Infinity]]) {
+      const o = () => ({ list: [ALPHA, VIDEO, GONE], manager: nothing(kinds, until) });
+      await pageRow(`page: ${who} ${long}: no installed app is shown as Not installed`, async () => {
+        const wrong = new Set();
+        const p = await openPage({ ...o(), late: true, each: (q) => {
+          for (const n of installed) if (q.ghost(n)) wrong.add(n);
+          if (q.note() && !/^1 app /.test(q.note())) wrong.add(q.note());
+        } });
+        p.tab("detached");
+        await p.wait(30000);
+        return alike(["shown as not installed", [...wrong].join(", ") || "none", "none"], ["Detached", p.names().split(" ").sort().join(" "), "alpha gone video"]);
+      });
+      await pageRow(`page: ${who} ${long}: a detached system app is among the system apps, switched on`, async () => {
+        const p = await openPage({ ...o(), late: true });
+        await p.wait(30000);
+        const among = p.sw(VIDEO);
+        p.tab("system");
+        return alike(["in User apps", among, "no row"], ["in System apps", p.sw(VIDEO), "on"], ["Not installed", p.ghost(VIDEO), false]);
+      });
+      await pageRow(`page: ${who} ${long}: Remove takes only the app that is not installed off the list`, async () => {
+        const p = await openPage({ ...o(), late: true });
+        p.tab("detached");
+        for (let i = 0; i < 120 && !p.note(); i++) await p.wait(250);
+        if (!p.note()) return "Remove was never offered for the app that is not installed";
+        p.tap("ghost-remove");
+        p.tap("confirm-yes");
+        await p.wait(7000);
+        return alike(["on the list", phone.listed(), listed(ALPHA, VIDEO)], ["the note", p.note(), ""]);
+      });
+    }
+  }
+  await pageRow("page: the manager names no apps for the first seconds, an app is installed meanwhile: it and the system apps are shown as installed", async () => {
+    const p = await openPage({ list: [VIDEO], manager: nothing(["user", "system", "info"], 6), late: true });
+    p.setApps([...PAGE_APPS, plus("com.example.fresh")]);
+    await p.wait(30000);
+    const fresh = [p.sw("com.example.fresh"), p.ghost("com.example.fresh")].join();
+    p.tab("system");
+    return alike(["the new app", fresh, "off,false"], ["the system app", [p.sw(VIDEO), p.ghost(VIDEO)].join(), "on,false"]);
+  });
+
+  // --- what stays: the app list ----------------------------------------------
+  await pageRow("page: the apps in their tabs: order, names, marks, switches and numbers", async () => {
+    const p = await openPage({ list: [BETA, VIDEO, GONE] });
+    const seen = () => p.rows().map((r) => `${r.querySelector(".name").textContent}${r.querySelector("input").checked ? "+" : ""}`).join("|");
+    const user = seen();
+    p.tab("system");
+    const system = seen();
+    p.tab("detached");
+    return alike(["User apps", user, "com.example.goneNot installed+|Beta+|Alpha|Delta|GammaSideloaded"], ["System apps", system, "Video+|Settings"], ["Detached", p.names(), "gone beta video"],
+      ["numbers", ["n-user", "n-system", "n-detached", "n-side"].map(p.count).join(), "4,2,3,1"], ["the note", p.note(), "1 app on the list is not installed."]);
+  });
+  await pageRow("page: a manager with a full list: one call of pm, no command more than needed before the first drawing", async () => {
+    let first = 0;
+    const p = await openPage({ list: [ALPHA, VIDEO], each: (q) => { if (!first && q.rows().length) first = q.sent.length; } });
+    await p.wait(20000);
+    const pm = p.sent.filter((s) => /\bpm (list|path)|package list/.test(s.cmd)).length;
+    // echo, language, version, status, list and pm; a second echo when the first is slow; what follows the drawing at once
+    return alike(["calls of pm", pm, 1], ["commands before the first drawing", first <= 8 || first, true]);
+  });
+  await pageRow("page: the manager's list is older than the last installs: no app is shown as Not installed for a moment", async () => {
+    const wrong = new Set();
+    const fresh = plus("com.example.fresh");
+    const old = { user: [ALPHA, BETA, DELTA, GAMMA] };
+    const p = await openPage({ apps: [...PAGE_APPS, fresh], list: [fresh.pkg, VIDEO], manager: (what) => old[what],
+      each: (q) => [fresh.pkg, ...installed].forEach((n) => q.ghost(n) && wrong.add(n)) });
+    await p.wait(7000);
+    return alike(["shown as not installed", [...wrong].join() || "none", "none"], ["the new app", p.sw(fresh.pkg), "on"], ["its name", p.row(fresh.pkg).textContent.includes("New fresh"), true]);
+  });
+  await pageRow("page: removed apps, also a system app removed for the user: marked, taken off the list with Remove, installed ones stay", async () => {
+    const p = await openPage({ apps: PAGE_APPS.map((a) => (a.pkg === VIDEO || a.pkg === DELTA ? { ...a, gone: true } : a)), list: [ALPHA, DELTA, VIDEO] });
+    p.tab("detached");
+    const marked = [ALPHA, DELTA, VIDEO].map(p.ghost).join();
+    p.tap("ghost-remove");
+    p.tap("confirm-yes");
+    await p.wait(1000);
+    return alike(["marked", marked, "false,true,true"], ["on the list", phone.listed(), ALPHA], ["Detached", p.names(), "alpha"], ["the message", p.toast(), "2 apps removed from the list"]);
+  });
+  await pageRow("page: the manager names no system apps, one is removed for the user: it is marked and taken off the list with Remove", async () => {
+    const p = await openPage({ apps: PAGE_APPS.map((a) => (a.pkg === VIDEO ? { ...a, gone: true } : a)), list: [ALPHA, VIDEO], manager: nothing(["system"], Infinity), late: true });
+    await p.wait(30000);
+    p.tab("detached");
+    const marked = [ALPHA, VIDEO].map(p.ghost).join();
+    p.tap("ghost-remove");
+    p.tap("confirm-yes");
+    await p.wait(1000);
+    return alike(["marked", marked, "false,true"], ["on the list", phone.listed(), ALPHA], ["Detached", p.names(), "alpha"]);
+  });
+  await pageRow("page: the manager names no user apps: they are taken from pm, none is shown as Not installed", async () => {
+    const p = await openPage({ list: [ALPHA, VIDEO], manager: nothing(["user"], Infinity), late: true });
+    await p.wait(30000);
+    return alike(["User apps", p.names().split(" ").sort().join(" "), "alpha beta delta gamma"], ["marked", p.ghost(ALPHA), false], ["switch", p.sw(ALPHA), "on"]);
+  });
+  await pageRow("page: the manager gives no details of the apps: the package names are shown, none as Not installed", async () => {
+    const p = await openPage({ list: [ALPHA, VIDEO], manager: nothing(["info"], Infinity) });
+    const user = p.names();
+    p.tab("system");
+    return alike(["User apps", user, "alpha beta delta gamma"], ["System apps", p.names(), "video settings"], ["marked", [ALPHA, VIDEO].some(p.ghost), false]);
+  });
+  await pageRow("page: the manager names only a part of the apps: those and the user apps of pm are shown as installed", async () => {
+    const some = { user: [ALPHA], system: ["com.android.settings"] };
+    const p = await openPage({ list: [ALPHA, BETA], manager: (what) => some[what] });
+    const user = p.names(), marked = [ALPHA, BETA, GAMMA, DELTA].some(p.ghost);
+    p.tab("system");
+    return alike(["User apps", user, "alpha beta delta gamma"], ["marked", marked, false], ["a system app it names", p.sw("com.android.settings"), "off"]);
+  });
+  await pageRow("page: the manager names no apps all the time: once the apps are shown each look reads only the status, no row is drawn again", async () => {
+    const p = await openPage({ list: [ALPHA, VIDEO], manager: nothing(["user", "system", "info"], Infinity), late: true });
+    await p.wait(30000);
+    const m = p.mark(), before = p.rows();
+    await p.wait(15000);
+    return alike(["other than the status", p.since(m).filter((c) => !c.startsWith("play-detach status")).join() || "none", "none"], ["the rows stay", before.length > 0 && kept(before, p.rows()), true]);
+  });
+  await pageRow("page: names that are no package names are left out, an app named as user app and as system app is a user app", async () => {
+    const own = { user: [ALPHA, BETA, GAMMA, DELTA, "not a name", "com.example.b;d", ""], system: [ALPHA, VIDEO, "com..example"], info: [] };
+    const p = await openPage({ list: [ALPHA], manager: (what) => own[what] });
+    const user = p.names();
+    p.tab("system");
+    return alike(["User apps", user, "alpha beta delta gamma"], ["System apps", p.names(), "video"]);
+  });
+  await pageRow("page: a manager without the package calls: both kinds of apps from pm, a removed app is marked", async () => {
+    const p = await openPage({ api: false, list: [BETA, VIDEO, GONE] });
+    const user = p.names(), marked = [GONE, BETA].map(p.ghost).join();
+    p.tab("system");
+    return alike(["User apps", user, "gone beta alpha delta gamma"], ["marked", marked, "true,false"], ["System apps", p.names(), "video settings"], ["switch", p.sw(VIDEO), "on"]);
+  });
+  for (const [how, file] of [["fails", "pm-fails"], ["answers nothing", "pm-empty"]]) {
+    await pageRow(`page: pm ${how}: the manager's apps stay as they are, none is shown as Not installed`, async () => {
+      const p = await openPage({ list: [ALPHA, VIDEO], files: { [file]: "" } });
+      await p.wait(7000);
+      const user = p.names(), marked = [ALPHA, VIDEO].some(p.ghost);
+      p.tab("system");
+      return alike(["User apps", user, "alpha beta delta gamma"], ["System apps", p.names(), "video settings"], ["marked", marked || p.ghost(VIDEO), false], ["the Sideloaded button", p.$("side").hidden, true]);
+    });
+    await pageRow(`page: a manager without the package calls and pm ${how}: the detached apps are shown switched on, the list stays`, async () => {
+      const p = await openPage({ api: false, list: [ALPHA, VIDEO], files: { [file]: "" } });
+      p.tab("detached");
+      await p.wait(7000);
+      return alike(["Detached", p.names(), "alpha video"], ["switches", [p.sw(ALPHA), p.sw(VIDEO)].join(), "on,on"], ["on the list", phone.listed(), listed(ALPHA, VIDEO)]);
+    });
+  }
+  await pageRow("page: apps installed and removed while it is open: shown, marked or gone at the next look, the selection keeps the others", async () => {
+    const p = await openPage({ list: [BETA] });
+    p.tap("select");
+    p.flip(ALPHA);
+    p.flip(DELTA);
+    p.setApps([...without(BETA, DELTA), plus("com.example.fresh")]);
+    await p.wait(4000);
+    return alike(["User apps", p.names(), "beta alpha gamma fresh"], ["the detached one", [p.ghost(BETA), p.sw(BETA)].join(), "true,on"],
+      ["the new one", p.row("com.example.fresh").textContent.includes("New freshSideloaded"), true], ["selected", p.$("sel-count").textContent, "1 selected"]);
+  });
+
+  // --- the list is drawn again while a switch is saved -------------------------
+  const redraws = [
+    ["another tab and back", (p) => { p.tab("system"); p.tab("user"); }],
+    ["the Sideloaded filter", (p) => p.tap("side")],
+    ["a search", async (p) => { p.search("gam"); await p.wait(200); }],
+    ["the X of the search", (p) => p.tap("clear"), async (p) => { p.search("gam"); await p.wait(200); }],
+    ["another language", (p) => p.language("ru")],
+    ["Select and its X", (p) => { p.tap("select"); p.tap("sel-close"); }],
+  ];
+  // the switch of Gamma, tapped; the answer of its command is held meanwhile
+  const saving = async (p, pkg = GAMMA) => {
+    const h = p.hold(/ (add|remove) /);
+    p.flip(pkg);
+    await p.wait(100);
+    return h;
+  };
+  const during = (p, pkg, want) => (p.row(pkg) === null ? "no row" : p.sw(pkg) === want || p.locked(pkg) ? "good" : `shows ${p.sw(pkg)} and can be tapped`);
+  for (const [what, draw, before] of redraws) {
+    for (const on of [true, false]) {
+      const want = on ? "on" : "off";
+      await pageRow(`page: a switch turned ${want}, ${what} while it is saved: it shows what is on the list`, async () => {
+        const p = await openPage({ list: on ? [BETA] : [BETA, GAMMA] });
+        if (before) await before(p);
+        const h = await saving(p);
+        await draw(p);
+        await p.wait(200);
+        const meanwhile = during(p, GAMMA, want);
+        h.open();
+        await p.wait(1000);
+        const after = p.sw(GAMMA);
+        await p.wait(7000);
+        return alike(["while it is saved", meanwhile, "good"], ["then", after, want], ["later", p.sw(GAMMA), want], ["locked", p.locked(GAMMA), false],
+          ["on the list", phone.listed(), on ? listed(BETA, GAMMA) : BETA], ["Detached", p.count("n-detached"), on ? 2 : 1]);
+      });
+    }
+  }
+  for (const on of [true, false]) {
+    const want = on ? "on" : "off", back = on ? "off" : "on";
+    await pageRow(`page: a switch turned ${want}, another tab and back while it is saved, the change fails: it goes back`, async () => {
+      const p = await openPage({ list: on ? [BETA] : [BETA, GAMMA], files: { "disk-full": "" } });
+      const h = await saving(p);
+      p.tab("system");
+      p.tab("user");
+      await p.wait(200);
+      const meanwhile = during(p, GAMMA, want);
+      h.open();
+      await p.wait(1000);
+      return alike(["while it is saved", meanwhile, "good"], ["then", p.sw(GAMMA), back], ["locked", p.locked(GAMMA), false],
+        ["the message", p.toast().includes("Error: cannot update /data/adb/play-detach/detach.list"), true], ["Detached", p.count("n-detached"), on ? 1 : 2]);
+    });
+  }
+  for (const [who, pkg] of [["an app", GAMMA], ["an app that is not installed", GONE]]) {
+    await pageRow(`page: ${who} switched off in the Detached tab, another tab and back while it is saved, the change fails: it is there, switched on`, async () => {
+      const p = await openPage({ list: [BETA, pkg], files: { "disk-full": "" } });
+      p.tab("detached");
+      const h = await saving(p, pkg);
+      p.tab("user");
+      p.tab("detached");
+      await p.wait(200);
+      h.open();
+      await p.wait(1000);
+      return alike(["its switch", p.sw(pkg), "on"], ["locked", p.row(pkg) !== null && p.locked(pkg), false], ["Detached", p.count("n-detached"), 2], ["on the list", phone.listed(), listed(BETA, pkg)]);
+    });
+  }
+  await pageRow("page: a switch turned on, the Detached tab opened while it is saved: the app is there, switched on", async () => {
+    const p = await openPage({ list: [BETA] });
+    const h = await saving(p);
+    p.tab("detached");
+    await p.wait(200);
+    h.open();
+    await p.wait(1000);
+    return alike(["Gamma", p.sw(GAMMA), "on"], ["locked", p.row(GAMMA) !== null && p.locked(GAMMA), false], ["Detached", p.count("n-detached"), 2]);
+  });
+  await pageRow("page: an app that is not installed switched off, another tab and back while it is saved: its row goes away", async () => {
+    const p = await openPage({ list: [ALPHA, GONE] });
+    p.tab("detached");
+    const h = await saving(p, GONE);
+    p.tab("user");
+    p.tab("detached");
+    await p.wait(200);
+    h.open();
+    await p.wait(1000);
+    return alike(["its row", p.sw(GONE), "no row"], ["on the list", phone.listed(), ALPHA], ["the note", p.note(), ""], ["Detached", p.count("n-detached"), 1]);
+  });
+  await pageRow("page: two switches one after the other, another tab and back while they are saved: both show what is on the list", async () => {
+    const p = await openPage({ list: [BETA] });
+    const h = p.hold(/ (add|remove) /);
+    p.flip(ALPHA);
+    p.flip(BETA);
+    await p.wait(100);
+    p.tab("system");
+    p.tab("user");
+    await p.wait(200);
+    const meanwhile = [during(p, ALPHA, "on"), during(p, BETA, "off")].join();
+    h.open();
+    await p.wait(1500);
+    return alike(["while they are saved", meanwhile, "good,good"], ["then", [p.sw(ALPHA), p.sw(BETA)].join(), "on,off"], ["on the list", phone.listed(), ALPHA]);
+  });
+  await pageRow("page: a switch turned on, drawn again, tapped a second time while it is saved: no tap that can be made is lost", async () => {
+    const p = await openPage({ list: [BETA] });
+    const h = await saving(p);
+    p.tab("system");
+    p.tab("user");
+    await p.wait(200);
+    const meanwhile = during(p, GAMMA, "on"), can = !p.locked(GAMMA);
+    p.flip(GAMMA);
+    await p.wait(100);
+    h.open();
+    await p.wait(2000);
+    const want = can ? "off" : "on";
+    return alike(["while it is saved", meanwhile, "good"], ["then", p.sw(GAMMA), want], ["on the list", phone.listed(), can ? BETA : listed(BETA, GAMMA)]);
+  });
+  for (const on of [true, false]) {
+    const want = on ? "on" : "off";
+    await pageRow(`page: a switch turned ${want} while the list is read again after a change from outside: it shows what is on the list`, async () => {
+      const p = await openPage({ list: on ? [BETA] : [BETA, GAMMA] });
+      const list = p.hold(/play-detach list/);
+      phone.cli(`add ${ALPHA}`);
+      await p.wait(4000);
+      if (!list.waiting.length) return "the list was not read again";
+      const h = await saving(p);
+      list.open();
+      await p.wait(200);
+      const meanwhile = during(p, GAMMA, want);
+      h.open();
+      await p.wait(1000);
+      const after = p.sw(GAMMA);
+      await p.wait(7000);
+      return alike(["while it is saved", meanwhile, "good"], ["then", after, want], ["later", p.sw(GAMMA), want], ["the change from outside", p.sw(ALPHA), "on"],
+        ["on the list", phone.listed(), on ? listed(ALPHA, BETA, GAMMA) : listed(ALPHA, BETA)]);
+    });
+  }
+  await pageRow("page: a switch turned on while a new app is looked up: it shows what is on the list, the new app is there", async () => {
+    const p = await openPage({ list: [BETA] });
+    const list = p.hold(/play-detach list/);
+    p.setApps([...PAGE_APPS, plus("com.example.fresh")]);
+    await p.wait(4000);
+    if (!list.waiting.length) return "the list was not read again";
+    const h = await saving(p);
+    list.open();
+    await p.wait(200);
+    const meanwhile = during(p, GAMMA, "on");
+    h.open();
+    await p.wait(1000);
+    return alike(["while it is saved", meanwhile, "good"], ["then", p.sw(GAMMA), "on"], ["the new app", p.sw("com.example.fresh"), "off"], ["on the list", phone.listed(), listed(BETA, GAMMA)]);
+  });
+
+  // --- what stays: the switches ------------------------------------------------
+  for (const on of [true, false]) {
+    const want = on ? "on" : "off";
+    await pageRow(`page: a switch turned ${want}: the new state at once, the message, the numbers, no row drawn again`, async () => {
+      const p = await openPage({ list: on ? [BETA] : [BETA, GAMMA] });
+      const before = p.rows();
+      p.$("search").focus();
+      const h = await saving(p);
+      const meanwhile = p.sw(GAMMA);
+      h.open();
+      await p.wait(500);
+      const said = p.toast(), n = on ? 2 : 1;
+      const line = p.$("status-text").textContent;
+      await p.wait(10000);
+      return alike(["while it is saved", meanwhile, want], ["then", p.sw(GAMMA), want], ["the message", said, on ? "Gamma detached" : "Gamma re-attached"], ["Detached", p.count("n-detached"), n],
+        ["the status line", line, `${n} ${n === 1 ? "app" : "apps"} detached - applies when the Play Store opens`],
+        ["the rows stay", kept(before, p.rows()), true], ["the place in the page stays", p.scrolled, 0], ["the search keeps the focus", p.doc.activeElement === p.$("search"), true]);
+    });
+    await pageRow(`page: a switch turned ${want}, the change fails: the new state first, then back with the error, no row drawn again`, async () => {
+      const p = await openPage({ list: on ? [BETA] : [BETA, GAMMA], files: { "disk-full": "" } });
+      const before = p.rows();
+      const h = await saving(p);
+      const meanwhile = p.sw(GAMMA);
+      h.open();
+      await p.wait(500);
+      return alike(["while it is saved", meanwhile, want], ["then", p.sw(GAMMA), on ? "off" : "on"], ["locked", p.locked(GAMMA), false],
+        ["the message", p.toast().includes("Error: cannot update /data/adb/play-detach/detach.list"), true], ["Detached", p.count("n-detached"), on ? 1 : 2], ["the rows stay", kept(before, p.rows()), true]);
+    });
+  }
+  await pageRow("page: an app that is not installed switched off: its row goes away, the others stay", async () => {
+    const p = await openPage({ list: [ALPHA, GONE] });
+    p.tab("detached");
+    const other = p.row(ALPHA);
+    p.flip(GONE);
+    await p.wait(500);
+    return alike(["Detached", p.names(), "alpha"], ["the other row stays", p.row(ALPHA) === other, true], ["the note", p.note(), ""], ["on the list", phone.listed(), ALPHA]);
+  });
+  await pageRow("page: an app switched off in the Detached tab stays visible until the next drawing", async () => {
+    const p = await openPage({ list: [ALPHA, BETA] });
+    p.tab("detached");
+    p.flip(ALPHA);
+    await p.wait(10000);
+    const still = p.names();
+    p.tab("user");
+    p.tab("detached");
+    return alike(["after it", still, "alpha beta"], ["drawn again", p.names(), "beta"]);
+  });
+  await pageRow("page: two switches quickly one after the other, then the first one again: all taps count, in their order", async () => {
+    const p = await openPage({ list: [BETA] });
+    p.flip(ALPHA);
+    p.flip(BETA);
+    await p.wait(1000);
+    const first = [p.sw(ALPHA), p.sw(BETA), phone.listed()].join();
+    p.flip(ALPHA);
+    await p.wait(1000);
+    const again = p.since(0).filter((c) => / (add|remove) /.test(c)).map((c) => c.match(/ (add|remove) com\.example\.\w+/)[0]).join();
+    return alike(["both", first, `on,off,${ALPHA}`], ["the first one again", [p.sw(ALPHA), phone.listed()].join(), "off,"], ["the commands", again, ` add ${ALPHA}, remove ${BETA}, remove ${ALPHA}`]);
+  });
+  await pageRow("page: no look at the status while a switch is saved, the next one after it", async () => {
+    const p = await openPage({ list: [BETA] });
+    const h = await saving(p);
+    const m = p.mark();
+    await p.wait(10000);
+    const meanwhile = p.since(m).length;
+    h.open();
+    await p.wait(4000);
+    return alike(["commands while it is saved", meanwhile, 0], ["after it", p.since(m).some((c) => c.includes("play-detach status")), true], ["the switch", p.sw(GAMMA), "on"]);
+  });
+  await pageRow("page: a switch turned on while the status is read: it stays on, no row is drawn again", async () => {
+    const p = await openPage({ list: [BETA] });
+    const st = p.hold(/play-detach status/);
+    await p.wait(3000);
+    if (!st.waiting.length) return "the status was not read";
+    const before = p.rows();
+    const h = await saving(p);
+    st.open();
+    await p.wait(200);
+    const meanwhile = p.sw(GAMMA);
+    h.open();
+    await p.wait(7000);
+    return alike(["while it is saved", meanwhile, "on"], ["then", p.sw(GAMMA), "on"], ["the rows stay", kept(before, p.rows()), true]);
+  });
+  await pageRow("page: selecting several apps and the long press: a tap selects, no switch changes, one command for all", async () => {
+    const p = await openPage({ list: [BETA] });
+    await p.press(ALPHA);
+    const menu = [p.$("appsheet").hidden, p.$("app-title").textContent, p.sw(ALPHA)].join();
+    p.tap("app-select");
+    p.flip(DELTA);
+    const chosen = [p.$("sel-count").textContent, p.sw(ALPHA), p.sw(DELTA)].join();
+    const m = p.mark();
+    p.tap("sel-detach");
+    await p.wait(1000);
+    return alike(["the menu", menu, "false,Alpha,off"], ["selected", chosen, "2 selected,off,off"], ["commands", p.since(m).filter((c) => c.includes(" add ")).join(), `play-detach add ${ALPHA} ${DELTA}`],
+      ["switches", [ALPHA, BETA, GAMMA, DELTA].map(p.sw).join(), "on,on,off,on"], ["selecting", p.$("selbar").hidden, true]);
+  });
+
+  // --- the list is changed outside the page, the number stays the same -----------
+  const swap = (off, on) => {
+    phone.cli(`remove ${off}`);
+    phone.cli(`add ${on}`);
+  };
+  const states = (p) => [ALPHA, BETA, GAMMA].map(p.sw).join();
+  await pageRow("page: one app re-attached and another one detached from the command line: both switches are right", async () => {
+    const p = await openPage({ list: [ALPHA] });
+    swap(ALPHA, BETA);
+    await p.wait(7000);
+    return alike(["switches", states(p), "off,on,off"], ["Detached", p.count("n-detached"), 1]);
+  });
+  await pageRow("page: one app re-attached and another one detached from the command line: Detach all leaves none out", async () => {
+    const p = await openPage({ list: [ALPHA] });
+    swap(ALPHA, BETA);
+    await p.wait(7000);
+    p.tap("detach-shown");
+    p.tap("confirm-yes");
+    await p.wait(1000);
+    return alike(["on the list", phone.listed(), listed(ALPHA, BETA, DELTA, GAMMA)], ["switches", states(p), "on,on,on"]);
+  });
+  await pageRow("page: one app re-attached and another one detached from the command line: the Detached tab shows the new one", async () => {
+    const p = await openPage({ list: [ALPHA, VIDEO] });
+    p.tab("detached");
+    swap(ALPHA, BETA);
+    await p.wait(7000);
+    return alike(["Detached", p.names(), "beta video"]);
+  });
+  await pageRow("page: an app that is not installed taken off the list and another one detached from the command line: its row and the note go away", async () => {
+    const p = await openPage({ list: [GONE] });
+    swap(GONE, BETA);
+    await p.wait(7000);
+    p.tab("detached");
+    return alike(["Detached", p.names(), "beta"], ["the note", p.note(), ""]);
+  });
+  await pageRow("page: two such changes one after the other from the command line: the switches are right after each", async () => {
+    const p = await openPage({ list: [ALPHA] });
+    swap(ALPHA, BETA);
+    await p.wait(7000);
+    const first = states(p);
+    swap(BETA, GAMMA);
+    await p.wait(7000);
+    return alike(["after the first", first, "off,on,off"], ["after the second", states(p), "off,off,on"]);
+  });
+  await pageRow("page: such a change while it is hidden: the switches are right at once when it is shown again", async () => {
+    const p = await openPage({ list: [ALPHA] });
+    p.show(false);
+    await p.wait(5000);
+    swap(ALPHA, BETA);
+    await p.wait(20000);
+    p.show(true);
+    await p.wait(1000);
+    return alike(["switches", states(p), "off,on,off"]);
+  });
+  for (const [what, act] of [["Status and settings opened", (p) => p.tap("status")], ["another language chosen", (p) => p.language("ru")]]) {
+    await pageRow(`page: such a change, ${what} before the next look: the switches are right`, async () => {
+      const p = await openPage({ list: [ALPHA] });
+      await p.wait(4000);
+      // right after a look, so that the next one comes seconds after the change
+      const m = p.mark();
+      for (let i = 0; i < 100 && p.mark() === m; i++) await p.wait(50);
+      await p.wait(100);
+      swap(ALPHA, BETA);
+      await p.wait(300);
+      act(p);
+      await p.wait(10000);
+      return alike(["switches", states(p), "off,on,off"], ["Detached", p.count("n-detached"), 1]);
+    });
+  }
+  await pageRow("page: such a change by a list file with an older time (the clock was corrected): the switches are right", async () => {
+    const p = await openPage({ list: [ALPHA] });
+    const time = phone.files["data/detach.list"].time - 500;
+    phone.files = { ...phone.files, "data/detach.list": { text: `${BETA}\n`, time } };
+    await p.wait(7000);
+    return alike(["switches", states(p), "off,on,off"]);
+  });
+  await pageRow("page: such a change some seconds after a switch of the page: all switches are right", async () => {
+    const p = await openPage({ list: [ALPHA] });
+    p.flip(GAMMA);
+    await p.wait(5000);
+    swap(ALPHA, BETA);
+    await p.wait(7000);
+    return alike(["switches", states(p), "off,on,on"]);
+  });
+  await pageRow("page: such a change, then a switch of the page before it looked again: all switches are right", async () => {
+    const p = await openPage({ list: [ALPHA] });
+    swap(ALPHA, BETA);
+    await p.wait(1100);
+    p.flip(GAMMA);
+    await p.wait(7000);
+    return alike(["switches", states(p), "off,on,on"], ["on the list", phone.listed(), listed(BETA, GAMMA)]);
+  });
+  await pageRow("page: opened in the second the list was changed, such a change still in that second: the switches are right", async () => {
+    const p = await openPage({ list: [ALPHA], fresh: true, first: 700 });
+    swap(ALPHA, BETA);
+    await p.wait(7000);
+    return alike(["switches", states(p), "off,on,off"], ["Detached", p.count("n-detached"), 1]);
+  });
+  await pageRow("page: a switch of the page and such a change in the same second: all switches are right", async () => {
+    const p = await openPage({ list: [ALPHA] });
+    p.flip(GAMMA);
+    await p.wait(300);
+    swap(ALPHA, BETA);
+    await p.wait(7000);
+    return alike(["switches", states(p), "off,on,on"], ["on the list", phone.listed(), listed(BETA, GAMMA)]);
+  });
+  await pageRow("page: such a change, the list cannot be read at first: the switches are right once it can", async () => {
+    const p = await openPage({ list: [ALPHA] });
+    const works = p.answer(/play-detach list/, answerOf(1, "", "Error: cannot read /data/adb/play-detach/detach.list\n"));
+    swap(ALPHA, BETA);
+    await p.wait(4000);
+    works();
+    await p.wait(7000);
+    return alike(["switches", states(p), "off,on,off"]);
+  });
+
+  await pageRow("page: restore of a backup with the apps of the list, the list cannot be read right after it: the switches are right once it can", async () => {
+    const p = await openPage({ list: [ALPHA] });
+    phone.cli("backup");
+    await p.wait(7000);
+    p.tap("restore");
+    await p.wait(1000);
+    p.$("picker-list").children.find((b) => b.textContent.includes("play-detach-backup.txt")).click();
+    const works = p.answer(/play-detach list/, answerOf(1, "", "Error: cannot read /data/adb/play-detach/detach.list\n"));
+    const m = p.mark();
+    p.tap("confirm-yes");
+    await p.wait(1000);
+    works();
+    await p.wait(7000);
+    return alike(["restored", p.since(m).filter((c) => c.startsWith("play-detach restore ")).length, 1], ["switches", states(p), "on,off,off"], ["Detached", p.count("n-detached"), 1], ["on the list", phone.listed(), ALPHA]);
+  });
+
+  // --- what stays: the look at the status every few seconds -----------------------
+  await pageRow("page: nothing changes: each look reads only the status, no row is drawn again", async () => {
+    const p = await openPage({ list: [ALPHA, GONE] });
+    await p.wait(4000);
+    const m = p.mark(), before = p.rows();
+    await p.wait(30000);
+    const sent = p.since(m);
+    return alike(["commands", sent.length, 10], ["other than the status", sent.filter((c) => !c.startsWith("play-detach status")).join() || "none", "none"],
+      ["the rows stay", kept(before, p.rows()), true], ["the place in the page stays", p.scrolled, 0]);
+  });
+  await pageRow("page: a list edited by hand (comments, empty lines, spaces, no line end): nothing is read or drawn again and again", async () => {
+    const p = await openPage({ files: { "detach.list": `# my apps\r\n\r\n  ${GAMMA}  \n\n${ALPHA}` } });
+    await p.wait(4000);
+    const m = p.mark(), before = p.rows();
+    await p.wait(15000);
+    return alike(["switches", states(p), "on,off,on"], ["readings of the list", reads(p.since(m)), 0], ["the rows stay", kept(before, p.rows()), true]);
+  });
+  await pageRow("page: after a switch of the page the list is not read again and again, no row is drawn again", async () => {
+    const p = await openPage({ list: [ALPHA] });
+    const m = p.mark(), before = p.rows();
+    p.flip(BETA);
+    await p.wait(20000);
+    const all = reads(p.since(m)), later = p.mark();
+    p.flip(BETA);
+    await p.wait(20000);
+    return alike(["readings of the list", all <= 2 || all, true], ["after the next one", reads(p.since(later)) <= 2 || reads(p.since(later)), true],
+      ["calls of pm", p.since(m).filter((c) => c.startsWith("pm ")).length, 0], ["the rows stay", kept(before, p.rows()), true]);
+  });
+  for (const [what, ahead] of [["", 0], [" and lies ahead (the clock was corrected)", 3600]]) {
+    await pageRow(`page: only the time of the list file changes${what}: it is not read again and again, the switches stay`, async () => {
+      const p = await openPage({ list: [ALPHA] });
+      await p.wait(1000);
+      const m = p.mark(), time = Math.floor(p.clock.now / 1000) + ahead;
+      phone.files = { ...phone.files, "data/detach.list": { text: `${ALPHA}\n`, time } };
+      await p.wait(30000);
+      return alike(["readings of the list", reads(p.since(m)) <= 3 || reads(p.since(m)), true], ["switches", states(p), "on,off,off"]);
+    });
+  }
+  await pageRow("page: an app that is on the list detached again from the command line: nothing is read or drawn again", async () => {
+    const p = await openPage({ list: [ALPHA] });
+    await p.wait(4000);
+    const m = p.mark(), before = p.rows();
+    phone.cli(`add ${ALPHA}`);
+    await p.wait(10000);
+    return alike(["readings of the list", reads(p.since(m)), 0], ["the rows stay", kept(before, p.rows()), true]);
+  });
+  await pageRow("page: an app detached from the command line, and one re-attached: shown at the next look", async () => {
+    const p = await openPage({ list: [ALPHA] });
+    phone.cli(`add ${BETA}`);
+    await p.wait(4000);
+    const more = states(p);
+    phone.cli(`remove ${ALPHA}`);
+    await p.wait(4000);
+    return alike(["one more", more, "on,on,off"], ["one less", states(p), "off,on,off"], ["Detached", p.count("n-detached"), 1]);
+  });
+  await pageRow("page: a switch of the page and an app detached from the command line in the same second: all are right", async () => {
+    const p = await openPage({ list: [ALPHA] });
+    p.flip(GAMMA);
+    phone.cli(`add ${BETA}`);
+    await p.wait(7000);
+    return alike(["switches", states(p), "on,on,on"], ["on the list", phone.listed(), listed(ALPHA, BETA, GAMMA)]);
+  });
+  await pageRow("page: the first list file made from the command line, then the file is lost: the switches follow", async () => {
+    const p = await openPage({ list: null });
+    const none = states(p);
+    phone.cli(`add ${BETA}`);
+    await p.wait(4000);
+    const one = states(p);
+    phone.drop("detach.list");
+    await p.wait(4000);
+    return alike(["no file", none, "off,off,off"], ["the first app", one, "off,on,off"], ["the file is lost", states(p), "off,off,off"]);
+  });
+  await pageRow("page: a new app detached automatically and another one re-attached: both are right", async () => {
+    const p = await openPage({ list: [ALPHA], files: { "auto-detach": "" } });
+    phone.cli(`remove ${ALPHA}`);
+    p.setApps([...PAGE_APPS, plus("com.example.fresh")]);
+    await p.wait(7000);
+    return alike(["switches", states(p), "off,off,off"], ["the new app", [p.sw("com.example.fresh"), p.ghost("com.example.fresh")].join(), "on,false"]);
+  });
+  await pageRow("page: the status cannot be read for a while: the list is not read again, the switches stay", async () => {
+    const p = await openPage({ list: [ALPHA, VIDEO] });
+    await p.wait(4000);
+    const m = p.mark(), before = p.rows();
+    let works = p.answer(/play-detach status/, answerOf(1, "", ""));
+    await p.wait(7000);
+    works();
+    works = p.answer(/play-detach status/, answerOf(1, "loaded=0\nloaded_packages=0\nlist_changed=0\ndetached=0\nhook=unknown\nnot_loaded=0\n", "Error: cannot read /data/adb/play-detach/detach.list\n"));
+    await p.wait(7000);
+    const line = p.$("status").dataset.state;
+    works();
+    await p.wait(4000);
+    return alike(["the status line", line, "error"], ["readings of the list", reads(p.since(m)), 0], ["the rows stay", kept(before, p.rows()), true], ["switches", states(p), "on,off,off"], ["later", p.$("status").dataset.state, "ok"]);
+  });
+  await pageRow("page: one more app from outside, the list cannot be read at first: the switches stay, then they are right", async () => {
+    const p = await openPage({ list: [ALPHA] });
+    const works = p.answer(/play-detach list/, answerOf(1, "", "Error: cannot read /data/adb/play-detach/detach.list\n"));
+    phone.cli(`add ${BETA}`);
+    await p.wait(4000);
+    const meanwhile = states(p);
+    works();
+    await p.wait(4000);
+    return alike(["meanwhile", meanwhile, "on,off,off"], ["then", states(p), "on,on,off"]);
+  });
+  await pageRow("page: hidden it sends nothing, shown again it looks at once", async () => {
+    const p = await openPage({ list: [ALPHA] });
+    p.show(false);
+    await p.wait(1000);
+    const m = p.mark();
+    phone.cli(`add ${BETA}`);
+    await p.wait(20000);
+    const hidden = p.since(m).length;
+    p.show(true);
+    await p.wait(1000);
+    return alike(["commands while hidden", hidden, 0], ["switches", states(p), "on,on,off"]);
+  });
+  await pageRow("page: a change from outside while apps are selected and searched: the selection, the search and the place in the page stay", async () => {
+    const p = await openPage({ list: [] });
+    p.search("example");
+    await p.wait(200);
+    p.tap("select");
+    p.flip(ALPHA);
+    p.flip(BETA);
+    phone.cli(`add ${GAMMA}`);
+    await p.wait(4000);
+    const seen = [states(p), p.$("sel-count").textContent, p.$("search").value, p.names(), p.scrolled].join("; ");
+    p.tap("sel-detach");
+    await p.wait(1000);
+    return alike(["seen", seen, "off,off,on; 2 selected; example; gamma alpha beta delta; 0"], ["on the list", phone.listed(), listed(ALPHA, BETA, GAMMA)]);
+  });
 }
 
 main().then(
