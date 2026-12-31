@@ -40,6 +40,13 @@
 - A module update no longer replaces the automatic backup when the list holds comments or empty lines only
 - After the module is removed, the command in Termux removes itself at its next use when the uninstaller could not
 - WebUI: the switches for automatic detach and the installers no longer jump back for a moment
+- A list saved while the clock was ahead no longer keeps the status on "The list changed" after the clock is right again
+- Apps installed while the module was switched off are looked for as soon as it is switched on again
+- WebUI: "Detached on" is right after a failed read of the history and after two changes in one second
+- WebUI: a new app no longer stays "Not installed" when `pm` fails once
+- WebUI: apps that are only in the work profile are listed on Android 10 to 12
+- WebUI: the message about a missing root manager follows a change of the language
+- `build.sh` takes a relative `OUT_DIR`, and an older zip stays until the new one is complete
 
 ### Fork changes after v1.5.3-ci23
 
