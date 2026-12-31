@@ -885,6 +885,7 @@ async function restore(file, merge) {
     await loadDetached();
   } catch (e) {
     read = false;
+    listStamp = ""; // the marks are cleared: poll reads the list again
     toast(String(e.message || e), true);
   }
   render();

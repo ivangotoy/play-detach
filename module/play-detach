@@ -816,24 +816,6 @@ scan_apps() {
         IFS=$old_ifs
     fi
 
-    # Apps that were removed leave the automatic detach log. $cur has one
-    # "<package> <installer>" line per app: matched in the shell, so no
-    # failed command can make an installed app look removed.
-    if [ -s "$AUTO_LOG" ] && [ -f "$SEEN" ]; then
-        keep=$(while read -r ts what; do
-            case "$what" in
-                skip\ *) echo "$ts $what" ;;
-                *) case "
-$cur" in *"
-$what "*) echo "$ts $what" ;; esac ;;
-            esac
-        done <"$AUTO_LOG")
-        if [ "$keep" != "$(cat "$AUTO_LOG")" ]; then
-            if [ -n "$keep" ]; then lines_of "$keep" >"$AUTO_LOG.tmp.$$"; else : >"$AUTO_LOG.tmp.$$"; fi &&
-                mv -f "$AUTO_LOG.tmp.$$" "$AUTO_LOG" || rm -f "$AUTO_LOG.tmp.$$"
-        fi
-    fi
-
     # A seen app that pm does not list now was removed, or it is on an adopted
     # SD card that is away: the system still knows its volume then. It stays
     # in seen.list, or it would look new when the card is back. When the dump
@@ -852,6 +834,28 @@ $p "*) ;; *) echo "$p" ;; esac
             /^ *volumeUuid=/ { if (p in want) print p }
             /^\*\*\* SERVICE .* DUMP TIMEOUT/ { cut = 1 }
             END { exit (!NR || cut) }') || away=$gone
+    fi
+
+    # Apps that were removed leave the automatic detach log. $cur has one
+    # "<package> <installer>" line per app: matched in the shell, so no
+    # failed command can make an installed app look removed.
+    if [ -s "$AUTO_LOG" ] && [ -f "$SEEN" ]; then
+        keep=$(while read -r ts what; do
+            case "$what" in
+                skip\ *) echo "$ts $what" ;;
+                *) case "
+$cur
+$away
+" in *"
+$what "* | *"
+$what
+"*) echo "$ts $what" ;; esac ;;
+            esac
+        done <"$AUTO_LOG")
+        if [ "$keep" != "$(cat "$AUTO_LOG")" ]; then
+            if [ -n "$keep" ]; then lines_of "$keep" >"$AUTO_LOG.tmp.$$"; else : >"$AUTO_LOG.tmp.$$"; fi &&
+                mv -f "$AUTO_LOG.tmp.$$" "$AUTO_LOG" || rm -f "$AUTO_LOG.tmp.$$"
+        fi
     fi
 
     # New apps to detach: the list lock is taken first, so a busy list stops
