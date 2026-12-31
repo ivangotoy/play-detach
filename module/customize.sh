@@ -273,11 +273,11 @@ exec su -c /data/adb/modules/play-detach/play-detach "$@"
 )
 rc=$?
 # 127, not found: uninstall.sh runs before the first unlock and cannot reach
-# this file, so it goes here once the module is gone. One that was installed
-# and waits for the restart has a folder already.
+# this file, so it goes here once the module's data is gone. A module that waits
+# for the restart has its data already, but not everywhere a folder in modules.
 me=/data/data/com.termux/files/usr/bin/play-detach
 if [ $rc = 127 ] &&
-    su -c '[ ! -e /data/adb/modules/play-detach ] && [ ! -e /data/adb/modules_update/play-detach ]' &&
+    su -c '[ ! -e /data/adb/play-detach ]' &&
     grep -q '/data/adb/modules/play-detach/' "$me" 2>/dev/null && rm -f "$me"; then
     echo "Play Detach is not installed any more: this command was removed from Termux" >&2
 fi
