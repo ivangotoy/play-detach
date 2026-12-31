@@ -7116,7 +7116,15 @@ rp_do_forwardupdateyears() { rp_forward 1577880000 1500000000; }
 rp_case forwardupdateyears "status, the clock is put forward by 50 years, the Play Store was updated at a time between the two: active"
 # the time of the boot is worked out in whole seconds and can differ by one from look to look
 rp_do_nextsecond() {
-    rp_report -60 60
+    lo=
+    for i in 1 2 3 4 5 6 7 8 9 10 11 12; do
+        rp_up
+        at=$(($(date +%s) - up))
+        [ -n "$lo" ] && [ "$at" -ge "$lo" ] || lo=$at
+        sleep 0.1
+    done
+    at=$((lo + up - 60)) # the earlier one of the two
+    rp_line "uptime=$((up - 60)) boot_id=$RP_BOOT list=$(rp_list)"
     echo "code=84021 name=44.1.20-31 changed=$((at + 1)) uid=$RP_UID" >"$D/data/store"
     for i in 1 2 3 4 5 6 7 8 9 10 11 12; do
         rp_says "$RP_UPDATED" && cm_out list_loaded=0 || return 1
