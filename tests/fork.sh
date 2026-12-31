@@ -5626,3 +5626,238 @@ done
 if have pkill; then pkill -f "$SW/.*/mod/service.sh" 2>/dev/null; fi
 rm -f "$SW/ticks"
 wait "$sw_ticker"
+
+# ---------------------------------------------------------------------------
+# build.sh: where the zip lands. OUT_DIR may be a relative path, seen from the
+# folder the build was started in; an older zip stays until a new one can take
+# its place; "Done" only when the zip is there. The real build.sh packs a copy
+# of module/ with the real zip; ndk-build is a stand-in (-C and NDK_LIBS_OUT
+# as the real one takes them, status 2 on an error, as make ends).
+# ---------------------------------------------------------------------------
+
+# bo_run <folder to start in> <OUT_DIR, or "default" for none> [folder of stand-ins]
+bo_run() {
+    (
+        cd "$1" || exit 99
+        if [ "$2" = default ]; then unset OUT_DIR; else OUT_DIR=$2 && export OUT_DIR; fi
+        PATH=${3:+$3:}$PATH ANDROID_NDK_HOME=$BO/${BO_NDK:-ndk} bash "$BO_P/build.sh"
+    ) </dev/null >"$C/out" 2>"$C/err"
+    rc=$?
+}
+# removes the results of the row before, makes the folder to start in
+bo_clean() {
+    rm -rf "${BO:?}/start" "${BO_P:?}/dist" "${BO_P:?}/${BO_Z:?}" "${BO_P:?}/out/${BO_Z:?}"
+    mkdir -p "$BO/start/sub"
+}
+# an older zip of the same version, which holds a file that is gone since
+bo_older() { mkdir -p "$1" && cp "$BO/older.zip" "$1/$BO_Z"; }
+bo_older_stays() { cmp -s "$BO/older.zip" "$1/$BO_Z"; }
+bo_names() { ls -A "$1" 2>/dev/null | grep -vxF "$BO_Z"; }
+# bo_new <folder>: the build passed and the folder has the new zip
+bo_new() { [ "$rc" = 0 ] && cmp -s "$BO/ref/$BO_Z" "$1/$BO_Z"; }
+# the build ended with an error and does not say "Done"
+bo_failed() { [ "$rc" != 0 ] && ! grep -q "==> Done" "$C/out" "$C/err"; }
+# bo_lands <folder to start in> <OUT_DIR> <folder that gets the zip>: builds;
+# the new zip is there, and nothing else is new beside it
+bo_lands() {
+    bo_before=$(bo_names "$3")
+    bo_run "$1" "$2"
+    bo_new "$3" && [ "$(bo_names "$3")" = "$bo_before" ] ||
+        { echo "     exit $rc, last line: $(tail -n 1 "$C/out")"; return 1; }
+}
+# bo_done_true <folder it was started in>: "Done" was not printed, or the zip it names is there
+bo_done_true() {
+    grep -q "==> Done" "$C/out" || return 0
+    bo_named=$(sed -n 's/^==> Done: //p' "$C/out")
+    (cd "$1" && [ -n "$bo_named" ] && cmp -s "$BO/ref/$BO_Z" "$bo_named")
+}
+
+# (tests/release.sh runs this suite in a copy whose build.sh is a stub: skipped there)
+if ! grep -q 'ndk-build' "$ROOT/build.sh"; then
+    skipped "build.sh OUT_DIR (build.sh is a stub here)"
+elif have bash && have zip; then
+    fresh
+    BO=$C/build
+    BO_P="$BO/my project"
+    BO_NDK=
+    BO_Z=play-detach-$(sed -n 's/^version=//p' "$ROOT/module/module.prop").zip
+    mkdir -p "$BO_P" "$BO/ndk" "$BO/ndk-fails" "$BO/ndk-empty" "$BO/zip-full" "$BO/zip-killed" "$BO/zip-other"
+    cp -R "$ROOT/module" "$ROOT/src" "$ROOT/build.sh" "$ROOT/LICENSE" "$BO_P/"
+    [ ! -f "$ROOT/NOTICE" ] || cp "$ROOT/NOTICE" "$BO_P/"
+    cat >"$BO/ndk/ndk-build" <<'STUB'
+#!/bin/sh
+o= d=.
+while [ $# -gt 0 ]; do
+    case "$1" in
+        -C) d=$2; shift ;;
+        NDK_LIBS_OUT=*) o=${1#NDK_LIBS_OUT=} ;;
+    esac
+    shift
+done
+cd "$d" || exit 2
+mkdir -p "$o/arm64-v8a" && printf 'library\n' >"$o/arm64-v8a/libplay-detach.so"
+STUB
+    # one that fails although a library is there, and one that leaves none
+    { cat "$BO/ndk/ndk-build"; echo 'echo "make: *** [obj/local/arm64-v8a/libplay-detach.so] Error 1" >&2; exit 2'; } >"$BO/ndk-fails/ndk-build"
+    printf '#!/bin/sh\nexit 0\n' >"$BO/ndk-empty/ndk-build"
+    # zip on a full disk (its texts go to stdout, it leaves no file), zip that is killed
+    cat >"$BO/zip-full/zip" <<'STUB'
+#!/bin/sh
+cat >/dev/null
+printf '\nzip I/O error: No space left on device\nzip error: Output file write failure (write error on zip file)\n'
+exit 14
+STUB
+    printf '#!/bin/sh\ncat >/dev/null\nkill -9 $$\n' >"$BO/zip-killed/zip"
+    chmod 755 "$BO"/ndk*/ndk-build "$BO/zip-full/zip" "$BO/zip-killed/zip"
+
+    # the zip all others are compared with
+    bo_run "$BO_P" "$BO/ref"
+    check "build.sh, absolute OUT_DIR that is not there yet: made, holds the zip of this version and nothing else" \
+        all 'rc_is 0' '[ "$(ls -A "$BO/ref")" = "$BO_Z" ]' 'zip -sf "$BO/ref/$BO_Z" | grep -q "^ *module.prop$"' \
+        'zip -sf "$BO/ref/$BO_Z" | grep -q "^ *zygisk/arm64-v8a.so$"'
+    check "build.sh, absolute OUT_DIR: the last line names the zip" \
+        [ "$(tail -n 1 "$C/out")" = "==> Done: $BO/ref/$BO_Z" ]
+    cp "$BO/ref/$BO_Z" "$BO/older.zip"
+    echo gone >"$BO/gone.txt"
+    (cd "$BO" && zip -qX older.zip gone.txt)
+
+    # --- a relative OUT_DIR ---
+
+    bo_clean
+    bo_older "$BO_P"
+    check "build.sh, OUT_DIR=. in the project: the new zip takes the place of the older one there" bo_lands "$BO_P" . "$BO_P"
+    check "build.sh, OUT_DIR=. in the project: Done only with the zip it names" bo_done_true "$BO_P"
+    bo_clean
+    bo_older "$BO_P/dist"
+    check "build.sh, relative OUT_DIR with an older zip: the new one takes its place" bo_lands "$BO_P" dist "$BO_P/dist"
+    bo_clean
+    check "build.sh, relative OUT_DIR that is not there yet: made, holds the zip and nothing else" bo_lands "$BO_P" dist "$BO_P/dist"
+    bo_clean
+    check "build.sh, OUT_DIR=out in the project: the zip is there" bo_lands "$BO_P" out "$BO_P/out"
+    bo_clean
+    check "build.sh, relative OUT_DIR, started in another folder: the zip is in that folder, not in the project" \
+        all 'bo_lands "$BO/start" dist "$BO/start/dist"' '[ ! -e "$BO_P/dist" ]'
+    bo_clean
+    check "build.sh, OUT_DIR=., started in another folder: the zip is in that folder" bo_lands "$BO/start" . "$BO/start"
+    bo_clean
+    check "build.sh, OUT_DIR=..: the zip is in the folder above the one it was started in" bo_lands "$BO/start/sub" .. "$BO/start"
+    check "build.sh, OUT_DIR=..: Done only with the zip it names" bo_done_true "$BO/start/sub"
+    bo_clean
+    check "build.sh, relative OUT_DIR of two new folders, with spaces and a slash at its end: the zip is there" \
+        bo_lands "$BO/start/sub" "../my builds/of today/" "$BO/start/my builds/of today"
+
+    # --- an older zip when the build fails while it packs ---
+
+    for bo_how in "full:the disk is full" "killed:zip is killed"; do
+        bo_clean
+        bo_older "$BO/start/abs"
+        bo_run "$BO_P" "$BO/start/abs" "$BO/zip-${bo_how%%:*}"
+        check "build.sh, ${bo_how#*:}: ends with an error, no Done" bo_failed
+        check "build.sh, ${bo_how#*:}: the older zip stays" bo_older_stays "$BO/start/abs"
+    done
+    bo_clean
+    bo_older "$BO_P/out"
+    bo_run "$BO_P" default "$BO/zip-full"
+    check "build.sh without OUT_DIR, the disk is full: the older zip stays" all bo_failed 'bo_older_stays "$BO_P/out"'
+    bo_clean
+    bo_older "$BO/start/dist"
+    bo_run "$BO/start" dist "$BO/zip-full"
+    check "build.sh, relative OUT_DIR, the disk is full: the older zip stays" all bo_failed 'bo_older_stays "$BO/start/dist"'
+    bo_clean
+    bo_run "$BO_P" "$BO/start/abs" "$BO/zip-full"
+    check "build.sh, the disk is full, no older zip: ends with an error, nothing in OUT_DIR" \
+        all bo_failed '[ -z "$(ls -A "$BO/start/abs" 2>/dev/null)" ]'
+
+    # --- what stays as it is ---
+
+    for bo_dir in default ""; do
+        bo_clean
+        bo_older "$BO_P/out"
+        bo_run "$BO/start" "$bo_dir"
+        check "build.sh, OUT_DIR ${bo_dir:-empty}, started in another folder: the new zip in out of the project, nothing in that folder" \
+            all 'bo_new "$BO_P/out"' '[ "$(ls -A "$BO/start")" = sub ]'
+    done
+    bo_clean
+    bo_older "$BO/start/my builds"
+    echo other >"$BO/start/my builds/play-detach-v0.1.zip"
+    echo note >"$BO/start/my builds/note.txt"
+    check "build.sh, absolute OUT_DIR with a space and an older zip: nothing of the older one in the new one" \
+        bo_lands "$BO/start" "$BO/start/my builds/" "$BO/start/my builds"
+    check "build.sh, absolute OUT_DIR: the zip of another version and other files there stay" \
+        all '[ "$(cat "$BO/start/my builds/play-detach-v0.1.zip")" = other ]' '[ "$(cat "$BO/start/my builds/note.txt")" = note ]'
+    bo_clean
+    bo_older "$BO/start/abs"
+    chmod 444 "$BO/start/abs/$BO_Z"
+    check "build.sh, a write-protected older zip: the new one takes its place" bo_lands "$BO_P" "$BO/start/abs" "$BO/start/abs"
+    bo_clean
+    mkdir "$BO/start/abs"
+    echo kept >"$BO/start/kept"
+    ln -s ../kept "$BO/start/abs/$BO_Z"
+    check "build.sh, a link at the name of the zip: replaced by the zip, the file it points to stays" \
+        all 'bo_lands "$BO_P" "$BO/start/abs" "$BO/start/abs"' '[ ! -L "$BO/start/abs/$BO_Z" ]' '[ "$(cat "$BO/start/kept")" = kept ]'
+    for bo_mask in 022:644 077:600; do
+        bo_clean
+        bo_umask=$(umask)
+        umask "${bo_mask%:*}"
+        bo_run "$BO_P" "$BO/start/abs"
+        umask "$bo_umask"
+        check "build.sh, umask ${bo_mask%:*}: the zip has mode ${bo_mask#*:}" \
+            all 'bo_new "$BO/start/abs"' '[ "$(stat -c %a "$BO/start/abs/$BO_Z")" = "${bo_mask#*:}" ]'
+    done
+    # what a build that was cut off left in out, a zip in the staging folder too
+    bo_clean
+    mkdir -p "$BO_P/out/stage/zygisk" "$BO_P/out/build/libs/arm64-v8a"
+    cp "$BO/older.zip" "$BO_P/out/stage/$BO_Z"
+    echo old >"$BO_P/out/stage/zygisk/old.so"
+    echo old >"$BO_P/out/build/libs/arm64-v8a/libplay-detach.so"
+    check "build.sh after a build that was cut off: nothing of it in the zip" bo_lands "$BO_P" "$BO/start/abs" "$BO/start/abs"
+    # another copy, of another version, builds into the same folder while this one packs
+    cp -R "$BO_P" "$BO/other"
+    sed 's/^version=.*/version=v0.2/' "$BO_P/module/module.prop" >"$BO/other/module/module.prop"
+    {
+        echo '#!/bin/sh'
+        echo "PATH=\${PATH#*:} bash \"$BO/other/build.sh\" </dev/null >\"$C/other.log\" 2>&1 || echo failed >\"$C/other.failed\""
+        echo "exec \"$(command -v zip)\" \"\$@\""
+    } >"$BO/zip-other/zip"
+    chmod 755 "$BO/zip-other/zip"
+    bo_clean
+    bo_run "$BO_P" "$BO/start/abs" "$BO/zip-other"
+    check "build.sh, two copies build into one folder at the same time: both zips and nothing else there" \
+        all 'bo_new "$BO/start/abs"' '[ ! -e "$C/other.failed" ]' '[ "$(bo_names "$BO/start/abs")" = play-detach-v0.2.zip ]' \
+        'zip -sf "$BO/start/abs/play-detach-v0.2.zip" | grep -q "^ *module.prop$"'
+
+    for bo_how in "fails:ndk-build fails" "empty:ndk-build leaves no library" "none:no NDK"; do
+        for bo_dir in "$BO/start/dist" dist; do
+            bo_clean
+            bo_older "$BO/start/dist"
+            BO_NDK=ndk-${bo_how%%:*}
+            bo_run "$BO/start" "$bo_dir"
+            BO_NDK=
+            case "$bo_dir" in /*) bo_kind=absolute ;; *) bo_kind=relative ;; esac
+            check "build.sh, ${bo_how#*:}, $bo_kind OUT_DIR: ends with an error, no Done, the older zip stays" \
+                all bo_failed 'bo_older_stays "$BO/start/dist"' '[ -z "$(bo_names "$BO/start/dist")" ]'
+        done
+    done
+    for bo_dir in "$BO/start/file" file file/dist; do
+        bo_clean
+        echo kept >"$BO/start/file"
+        bo_run "$BO/start" "$bo_dir"
+        case "$bo_dir" in /*) bo_kind="absolute OUT_DIR is a file" ;; file) bo_kind="relative OUT_DIR is a file" ;; *) bo_kind="relative OUT_DIR below a file" ;; esac
+        check "build.sh, $bo_kind: ends with an error, no Done, the file stays" \
+            all bo_failed '[ "$(cat "$BO/start/file")" = kept ]'
+    done
+    if [ "$(id -u)" != 0 ]; then
+        bo_clean
+        bo_older "$BO/start/abs"
+        chmod 555 "$BO/start/abs"
+        bo_run "$BO_P" "$BO/start/abs"
+        chmod 755 "$BO/start/abs"
+        check "build.sh, OUT_DIR without the right to write: ends with an error, no Done, the older zip stays" \
+            all bo_failed 'bo_older_stays "$BO/start/abs"'
+    else
+        skipped "build.sh, OUT_DIR without the right to write (root may write everywhere)"
+    fi
+    rm -rf "${BO:?}"
+else
+    skipped "build.sh OUT_DIR (needs bash and zip)"
+fi
