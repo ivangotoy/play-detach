@@ -830,9 +830,15 @@ async function saveBackup() {
   if (!name) return;
   const file = `${picker.dir}/${name}`;
   $("picker").hidden = true;
-  const res = await exec(`${CLI} backup ${sq(file)}`);
+  // The list can have become empty since the window was opened: looked at in the
+  // same command. No exit in it: that would end the root manager's shell
+  const res = await exec(`l=$(${CLI} list) && { [ -z "$l" ] || ${CLI} backup ${sq(file)}; }`);
   if (res.errno !== 0) {
     toast(res.stderr.trim() || t("e_save_backup"), true);
+    return;
+  }
+  if (!res.stdout.trim()) {
+    toast(t("empty_detached"), true);
     return;
   }
   const n = updateCounts();
