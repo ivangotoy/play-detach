@@ -5141,6 +5141,16 @@ up_install
 check "module installed, not restarted yet: a command used too early stays in Termux" up_new_stays
 check "module installed and restarted: the command in Termux works" up_new_works
 
+# a root manager with its modules in an image (KernelSU before 3.0): nothing of
+# a first installation is in modules or modules_update until the restart
+up_phone
+up_termux
+up_unpack
+mv "$C/adb/modules_update/play-detach" "$C/in-image"
+check "module installed, not restarted yet and in no folder of the root manager: a command used too early stays in Termux" up_new_stays
+mv "$C/in-image" "$C/adb/modules_update/play-detach"
+check "module installed and restarted, in no folder before: the command in Termux works" up_new_works
+
 up_module
 up_start
 up_remove
