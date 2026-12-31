@@ -1126,10 +1126,14 @@ class Phone {
     for (const d of ["bin", "mod", "proc", "storage/Play-Detach", "storage/Download"]) fs.mkdirSync(path.join(dir, d), { recursive: true });
     const put = (file, text) => fs.writeFileSync(path.join(dir, file), `#!/bin/sh\n${text}\n`, { mode: 0o755 });
     for (const c of ["am", "su", "magisk", "logcat"]) put(`bin/${c}`, "exit 0");
-    // every app the phone knows; none of them on an adopted SD card
+    // every app the phone knows; one on an adopted SD card has the card's volume, also
+    // while the card is away
     put("bin/dumpsys", `[ "$*" = "package packages" ] || exit 0
 echo "Packages:"
-while read -r p k i there work; do printf '  Package [%s] (6f1d2ab):\\n    appId=10123\\n' "$p"; done <"${dir}/data/pm-apps"`);
+while read -r p k i there work id card; do
+    printf '  Package [%s] (6f1d2ab):\\n    appId=%s\\n' "$p" "$id"
+    [ "$card" != 1 ] || echo "    volumeUuid=5f3b1c9e-6a0d-4c57-9e0b-2d8f4a71c603"
+done <"${dir}/data/pm-apps"`);
     put("bin/id", "echo 0");
     put("bin/pidof", "exit 1");
     // the time of the page's clock
@@ -1147,8 +1151,10 @@ case "$1" in ro.build.version.release) echo "$v" ;; ro.build.version.sdk) case "
     // without --user Android 13 lists the apps of all users, each line once, 10 to
     // 12 those of the main user 0 only. --user all: 13 the same, 11 and 12 every app
     // that is known, also one that was removed and has left its data, 10 nothing. An
-    // unknown user has no apps. The files pm-android (the version, 13 without it)
-    // and pm-profile (there is a work profile, user 10: running or off) say which
+    // unknown user has no apps. -U adds the ids last, " uid:10123"; since Android 13 one
+    // for each user of the app, with commas (1010123 is app 10123 of user 10). The files
+    // pm-android (the version, 13 without it) and pm-profile (there is a work profile,
+    // user 10: running or off) say which
     put("bin/pm", `d="${dir}/data"
 [ ! -f "$d/pm-fails" ] || { echo "cmd: Can't find service: package" >&2; exit 20; }
 [ ! -f "$d/pm-empty" ] || exit 0
@@ -1160,10 +1166,10 @@ if [ "$1 $2" = "list users" ]; then
 fi
 what="$1 $2"
 case "$what" in "list packages") shift 2; who=0; [ "$v" -lt 13 ] || who=all ;; "path "*) shift; who=0 ;; *) exit 255 ;; esac
-kind= inst= gone= dis= filter=
+kind= inst= gone= dis= uid= filter=
 while [ $# -gt 0 ]; do
     case "$1" in
-        -3) kind=user ;; -s) kind=system ;; -i) inst=1 ;; -u) gone=1 ;; -d) dis=1 ;; -e) ;;
+        -U) uid=1 ;; -3) kind=user ;; -s) kind=system ;; -i) inst=1 ;; -u) gone=1 ;; -d) dis=1 ;; -e) ;;
         --user)
             [ ! -f "$d/pm-no-user" ] || { echo "Error: Unknown option: --user"; exit 255; }
             shift; who=$1
@@ -1175,7 +1181,7 @@ while [ $# -gt 0 ]; do
 done
 [ -z "$dis" ] || exit 0
 [ "$who" != 10 ] || [ ! -f "$d/pm-fails-work" ] || { echo "cmd: Failure calling service package: Broken pipe (32)" >&2; exit 224; }
-while read -r p k i there work; do
+while read -r p k i there work id card; do
     case "$who$v" in
         0*) h=$there ;;
         all10) h=0 ;;
@@ -1188,7 +1194,9 @@ while read -r p k i there work; do
         path*) [ "$p" != "$filter" ] || { echo "package:/data/app/$p/base.apk"; exit 0; } ;;
         *)
             [ -z "$kind" ] || [ "$kind" = "$k" ] || continue
-            case "$p" in *"$filter"*) echo "package:$p\${inst:+  installer=$i}" ;; esac ;;
+            u=$id
+            case "$who$there$work" in 10*) u=10$id ;; all11) u=$id,10$id ;; all01) u=10$id ;; esac
+            case "$p" in *"$filter"*) echo "package:$p\${inst:+  installer=$i}\${uid:+ uid:$u}" ;; esac ;;
     esac
 done <"$d/pm-apps"
 case "$what" in path*) exit 1 ;; esac
@@ -1197,7 +1205,13 @@ exit 0`);
     put("mod/play-detach", `exec "${process.env.SH || "sh"}" "${root}/module/play-detach" "$@"`);
     this.env = { ...process.env, PATH: `${dir}/bin:${process.env.PATH}`, PD_BB: "1", PD_DATA_DIR: `${dir}/data`, PD_STORAGE: `${dir}/storage`, PD_PROC: `${dir}/proc` };
   }
-  setApps(apps) { this.files = { ...this.files, "data/pm-apps": { text: apps.map((a) => `${a.pkg} ${a.system ? "system" : "user"} ${a.by} ${a.gone ? 0 : 1} ${a.work ? 1 : 0}\n`).join(""), time: 1 } }; }
+  // an app keeps its id, unless it is said (id: it was installed again)
+  idOf(a) {
+    this.ids = this.ids || new Map();
+    if (!this.ids.has(a.pkg)) this.ids.set(a.pkg, 10101 + this.ids.size);
+    return a.id || this.ids.get(a.pkg);
+  }
+  setApps(apps) { this.files = { ...this.files, "data/pm-apps": { text: apps.map((a) => `${a.pkg} ${a.system ? "system" : "user"} ${a.by} ${a.gone ? 0 : 1} ${a.work ? 1 : 0} ${this.idOf(a)} ${a.card ? 1 : 0}\n`).join(""), time: 1 } }; }
   put(name, text) { this.files = { ...this.files, [`data/${name}`]: { text, time: Math.floor(this.clock.now / 1000) } }; }
   drop(name) { const { [`data/${name}`]: _, ...rest } = this.files; this.files = rest; }
   run(cmd) {
@@ -1262,7 +1276,8 @@ const PAGE_START = Math.floor(Date.now() / 1000) * 1000;
 let phone = null;
 
 // Opens the page. o.list: the detached apps; o.apps: the apps on the phone (gone:
-// not there for the main user, work: there in the work profile);
+// not there for the main user, work: there in the work profile, card: on an adopted
+// SD card, with gone while the card is away, id: its app id);
 // o.api false: a manager without the package calls; o.manager(what, apps,
 // seconds since the start): what it answers for "user", "system" (names) and
 // "info" (entries), undefined = as a manager that works; o.files: files in the
@@ -2763,7 +2778,8 @@ async function pageRows() {
     for (const want of ["on", "off"]) {
       await pageRow(`page: automatic detach switched ${want}${who}: at once, one command, the message, the sign and the installers go with it, no app is drawn again`, async () => {
         const p = await sheet({ api, files: want === "on" ? {} : AUTO });
-        await p.wait(4000);
+        phone.cli("scan"); // the seen apps are as this version saves them
+        await p.wait(7000);
         const before = p.rows(), m = p.mark();
         p.tap("ad-switch");
         const shown = follow(p, () => auto(p));
@@ -4133,6 +4149,62 @@ async function pageRows() {
     }
     return alike(["the page", seen.join(" | "), [`${UP_WAITS},warn,warn`, REP_OK, `${UP_WAITS},warn,warn`, REP_OK].join(" | ")]);
   });
+
+  // --- an adopted SD card goes and comes back, an app is installed again -------------
+  // MOVIE is detached, NOTES is not, both are on the card
+  const [MOVIE, NOTES] = ["com.example.movie", "com.example.notes"].map((pkg) => ({ ...plus(pkg), by: "com.android.vending", card: true }));
+  const CARD_IN = [...PAGE_APPS, MOVIE, NOTES];
+  const CARD_OUT = CARD_IN.map((a) => (a.card ? { ...a, gone: true } : a));
+  const NAMES = CARD_IN.filter((a) => !a.system).map((a) => `${a.pkg}\n`).sort().join("");
+  const card = (p) => {
+    const user = [p.ghost(MOVIE.pkg), p.sw(MOVIE.pkg), p.sw(NOTES.pkg)].join();
+    p.tab("detached");
+    const all = [user, p.note() || "no note"].join();
+    p.tab("user");
+    return all;
+  };
+  for (const [who, api] of [["", true], [", a manager without the package calls", false]]) {
+    await pageRow(`page: an SD card comes back while the page is open${who}: its apps are shown as installed, Remove is not offered`, async () => {
+      const p = await openPage({ api, apps: CARD_OUT, list: [ALPHA, MOVIE.pkg], files: { ...AUTO, "seen.list": NAMES } });
+      p.setApps(CARD_OUT);
+      await p.wait(7000);
+      const away = card(p);
+      p.setApps(CARD_IN);
+      await p.wait(7000);
+      return alike(["while it is away", away, "true,on,no row,1 app on the list is not installed."], ["when it is back", card(p), "false,on,off,no note"], ["on the list", phone.listed(), listed(ALPHA, MOVIE.pkg)]);
+    });
+  }
+  await pageRow("page: an SD card goes away while the page is open: its detached app is marked, the other one goes away", async () => {
+    const p = await openPage({ apps: CARD_IN, list: [MOVIE.pkg] });
+    p.setApps(CARD_IN);
+    await p.wait(7000);
+    const there = card(p);
+    p.setApps(CARD_OUT);
+    await p.wait(7000);
+    return alike(["while it is there", there, "false,on,off,no note"], ["when it is away", card(p), "true,on,no row,1 app on the list is not installed."], ["on the list", phone.listed(), MOVIE.pkg]);
+  });
+  await pageRow("page: an app of the Play Store removed and installed again from a file between two scans: it is Sideloaded and its switch is on", async () => {
+    const p = await openPage({ list: [ALPHA], files: AUTO });
+    p.setApps(PAGE_APPS);
+    await p.wait(7000);
+    const before = [badge(p, BETA), p.sw(BETA)].join();
+    p.setApps([...without(BETA), { pkg: BETA, label: "Beta", by: "com.google.android.packageinstaller", id: 10950 }]);
+    await p.wait(7000);
+    return alike(["before", before, "Beta,off"], ["then", [badge(p, BETA), p.sw(BETA)].join(), "BetaSideloaded,on"], ["on the list", phone.listed(), listed(ALPHA, BETA)]);
+  });
+  for (const [what, o] of [["", {}], [", apps in two profiles", { profile: "running", apps: PAGE_APPS.map((a) => ({ ...a, work: !a.system })) }], [", an SD card is away", { apps: CARD_OUT, files: { ...AUTO, "seen.list": NAMES } }]]) {
+    await pageRow(`page: the seen apps of an older version${what}: the first scan changes nothing on the page, after a second one pm is not asked and no row is drawn again`, async () => {
+      const p = await openPage({ list: [ALPHA], files: AUTO, ...o });
+      const look = () => [p.names(), states(p), p.note(), phone.listed()].join();
+      const first = look(), m = p.mark();
+      p.setApps(o.apps || PAGE_APPS);
+      await p.wait(10000);
+      const then = look(), calls = pmCalls(p, m).length, rows = p.rows(), n = p.mark();
+      p.setApps(o.apps || PAGE_APPS);
+      await p.wait(10000);
+      return alike(["after the first scan", then, first], ["calls of pm", calls <= 1 || calls, true], ["after the second", look(), first], ["calls of pm then", pmCalls(p, n).length, 0], ["the rows stay", kept(rows, p.rows()), true]);
+    });
+  }
 }
 
 main().then(

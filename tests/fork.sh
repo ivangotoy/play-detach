@@ -3216,8 +3216,8 @@ check "another add while the list is forced out: both on the list" \
 # with its card is not new; one that is installed again is.
 #
 # The stand-ins answer from the case's folder as Android does: apps (one line
-# "<package> <installer> <inside|card|system>") and card (there while the card is
-# in). An app on a card that is away: pm list packages names it only with -u,
+# "<package> <installer> <inside|card|system> <app id>") and card (there while the
+# card is in). Each installation gets the next app id, an app keeps its own. An app on a card that is away: pm list packages names it only with -u,
 # without a source folder, dumpsys package shows it with pkg=null, sm and
 # /proc/mounts do not list the volume and /mnt/expand has no folder for it.
 # ---------------------------------------------------------------------------
@@ -3226,9 +3226,15 @@ SD=$WORK/adopted-card
 SD_UUID=5f3b1c9e-6a0d-4c57-9e0b-2d8f4a71c603
 mkdir -p "$SD/bin"
 # PD_TEST_PM_ONCE: this file is made at the first call, and a call that finds it
-# fails; PD_TEST_PM_CUT: only the first line, then an error
+# fails; PD_TEST_PM_CUT: only the first line, then an error. The ids that -U adds
+# (AOSP, PackageManagerShellCommand.java) are those of the main user; PD_TEST_PM_UID:
+# users = of two users with a comma between them (Android 15), turned = the same, the
+# other user first, other = of the other user only, none = pm says no id.
+# PD_TEST_PM_TURNED: the lines in another order (Android 15 keeps none)
+# (PD_TEST_PATH: the folders of the commands the stand-ins themselves use)
 cat >"$SD/bin/pm" <<'EOF'
 #!/bin/sh
+PATH=${PD_TEST_PATH:-$PATH}
 echo "pm $*" >>"$PD_TEST_PHONE/calls"
 gone() { echo "cmd: Can't find service: package" >&2; exit 20; }
 [ -z "$PD_TEST_PM_DOWN" ] || gone
@@ -3265,7 +3271,7 @@ while [ $# -gt 0 ]; do
     shift
 done
 awk -v third="$third" -v sys="$sys" -v inst="$inst" -v known="$known" -v src="$src" -v uid="$uid" -v code="$code" \
-    -v filter="$filter" -v in_="$in" -v u="$PD_TEST_UUID" '
+    -v filter="$filter" -v in_="$in" -v u="$PD_TEST_UUID" -v how="$PD_TEST_PM_UID" '
     NF < 3 || (filter != "" && !index($1, filter)) { next }
     { away = ($3 == "card" && in_ == "") }
     (away && known == "") || (third != "" && $3 == "system") || (sys != "" && $3 != "system") { next }
@@ -3275,9 +3281,10 @@ awk -v third="$third" -v sys="$sys" -v inst="$inst" -v known="$known" -v src="$s
         l = l $1
         if (code != "") l = l " versionCode:1"
         if (inst != "") l = l "  installer=" $2
-        if (uid != "") l = l " uid:" 10100 + NR
+        if (uid != "" && how != "none")
+            l = l " uid:" (how == "users" ? $4 ",10" $4 : how == "turned" ? "10" $4 "," $4 : how == "other" ? "10" $4 : $4)
         print l
-    }' "$PD_TEST_PHONE/apps" | if [ -n "$PD_TEST_PM_CUT" ]; then sed -n 1p; else cat; fi
+    }' "$PD_TEST_PHONE/apps" | if [ -n "$PD_TEST_PM_CUT" ]; then sed -n 1p; elif [ -n "$PD_TEST_PM_TURNED" ]; then sort -r; else cat; fi
 [ -z "$PD_TEST_PM_CUT" ] || exit 1
 EOF
 cat >"$SD/bin/cmd" <<EOF
@@ -3285,9 +3292,16 @@ cat >"$SD/bin/cmd" <<EOF
 [ "\$1" != package ] || { shift; exec pm "\$@"; }
 exec "$STUBS/cmd" "\$@"
 EOF
+# PD_TEST_PM_DUMP: empty = the dump of the packages says nothing, cut = it ends in
+# the middle, as dumpsys ends one that takes too long
 cat >"$SD/bin/dumpsys" <<'EOF'
 #!/bin/sh
+PATH=${PD_TEST_PATH:-$PATH}
 echo "dumpsys $*" >>"$PD_TEST_PHONE/calls"
+case "$PD_TEST_PM_DUMP $*" in
+    "empty package packages") exit 0 ;;
+    "cut package packages") printf "Packages:\n  Package [android] (7b5c2e1):\n    appId=1000\n\n*** SERVICE 'package' DUMP TIMEOUT (10000ms) EXPIRED ***\n\n"; exit 0 ;;
+esac
 in=
 [ ! -e "$PD_TEST_PHONE/card" ] || in=1
 case "$1" in
@@ -3304,7 +3318,7 @@ awk -v p="$2" -v in_="$in" -v u="$PD_TEST_UUID" '
     {
         away = ($3 == "card" && in_ == ""); f = 1
         print "  Package [" $1 "] (7b5c2e1):"
-        print "    appId=" 10100 + NR
+        print "    appId=" $4
         print "    pkg=" (away ? "null" : "Package{1a2b3c4 " $1 "}")
         print "    codePath=" ($3 == "card" ? "/mnt/expand/" u "/app/" : "/data/app/") $1 "-1"
         print "    versionCode=1" (away ? "" : " minSdk=29") " targetSdk=35"
@@ -3337,7 +3351,7 @@ sd_pd() {
 sd_in() {
     : >"$D/card"
     mkdir -p "$D/root/mnt/expand/$SD_UUID/app"
-    sed -n 's/^\([^ ]*\) .* card$/\1/p' "$D/apps" | while read -r a; do
+    sed -n 's/^\([^ ]*\) .* card [0-9]*$/\1/p' "$D/apps" | while read -r a; do
         mkdir -p "$D/root/mnt/expand/$SD_UUID/app/$a-1" && : >"$D/root/mnt/expand/$SD_UUID/app/$a-1/base.apk"
     done
     echo "/dev/block/dm-9 /mnt/expand/$SD_UUID ext4 rw 0 0" >"$D/proc/mounts"
@@ -3352,13 +3366,14 @@ sd_install() { # sd_install <inside|card> <name...> [from <installer>]
     case " $* " in *" from "*) for from; do :; done ;; esac
     for a; do
         [ "$a" != from ] || break
-        echo "com.example.$a $from $where" >>"$D/apps"
+        sd_id=$((sd_id + 1))
+        echo "com.example.$a $from $where $sd_id" >>"$D/apps"
     done
     [ ! -e "$D/card" ] || sd_in
 }
 sd_remove() {
     for a; do
-        sed "/^com\.example\.$a /d" "$D/apps" >"$D/apps.new"
+        awk -v p="com.example.$a" '$1 != p' "$D/apps" >"$D/apps.new"
         "$REAL_MV" "$D/apps.new" "$D/apps"
         "$REAL_RM" -rf "$D/root/mnt/expand/$SD_UUID/app/com.example.$a-1"
     done
@@ -3368,7 +3383,8 @@ sd_remove() {
 sd_phone() {
     D=$SD/$1
     mkdir -p "$D/data" "$D/storage/Download" "$D/storage/Play-Detach" "$D/root/mnt/expand" "$D/proc"
-    printf '%s com.android.vending system\n' android com.android.vending >"$D/apps"
+    printf '%s\n' "android com.android.vending system 1000" "com.android.vending com.android.vending system 10100" >"$D/apps"
+    sd_id=10100
     : >"$D/card"
     sd_install inside base inside
     sd_install card one two
@@ -3385,6 +3401,9 @@ sd_is() { # sd_is <name...>: these apps are on the list, and only they
 # nothing was detached at any time
 sd_none() { sd_is && [ ! -s "$D/data/auto.log" ] && ! grep -q '^Detached auto' "$D/said"; }
 sd_clean() { [ -z "$(ls -A "$D/data" | grep -e lock -e '\.tmp\.')" ]; }
+# the seen apps: a line with the name alone for each. A second line of an app can
+# have its app id, and "away" while its card is not there
+sd_names() { grep -v ' ' "$D/data/seen.list"; }
 sd_time() { stat -c %Y "$D/data/seen.list"; }
 # sd_case <case> <name of the row>: runs sd_do_<case>, all cases at once
 sd_case() {
@@ -3444,9 +3463,9 @@ sd_do_awaynew() { sd_on && sd_out && sd_scan && sd_install inside new && sd_scan
 sd_case awaynew "a new app while the SD card is away: detached"
 sd_do_nocard() {
     sd_remove one two && sd_out && sd_on && sd_remove inside && sd_install inside other from com.android.vending && sd_scan && sd_is &&
-        [ "$(cat "$D/data/seen.list")" = "com.example.base
+        [ "$(sd_names)" = "com.example.base
 com.example.other" ] && sd_install inside inside && sd_scan && sd_is inside &&
-        [ "$(cat "$D/data/seen.list")" = "com.example.base
+        [ "$(sd_names)" = "com.example.base
 com.example.inside
 com.example.other" ]
 }
@@ -3483,15 +3502,15 @@ sd_do_names() {
     sd_on || return 1
     for step in sd_out sd_in; do
         "$step" && sd_scan || return 1
-        [ -s "$D/data/seen.list" ] && ! grep -qv '^[A-Za-z0-9_.]*$' "$D/data/seen.list" &&
+        [ -s "$D/data/seen.list" ] && ! grep -qvE '^[A-Za-z0-9_.]+( ([0-9]{5}|-)( away)?)?$' "$D/data/seen.list" &&
             [ -z "$("$REAL_SORT" "$D/data/seen.list" | uniq -d)" ] && [ "$(stat -c %a "$D/data/seen.list")" = 600 ] || return 1
     done
-    [ "$(cat "$D/data/seen.list")" = "com.example.base
+    [ "$(sd_names)" = "com.example.base
 com.example.inside
 com.example.one
 com.example.two" ]
 }
-sd_case names "the seen apps with an SD card away and there again: one name per line, each once"
+sd_case names "the seen apps with an SD card away and there again: each name alone on a line, once"
 # sd_moved <old|new>: the time of the seen apps after a scan
 sd_moved() {
     touch -d @1000000000 "$D/data/seen.list"
@@ -3535,7 +3554,8 @@ while read -r p n; do
     wait "$p"
     check "$n" [ $? = 0 ]
 done <"$SD/cases"
-"$REAL_RM" -rf "$SD"
+# (its stand-ins are used again at the end of this file)
+for f in "$SD"/*; do [ "$f" = "$SD/bin" ] || "$REAL_RM" -rf "$f"; done
 
 # ---------------------------------------------------------------------------
 # Three things a file or a name can bring along:
@@ -7373,3 +7393,381 @@ while read -r p n; do
     if wait "$p"; then ok "$n"; else no "$n"; fi
 done <"$RP/cases"
 "$REAL_CHMOD" -R u+rwX "$RP"
+
+# ---------------------------------------------------------------------------
+# Automatic detach: an app that was removed and installed again between two scans
+# is a new app, though its name was there both times. The system tells it by the
+# app id: an update keeps it, whoever installs it, an app that is installed again
+# gets another one (it is not given out twice before the next start of the phone).
+# An app of a card that is away and comes back keeps it as well.
+#
+# The phone is the one of the rows about the SD card: base and inside are installed
+# inside, one and two on the card, all of them from files. The rows look at what a
+# scan does (the list, its output, the log, the notification, its exit status) and
+# at apps_changed of status, by which the WebUI knows that it has to look at the
+# apps again.
+# ---------------------------------------------------------------------------
+
+"$REAL_RM" -f "$SD/cases"
+# the notifications of the case; with PD_TEST_FAST a wait for a lock takes a tenth
+# of its time
+cat >"$SD/bin/su" <<'EOF'
+#!/bin/sh
+echo "su $*" >>"$PD_TEST_PHONE/calls"
+EOF
+cat >"$SD/bin/sleep" <<EOF
+#!/bin/sh
+[ -z "\$PD_TEST_FAST" ] || [ "\$1" != 0.1 ] || set -- 0.01
+exec $CM_SLEEP "\$@"
+EOF
+"$REAL_CHMOD" 755 "$SD/bin/su" "$SD/bin/sleep"
+
+# sd_again <name> [from <installer>]: removed and installed again, from a file if
+# no other installer is named
+sd_again() {
+    set -- "$1" "$(awk -v p="com.example.$1" '$1 == p { print $3 }' "$D/apps")" "${3:-$SD_FILE}"
+    sd_remove "$1" && sd_install "$2" "$1" from "$3"
+}
+# sd_change <name> <installer> <inside|card>: updated in place or moved, it keeps its id
+sd_change() {
+    sed "s/^\(com\.example\.$1\) [^ ]* [^ ]* /\1 $2 $3 /" "$D/apps" >"$D/apps.new" && "$REAL_MV" "$D/apps.new" "$D/apps"
+    [ ! -e "$D/card" ] || sd_in
+}
+sd_notes() { [ "$(grep -c '^su .*notification post' "$D/calls")" = "$1" ]; }
+# the log of the automatically detached apps, without its times
+sd_logged() { [ "$(sed 's/^[0-9]* //' "$D/data/auto.log" 2>/dev/null | tr '\n' ' ')" = "$1" ]; }
+sd_age() { touch -d @1000000000 "$D/data"/*; }
+# sd_page <old|new>: does a scan tell the WebUI that the apps changed
+sd_page() {
+    sd_age
+    sd_scan && sd_pd status || return 1
+    if grep -qx apps_changed=1000000000 "$D/out"; then [ "$1" = old ]; else [ "$1" = new ] && grep -q '^apps_changed=[1-9]' "$D/out"; fi
+}
+# the files a scan must leave as they are when it cannot finish
+sd_files() { cat "$D/data/seen.list" "$D/data/detach.list" 2>/dev/null; }
+# sd_stopped [VAR=value...]: a scan with that ends with 1, the list and the seen apps
+# stay as they were
+sd_stopped() {
+    before=$(sd_files)
+    (
+        for a; do export "$a"; done
+        sd_pd scan
+    )
+    [ $? = 1 ] && [ "$(sd_files)" = "$before" ] && [ -z "$(ls -A "$D/data" | grep '\.tmp\.')" ]
+}
+# sd_old: what an older version left: automatic detach is on, the names of
+# the apps that are installed now
+sd_old() {
+    : >"$D/data/auto-detach"
+    sed -n 's/^\(com\.example\.[^ ]*\) .*/\1/p' "$D/apps" | "$REAL_SORT" >"$D/data/seen.list"
+}
+sd_many() { for i in 0 1 2 3; do sd_install inside "m${i}0" "m${i}1" "m${i}2" "m${i}3" "m${i}4" "m${i}5" "m${i}6" "m${i}7" "m${i}8" "m${i}9"; done; }
+
+# --- removed and installed again between two scans ---
+
+sd_do_quick() {
+    sd_install inside shop from com.android.vending && sd_on && sd_again shop && sd_scan && sd_is shop &&
+        grep -qx "Detached automatically: com.example.shop" "$D/out" && sd_logged "com.example.shop " && sd_notes 1 &&
+        sd_scan && sd_is shop && sd_logged "com.example.shop " && sd_notes 1 && sd_clean
+}
+sd_case quick "an app of the Play Store removed and installed again from a file between two scans: detached, said and notified once"
+sd_do_quickfile() { sd_on && sd_again base && sd_again inside from null && sd_scan && sd_is base inside; }
+sd_case quickfile "apps from files removed and installed again between two scans, from a file and by adb: detached"
+sd_do_quickcard() { sd_on && sd_again one && sd_scan && sd_is one; }
+sd_case quickcard "an app on an SD card removed and installed again from a file between two scans: detached"
+sd_do_quickon() {
+    sd_pd add com.example.inside && sd_on && sd_again inside && sd_scan && sd_is inside &&
+        grep -qx "Still detached: com.example.inside" "$D/out" && sd_logged "com.example.inside " && sd_notes 1
+}
+sd_case quickon "a detached app removed and installed again between two scans: still detached, and said so"
+sd_do_quicktwice() {
+    sd_on && sd_again inside && sd_scan && sd_is inside && sd_pd remove com.example.inside && sd_scan && sd_is &&
+        sd_again inside && sd_scan && sd_is inside
+}
+sd_case quicktwice "an app installed again is detached, re-attached by hand, left alone, and detached when it is installed again once more"
+sd_do_alike() {
+    sd_install inside app app.pro appxpro app2 && sd_on && sd_again app.pro && sd_scan && sd_is app.pro &&
+        sd_again app && sd_scan && sd_is app app.pro
+}
+sd_case alike "apps with names that look alike, one is removed and installed again between two scans: only that one is detached"
+sd_do_together() {
+    sd_install inside shop from com.android.vending && sd_on || return 1
+    sd_again inside && sd_install inside new && sd_change base com.example.store inside && sd_again shop from com.android.vending && sd_scan && sd_is inside new
+}
+sd_case together "an app installed again, a new one, an update and one from the Play Store before the same scan: the first two are detached"
+sd_do_users() {
+    PD_TEST_PM_UID=users
+    export PD_TEST_PM_UID
+    sd_on && sd_again inside && sd_scan && sd_is inside || return 1
+    PD_TEST_PM_UID=turned
+    sd_again base && sd_scan && sd_is base inside
+}
+sd_case users "pm says the ids of two users, an app is removed and installed again between two scans: detached"
+sd_do_storethen() {
+    sd_pd autoskip add com.example.store && sd_on || return 1
+    sd_again base from com.android.vending && sd_again inside from com.example.store && sd_scan && sd_is &&
+        sd_again base && sd_again inside && sd_scan && sd_is base inside
+}
+sd_case storethen "apps installed again by the Play Store and a skipped installer, later from a file, each time between two scans: detached then"
+
+# --- how many at once ---
+
+sd_do_again5() { sd_install inside a b c && sd_on && for a in base inside a b c; do sd_again "$a"; done && sd_scan && sd_is a b base c inside; }
+sd_case again5 "five apps removed and installed again between two scans: all are detached"
+sd_do_again6() {
+    sd_install inside a b c d && sd_on && for a in base inside a b c d; do sd_again "$a"; done && sd_scan && sd_is && sd_logged "skip 6 " &&
+        sd_notes 1 && grep -q '6 new apps were installed at once' "$D/calls" && sd_scan && sd_is && sd_logged "skip 6 " && sd_notes 1
+}
+sd_case again6 "six apps removed and installed again between two scans: none is detached, one notification, also not later"
+sd_do_mixed6() {
+    sd_install inside a && sd_on && for a in base inside a; do sd_again "$a"; done && sd_install inside x y z && sd_scan && sd_is && sd_logged "skip 6 "
+}
+sd_case mixed6 "three new apps and three installed again before the same scan: six at once, none is detached"
+
+# --- the scan cannot finish ---
+
+sd_do_againbusy() {
+    sd_on && sd_again inside && mkdir "$D/data/list.lock" && sd_stopped PD_TEST_FAST=1 && [ -d "$D/data/list.lock" ] &&
+        rmdir "$D/data/list.lock" && sd_scan && sd_is inside
+}
+sd_case againbusy "an app installed again, the list is busy: exit 1, the seen apps stay, the next scan detaches it"
+sd_do_againfull() {
+    awk 'BEGIN { for (i = 1000; i < 3048; i++) print "com.example.f" i }' >"$D/data/detach.list"
+    sd_on && sd_again inside && sd_stopped || return 1
+    sed 1d "$D/data/detach.list" >"$D/list" && cat "$D/list" >"$D/data/detach.list"
+    sd_scan && [ "$(wc -l <"$D/data/detach.list")" = 2048 ] && grep -qx com.example.inside "$D/data/detach.list"
+}
+sd_case againfull "an app installed again, the list is full: exit 1, the seen apps stay, the next scan with room detaches it"
+if (trap '' XFSZ && ulimit -f 0) 2>/dev/null; then
+    sd_do_againspace() { sd_on && sd_again inside && (trap '' XFSZ && ulimit -f 0 && sd_stopped) && sd_scan && sd_is inside; }
+    sd_case againspace "an app installed again, no space left: exit 1, nothing changed, the next scan detaches it"
+else
+    skipped "an app installed again, no space left (no ulimit -f or trap XFSZ)"
+fi
+sd_do_againpm() { sd_on && sd_again inside && sd_stopped PD_TEST_PM_DOWN=1 && sd_stopped PD_TEST_PM_CUT=1 && sd_scan && sd_is inside; }
+sd_case againpm "an app installed again, pm fails or its list is cut: exit 1, nothing changed, the next scan detaches it"
+# sd_held: a scan that stops after it has read the installed apps ($p)
+sd_held() {
+    : >"$D/hold.wait"
+    (
+        PD_TEST_SORT_FLAG=$D/hold
+        export PD_TEST_SORT_FLAG
+        exec env PATH="$SD/bin:$STUBS:$PATH" PD_BB=1 PD_DATA_DIR="$D/data" PD_STORAGE="$D/storage" PD_FS_ROOT="$D/root" PD_PROC="$D/proc" \
+            PD_TEST_PHONE="$D" PD_TEST_UUID="$SD_UUID" "$SH" "$ROOT/module/play-detach" scan >"$D/out" 2>"$D/err"
+    ) &
+    p=$!
+    fo_until [ -e "$D/hold.reached" ]
+}
+sd_do_againwhile() {
+    sd_on && sd_held && sd_again inside || return 1
+    "$REAL_RM" -f "$D/hold.wait"
+    wait "$p" && sd_scan && sd_is inside
+}
+sd_case againwhile "an app removed and installed again while a scan runs: the next scan detaches it"
+sd_do_againended() {
+    sd_on && sd_again inside && sd_held || return 1
+    kill -TERM "$p"
+    "$REAL_RM" -f "$D/hold.wait"
+    wait "$p"
+    [ $? = 1 ] && sd_clean && sd_scan && sd_is inside
+}
+sd_case againended "an app installed again, the scan is ended by a signal: the next scan detaches it"
+# a command the scan uses fails for one scan
+SD_TOOLS="awk cat cut grep mv sed sort tr"
+for f in $SD_TOOLS; do
+    if [ "$f" = grep ]; then failing "again-$f" "$f" "" 2; else failing "again-$f" "$f"; fi
+done
+sd_broken() ( # sd_broken <command>
+    # the stand-ins of Android's commands go on with the real one
+    PD_TEST_PATH=$PATH
+    export PD_TEST_PATH
+    STUBS=$STUBS/again-$1:$STUBS
+    sd_pd scan
+    cat "$D/out" >>"$D/said"
+    :
+)
+sd_do_againtools() {
+    sd_on || return 1
+    for f in $SD_TOOLS; do
+        sd_again inside && sd_broken "$f" && sd_scan && sd_is inside && sd_pd remove com.example.inside && sd_scan && sd_is || return 1
+    done
+}
+sd_case againtools "an app installed again, a command of the scan fails once: it is detached by the next scan at the latest, nothing else is"
+
+# --- autodetach on and off ---
+
+sd_do_againon() { sd_on && sd_again inside && sd_pd autodetach on && sd_scan && sd_is inside; }
+sd_case againon "an app installed again, then autodetach on is given again while it is on: the next scan detaches it"
+sd_do_againoff() {
+    sd_on && sd_pd autodetach off && sd_again inside && sd_pd autodetach on && sd_scan && sd_is && sd_again inside && sd_scan && sd_is inside
+}
+sd_case againoff "an app installed again while autodetach is off is not detached, installed again after it was turned on it is"
+
+# --- the seen apps of an older version ---
+
+sd_do_older() { sd_many && sd_old && sd_scan && sd_is && sd_again m17 && sd_again inside && sd_scan && sd_is inside m17; }
+sd_case older "the seen apps of an older version: the first scan detaches nothing, an app installed again after it is detached"
+sd_do_backolder() { sd_on && sd_old && sd_scan && sd_is && sd_again inside && sd_scan && sd_is inside; }
+sd_case backolder "an older version was used for a while: the first scan after it detaches nothing, an app installed again after that is detached"
+sd_do_olderaway() { sd_old && sd_out && sd_scan && sd_in && sd_scan && sd_is && sd_again one && sd_scan && sd_is one; }
+sd_case olderaway "the seen apps of an older version, the SD card away at the first scan: an app on it installed again later is detached"
+
+# --- the SD card is away and comes back ---
+
+sd_do_shown() { sd_on && sd_out && sd_page new && sd_page old && sd_in && sd_page new && sd_page old && sd_none; }
+sd_case shown "an SD card goes away and comes back: apps_changed of status changes each time, no app is detached"
+sd_do_shownolder() { sd_old && sd_out && sd_scan && sd_in && sd_page new && sd_page old && sd_none; }
+sd_case shownolder "the seen apps of an older version, the SD card away at the first scan: apps_changed changes when it is back"
+# what a power loss leaves: a lock and a part of a temporary file
+sd_loss() {
+    mkdir "$D/data/scan.lock" && head -c 20 "$D/data/seen.list" >"$D/data/seen.list.tmp.77" && touch -d @1000000000 "$D/data/scan.lock"
+}
+sd_do_shownloss() { sd_on && sd_out && sd_scan && sd_loss && sd_in && sd_page new && sd_none; }
+sd_case shownloss "a power loss while the SD card is away: apps_changed changes when it is back, no app is detached"
+sd_do_cardagain() { sd_on && sd_out && sd_scan && sd_in && sd_again one && sd_scan && sd_is one; }
+sd_case cardagain "an app installed again in the moment its SD card is back: detached, the others on the card are not"
+# the id that counts is the one of the last scan that saw the app, not the one the
+# system has for it while the card is away
+sd_do_againout() { sd_on && sd_again one && sd_out && sd_scan && sd_is && sd_in && sd_scan && sd_is one; }
+sd_case againout "an app on an SD card installed again, the card is away at the next scan: detached when the card is back"
+sd_do_awaydump() {
+    PD_TEST_PM_DUMP=$1
+    export PD_TEST_PM_DUMP
+    sd_on && sd_out && sd_again inside && sd_scan && sd_is inside && sd_in && sd_scan && sd_is inside
+}
+sd_do_awayempty() { sd_do_awaydump empty; }
+sd_case awayempty "an app installed again while the SD card is away and the system's dump is empty: only that app is detached"
+sd_do_awaycut() { sd_do_awaydump cut; }
+sd_case awaycut "an app installed again while the SD card is away and the system's dump is cut off: only that app is detached"
+sd_do_dumpgone() {
+    PD_TEST_PM_DUMP=empty
+    export PD_TEST_PM_DUMP
+    sd_on && sd_remove inside && sd_scan && sd_is || return 1
+    unset PD_TEST_PM_DUMP
+    sd_install inside inside && sd_scan && sd_is inside
+}
+sd_case dumpgone "an app removed while the system's dump is empty and installed again from a file: detached"
+
+# --- what stays: not a new app ---
+
+sd_do_update() {
+    sd_install inside shop from com.android.vending && sd_on && sd_change shop com.android.vending inside && sd_scan &&
+        sd_change shop "$SD_FILE" inside && sd_change base com.android.vending inside && sd_change one null card && sd_scan &&
+        sd_change base "$SD_FILE" inside && sd_scan && sd_none && sd_notes 0
+}
+sd_case update "apps updated in place, by the same installer or another: not detached"
+sd_do_storeagain() {
+    sd_pd autoskip add com.example.store && sd_on || return 1
+    sd_again base from com.android.vending && sd_again inside from com.example.store && sd_again one from com.miui.backup && sd_scan && sd_none || return 1
+    for a in "base inside" "inside inside" "one card"; do sd_change "${a% *}" "$SD_FILE" "${a#* }"; done
+    sd_scan && sd_none && sd_notes 0
+}
+sd_case storeagain "apps installed again by the Play Store, a backup app and a skipped installer, then updated from a file: not detached"
+sd_do_order() {
+    seen_is() { [ "$(stat -c '%i %Y' "$D/data/seen.list")" = "$id" ]; }
+    PD_TEST_PM_UID=users
+    export PD_TEST_PM_UID
+    sd_on && sd_age && id=$(stat -c '%i %Y' "$D/data/seen.list") && sd_scan && seen_is || return 1
+    PD_TEST_PM_UID=turned PD_TEST_PM_TURNED=1
+    export PD_TEST_PM_TURNED
+    sd_scan && seen_is && sd_change base com.android.vending inside && sd_scan && seen_is || return 1
+    sd_out && sd_scan && sd_age && id=$(stat -c '%i %Y' "$D/data/seen.list") && sd_scan && seen_is && sd_none
+}
+sd_case order "scans with nothing new, pm says the apps and the ids of the users in another order: the seen apps are not written"
+sd_do_useronly() {
+    for u in users turned other "" other users; do
+        PD_TEST_PM_UID=$u
+        export PD_TEST_PM_UID
+        [ -e "$D/data/auto-detach" ] || sd_on || return 1
+        sd_scan && sd_none || return 1
+    done
+}
+sd_case useronly "apps that get or lose a second user: not detached"
+sd_do_noids() {
+    PD_TEST_PM_UID=none
+    export PD_TEST_PM_UID
+    sd_on && sd_scan && sd_none && [ "$(cat "$D/data/seen.list")" = "com.example.base
+com.example.inside
+com.example.one
+com.example.two" ] && sd_install inside new && sd_scan && sd_is new
+}
+sd_case noids "pm says no ids: the seen apps are names only, a new app is detached, the others are not"
+sd_do_idslost() {
+    sd_on || return 1
+    PD_TEST_PM_UID=none
+    export PD_TEST_PM_UID
+    sd_scan && sd_none || return 1
+    unset PD_TEST_PM_UID
+    sd_scan && sd_scan && sd_none
+}
+sd_case idslost "pm says no ids at one scan and then again: no app is detached"
+sd_do_oneoff() {
+    sd_on && sd_pd autodetach off && sd_again inside && sd_scan && sd_pd autodetach on && sd_scan && sd_none && sd_pd autodetach off &&
+        sd_again base && sd_pd autodetach on && sd_scan && sd_none
+}
+sd_case oneoff "apps installed again while autodetach is off, with a scan meanwhile and without: not detached after it is turned on"
+sd_do_toolsquiet() {
+    sd_on && sd_out && sd_scan || return 1
+    for f in $SD_TOOLS; do sd_broken "$f" && sd_scan && sd_none || return 1; done
+    sd_in
+    for f in $SD_TOOLS; do sd_broken "$f" && sd_scan && sd_none || return 1; done
+}
+sd_case toolsquiet "nothing new, an SD card away and back, a command of the scan fails once: no app is detached"
+
+# --- what stays: the file of the seen apps ---
+
+sd_do_oldmany() {
+    sd_many && sd_old && sd_scan && sd_scan && sd_none && [ "$(sd_names)" = "$(sed -n 's/^\(com\.example\.[^ ]*\) .*/\1/p' "$D/apps" | "$REAL_SORT")" ] &&
+        sd_install inside new && sd_scan && sd_is new
+}
+sd_case oldmany "the seen apps of an older version, many apps: none is detached, a new app is"
+# an older version looks for the whole line that is the name, and saves names only
+sd_do_oldreads() {
+    sd_on && sd_out && sd_scan || return 1
+    for a in base inside one two; do grep -qxF "com.example.$a" "$D/data/seen.list" || return 1; done
+    sd_in && sd_old && sd_scan && sd_none
+}
+sd_case oldreads "an older version finds each app among the seen apps, one on an SD card that is away too, and what it saves detaches nothing"
+sd_do_emptied() { sd_on && : >"$D/data/seen.list" && sd_scan && sd_is base inside one two; }
+sd_case emptied "the file of the seen apps emptied by hand: all the apps from files are new"
+sd_do_deleted() { sd_on && "$REAL_RM" "$D/data/seen.list" && sd_scan && sd_none && sd_install inside new && sd_scan && sd_is new; }
+sd_case deleted "the file of the seen apps deleted by hand: no app is detached, a new one later is"
+sd_do_cutout() {
+    sd_on && grep -v '^com\.example\.inside' "$D/data/seen.list" >"$D/list" && cat "$D/list" >"$D/data/seen.list" && sd_scan && sd_is inside
+}
+sd_case cutout "one app taken out of the file of the seen apps by hand: only that app is new"
+sd_do_noend() { sd_on && printf %s "$(cat "$D/data/seen.list")" >"$D/list" && cat "$D/list" >"$D/data/seen.list" && sd_scan && sd_none; }
+sd_case noend "the file of the seen apps without the end of its last line: no app is detached"
+
+# --- what stays: the SD card ---
+
+sd_do_movedin() { sd_on && sd_out && sd_scan && sd_in && sd_change one "$SD_FILE" inside && sd_scan && sd_none && sd_out && sd_scan && sd_none; }
+sd_case movedin "an app moved from an SD card to the inside when the card is back: not detached"
+sd_do_cardloss() {
+    sd_on && cp "$D/data/seen.list" "$D/seen" && sd_out && sd_scan && sd_loss && sd_in && sd_scan && sd_none || return 1
+    # the last change of the seen apps did not reach the storage
+    cat "$D/seen" >"$D/data/seen.list" && sd_scan && sd_none
+}
+sd_case cardloss "a power loss while the SD card is away: no app is detached when it is back"
+# sd_dumps <empty|cut>: the dump is like that when the card goes, while it is away
+# and when it comes back
+sd_dumps() {
+    sd_on && sd_out || return 1
+    for how in "$1" "" "$1"; do
+        PD_TEST_PM_DUMP=$how
+        export PD_TEST_PM_DUMP
+        sd_scan || return 1
+    done
+    sd_in && sd_scan && sd_none || return 1
+    sd_out && sd_scan && sd_in && PD_TEST_PM_DUMP= && sd_scan && sd_none
+}
+sd_do_dumpempty() { sd_dumps empty; }
+sd_case dumpempty "the system's dump is empty while the SD card is away or comes back: no app is detached"
+sd_do_dumpcut() { sd_dumps cut; }
+sd_case dumpcut "the system's dump is cut off while the SD card is away or comes back: no app is detached"
+
+while read -r p n; do
+    wait "$p"
+    check "$n" [ $? = 0 ]
+done <"$SD/cases"
+"$REAL_RM" -rf "$SD"
