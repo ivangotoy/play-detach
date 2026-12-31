@@ -133,7 +133,14 @@ function addApp(pkg, system) {
 async function loadPackages() {
   if (hasPkgApi) {
     listPackages("user").forEach((p) => addApp(p, false));
-    listPackages("system").forEach((p) => addApp(p, true));
+    // A manager that has just started can name no apps yet: the system apps are
+    // read from pm then, as loadInstallers reads the user apps
+    const system = listPackages("system");
+    if (!system.length) {
+      const res = await exec("pm list packages -s");
+      system.push(...lines(res.stdout).map((l) => l.replace(/^package:/, "")));
+    }
+    system.forEach((p) => addApp(p, true));
 
     // Labels in chunks so the UI stays responsive.
     const all = [...apps.keys()];
@@ -172,7 +179,8 @@ async function loadInstallers(pending) {
   for (const [pkg, installer] of found) {
     let app = apps.get(pkg);
     if (!app || !app.installed) {
-      app = { pkg, label: app ? app.label : pkg, system: false, installed: true, detached: !!(app && app.detached), sideloaded: false };
+      // the same object stays: its switch can be on the way (toggle)
+      app = Object.assign(app || { pkg, label: pkg, detached: false }, { system: false, installed: true, sideloaded: false, version: undefined });
       apps.set(pkg, app);
       added.push(pkg);
     }
@@ -240,8 +248,9 @@ function makeIcon(app) {
 }
 
 function makeRow(app) {
+  const on = app.saving ? app.saving.on : app.detached;
   const row = document.createElement("label");
-  row.className = "row" + (app.detached ? " on" : "");
+  row.className = "row" + (on ? " on" : "");
   row.dataset.pkg = app.pkg;
 
   const meta = document.createElement("div");
@@ -275,7 +284,11 @@ function makeRow(app) {
   input.type = "checkbox";
   input.setAttribute("role", "switch");
   input.setAttribute("aria-label", t("detach_app_aria", app.label));
-  input.checked = app.detached;
+  input.checked = on;
+  if (app.saving) {
+    input.disabled = true;
+    Object.assign(app.saving, { input, row });
+  }
   input.addEventListener("change", () => toggle(app, input, row));
   const track = document.createElement("span");
   track.className = "track";
@@ -338,7 +351,7 @@ function visibleApps() {
   const q = query.toLowerCase();
   return [...apps.values()]
     .filter((a) => {
-      if (tab === "detached" && !a.detached) return false;
+      if (tab === "detached" && !a.detached && !a.saving) return false;
       if (tab === "user" && a.system) return false;
       if (tab === "system" && !a.system) return false;
       if (tab === "user" && sideOnly && !a.sideloaded) return false;
@@ -438,8 +451,12 @@ async function toggle(app, input, row) {
   // Show the new state right away; revert only if the command fails.
   row.classList.toggle("on", on);
   input.disabled = true;
+  // The list can be drawn again before the answer: makeRow puts the new row here
+  app.saving = { on, input, row };
 
   const res = await change(`${CLI} ${on ? "add" : "remove"} ${app.pkg}`);
+  ({ input, row } = app.saving);
+  app.saving = null;
   input.disabled = false;
 
   if (res.errno === 0) {
@@ -452,8 +469,8 @@ async function toggle(app, input, row) {
     updateCounts();
     refreshStatus();
   } else {
-    input.checked = !on;
-    row.classList.toggle("on", !on);
+    input.checked = app.detached;
+    row.classList.toggle("on", app.detached);
     toast(res.stderr.trim() || t("e_change_list"), true);
   }
 }
@@ -859,7 +876,7 @@ async function restore(file, merge) {
   // an import only adds: the shown marks stay until the list is read again
   if (!merge) {
     for (const [pkg, a] of apps) {
-      if (!a.installed) apps.delete(pkg);
+      if (!a.installed && !a.saving) apps.delete(pkg);
       else a.detached = false;
     }
   }
@@ -1579,20 +1596,28 @@ function setupUi() {
 
 let polling = false;
 let appsStamp = -1; // apps_changed from status when the app list was last read
+let listStamp = ""; // list_changed and detached from status when the list was last read
 
-async function reloadList() {
+// Returns whether the list was read. onlyChanged: nothing is drawn when the
+// marks are the same as before.
+async function reloadList(onlyChanged) {
+  const marked = () => [...apps.values()].filter((a) => a.detached).map((a) => a.pkg).join();
+  let before = null;
   // the marks are cleared only once the list was read
   try {
     await loadDetached(() => {
-      for (const [pkg, a] of apps) {
-        if (!a.installed) apps.delete(pkg);
-        else a.detached = false;
-      }
+      before = marked();
+      for (const a of apps.values()) a.detached = false;
     });
+    // removed only now: the rows on screen hold the objects of the others
+    for (const [pkg, a] of apps) if (!a.installed && !a.detached && !a.saving) apps.delete(pkg);
   } catch {}
+  const read = before !== null;
+  if (onlyChanged && (!read || marked() === before)) return read;
   render();
   await loadAutoLog();
   showAutoNote();
+  return read;
 }
 
 async function poll() {
@@ -1607,9 +1632,11 @@ async function poll() {
       await reloadList();
       await refreshStatus();
     } else if (!busy && st && st.detached >= 0) {
-      let local = 0;
-      for (const a of apps.values()) if (a.detached) local++;
-      if (local !== st.detached) await reloadList();
+      const stamp = `${st.listChanged} ${st.detached}`;
+      // The file time is in whole seconds: a list read in the second it was
+      // written can change once more unseen, so it is read again next time
+      const settled = st.listChanged !== Math.floor(Date.now() / 1000);
+      if (stamp !== listStamp && (await reloadList(true))) listStamp = settled ? stamp : "";
     }
   } finally {
     polling = false;
