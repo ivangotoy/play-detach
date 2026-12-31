@@ -217,6 +217,14 @@ trap on_signal INT TERM HUP
 # without it. ash would end here without its EXIT trap and leave the lock.
 trap 'exec >/dev/null' PIPE
 
+# left_over <time> <seconds>: true for a time more than that many seconds ago,
+# or as far ahead: made while the clock was wrong. A clock corrected by some
+# seconds while a command runs does not make its lock left over.
+left_over() {
+    age=$(($(date +%s) - $1))
+    [ "${age#-}" -gt "$2" ]
+}
+
 # take_lock <dir> <tries, 0.1 s apart> <stale after seconds>
 take_lock() {
     l=$1
@@ -234,7 +242,7 @@ take_lock() {
         [ -z "$got" ] || return 0
         # inode.time names this lock: a lock made after it has another one
         id=$(stat -c %i.%Y "$l" 2>/dev/null)
-        if [ -n "$id" ] && [ $(($(date +%s) - ${id#*.})) -gt "$3" ]; then
+        if [ -n "$id" ] && left_over "${id#*.}" "$3"; then
             # One waiter at a time takes a stale lock over: the one that
             # makes its takeover folder, which is named after the lock, and
             # only while the lock is still that one. No waiter removes a
@@ -242,7 +250,7 @@ take_lock() {
             # inside one older than $3 seconds, left by a killed command, the
             # next one is made. The waiter that removes the lock removes them.
             g="$l.takeover.$id"
-            while [ -d "$g" ] && [ $(($(date +%s) - $(stat -c %Y "$g" 2>/dev/null || date +%s))) -gt "$3" ]; do
+            while [ -d "$g" ] && left_over "$(stat -c %Y "$g" 2>/dev/null || date +%s)" "$3"; do
                 g="$g/x"
             done
             if mkdir "$g" 2>/dev/null; then
@@ -725,12 +733,13 @@ read_status() {
         fi
         h=${res% *}
         a=${res#* }
-        # "active" in the log: check the hook is still in place
-        [ "$h" != ok ] || [ "$(hook_reverted)" != reverted ] || h=reverted
+        # "active" in the log, or no line (logging can be switched off in the
+        # developer options): check the hook is still in place
+        case "$h" in ok | unknown) [ "$(hook_reverted)" != reverted ] || h=reverted ;; esac
         echo "hook=$h api=$a at=$loaded" >"$HOOK_FILE.tmp.$$" && mv -f "$HOOK_FILE.tmp.$$" "$HOOK_FILE" ||
             rm -f "$HOOK_FILE.tmp.$$"
-    elif [ "$h" = ok ] && [ "$(hook_reverted)" = reverted ]; then
-        # ok was stored for this start, but the hook can be undone later:
+    elif { [ "$h" = ok ] || [ "$h" = unknown ]; } && [ "$(hook_reverted)" = reverted ]; then
+        # no failed step was stored for this start, but the hook can be undone later:
         # check it again on each read (the slow log read stays cached)
         h=reverted
         echo "hook=$h api=$a at=$loaded" >"$HOOK_FILE.tmp.$$" && mv -f "$HOOK_FILE.tmp.$$" "$HOOK_FILE" ||
@@ -1281,7 +1290,13 @@ $p
         case "$1" in
             on)
                 rm -f "$DATA_DIR/no-auto-backup" || die "autobackup on: cannot remove $DATA_DIR/no-auto-backup"
-                auto_backup
+                # under the list lock: a change running now is in this copy,
+                # and a later one is not replaced by it
+                if take_lock "$DATA_DIR/list.lock" 100 30; then
+                    auto_backup
+                else
+                    echo "Warning: the list is busy, the automatic backup was not updated now, the next change of the list does it" >&2
+                fi
                 ;;
             off) mkdir -p "$DATA_DIR" && touch "$DATA_DIR/no-auto-backup" || die "autobackup off: cannot write $DATA_DIR/no-auto-backup" ;;
             '') ;;
@@ -1301,9 +1316,11 @@ $p
                 # here on are detached automatically. Under the scan lock and
                 # before the flag is set, so a scan running now never takes
                 # them for new; when they cannot be remembered nothing is
-                # turned on.
+                # turned on. On already: an app installed since the last scan
+                # stays new, unless no remembered app can be read.
                 take_lock "$DATA_DIR/scan.lock" 100 120 || die "a scan is running, try again"
-                scan_apps snapshot || die "cannot remember the installed apps, try again"
+                { [ -f "$AUTO_FLAG" ] && grep -q . "$SEEN" 2>/dev/null; } ||
+                    scan_apps snapshot || die "cannot remember the installed apps, try again"
                 touch "$AUTO_FLAG" || die "cannot write $AUTO_FLAG"
                 ;;
             off) rm -f "$AUTO_FLAG" || die "autodetach off: cannot remove $AUTO_FLAG" ;;
