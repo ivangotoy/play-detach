@@ -819,7 +819,8 @@ scan_store() {
         # It can have started since the update: the time of the update counts,
         # not that of this scan. Not a time before the old version was saved
         # (back to the version of the system image) or one still to come.
-        at=$(date -d "$(lines_of "$vals" | sed -n 's/^T //p' | head -n 1)" +%s 2>/dev/null)
+        at=$(lines_of "$vals" | sed -n 's/^T //p' | head -n 1)
+        [ -z "$at" ] || at=$(date -d "$at" +%s 2>/dev/null) # (GNU date: "" is midnight)
         [ "${at:-0}" -gt "$(stat -c %Y "$STORE_FILE")" ] && [ "$at" -le "$changed" ] && changed=$at
     else
         changed=$store_changed
@@ -1279,7 +1280,7 @@ $p
         echo "zygisk=$(zygisk_name)"
         if [ "$hook" = reverted ]; then
             echo "Problem: your Zygisk undid the module's hook in the Play Store. Update ReZygisk or use Zygisk Next."
-        elif [ "$hook" != ok ] && [ "$hook" != unknown ] && { [ "$hook" != list ] || [ "$count" -gt 0 ]; }; then
+        elif [ "$hook" != ok ] && [ "$hook" != unknown ] && { [ "$hook" != list ] || [ "$count" -gt 0 ] || [ -n "$read_failed" ]; }; then
             echo "Problem: the module could not start in the Play Store (step: $hook)."
         elif [ "$notloaded" = 1 ]; then
             echo "Problem: the module did not load in the running Play Store. Is Zygisk active?"
