@@ -1007,6 +1007,7 @@ async function readState() {
     loaded: num("loaded"),
     listChanged: num("list_changed"),
     storeChanged: num("store_changed"),
+    boot: num("boot"),
     storeVersion: kv.store_version && kv.store_version !== "unknown" ? kv.store_version : "",
     hook: kv.hook || "unknown",
     api: num("api"),
@@ -1030,7 +1031,8 @@ async function readState() {
   else if (s.notLoaded) Object.assign(s, { state: "error", phase: "notloaded" });
   else if (s.hook === "unknown" && s.logError) Object.assign(s, { state: "error", phase: "log" });
   else if (s.storeChanged > s.loaded) Object.assign(s, { state: "warn", phase: "store" });
-  else if (s.loaded > 0 && s.loaded >= s.listChanged) Object.assign(s, { state: "ok", phase: "ok" });
+  // a report from before the boot says nothing about the module now (5 s: as in play-detach status)
+  else if (s.loaded > 0 && s.loaded >= s.listChanged && s.loaded >= s.boot - 5) Object.assign(s, { state: "ok", phase: "ok" });
   else if (!s.loaded && s.logActive) Object.assign(s, { state: "ok", phase: "ok" });
   else Object.assign(s, { state: "warn", phase: "pending" });
   if (s.ok) lastStatus = s;

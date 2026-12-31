@@ -312,6 +312,9 @@ write_list() {
         rm -f "$tmp"
         return 3
     fi
+    # On storage before the rename, or a power loss can leave an empty list.
+    # Best effort: without it the change is made all the same.
+    fsync "$tmp" 2>/dev/null
     # Old list vs new one, before the new one replaces it
     if [ -f "$LIST" ]; then log_changes "$1" "$LIST" "$tmp"; else log_changes "$1" /dev/null "$tmp"; fi
     chmod 600 "$tmp"
@@ -831,6 +834,26 @@ $what "*) echo "$ts $what" ;; esac ;;
         fi
     fi
 
+    # A seen app that pm does not list now was removed, or it is on an adopted
+    # SD card that is away: the system still knows its volume then. It stays
+    # in seen.list, or it would look new when the card is back. When the dump
+    # is empty or cut off, all of them stay.
+    away=
+    gone=$(while read -r p; do
+        case "
+$cur" in *"
+$p "*) ;; *) echo "$p" ;; esac
+    done 2>/dev/null <"$SEEN")
+    if [ -n "$gone" ]; then
+        # shellcheck disable=SC2086 # one line: not every awk takes a newline in -v
+        away=$(dumpsys package packages 2>/dev/null | awk -v gone="$(echo $gone)" '
+            BEGIN { n = split(gone, g, " "); for (i = 1; i <= n; i++) want[g[i]] = 1 }
+            /^ *Package \[/ { p = substr($2, 2, length($2) - 2) }
+            /^ *volumeUuid=/ { if (p in want) print p }
+            /^\*\*\* SERVICE .* DUMP TIMEOUT/ { cut = 1 }
+            END { exit (!NR || cut) }') || away=$gone
+    fi
+
     # New apps to detach: the list lock is taken first, so a busy list stops
     # the scan before anything is written
     detach=
@@ -845,7 +868,7 @@ $what "*) echo "$ts $what" ;; esac ;;
     # A failed write (full /data) must not replace the list: nothing is
     # done until the current apps can be remembered. Every stage reports a
     # failure (a later here-document can fail too, after the check above).
-    st=$({ { { lines_of "$cur" || echo lines >&3; } | { cut -d' ' -f1 || echo cut >&3; } |
+    st=$({ { { { lines_of "$cur" && lines_of "$away"; } || echo lines >&3; } | { cut -d' ' -f1 || echo cut >&3; } |
         { sed '/^$/d' || echo sed >&3; } | sort -u || echo sort >&3; } |
         cat >"$SEEN.tmp.$$" || echo write >&3; } 3>&1)
     [ -z "$st" ] || {
@@ -868,6 +891,8 @@ $what "*) echo "$ts $what" ;; esac ;;
     if cmp -s "$SEEN.tmp.$$" "$SEEN"; then
         rm -f "$SEEN.tmp.$$"
     else
+        # emptied by a power loss, it would make every app look new
+        fsync "$SEEN.tmp.$$" 2>/dev/null
         mv -f "$SEEN.tmp.$$" "$SEEN" || {
             rm -f "$SEEN.tmp.$$"
             return 1
@@ -1129,6 +1154,10 @@ $p
             echo "The Play Store has not loaded the list yet."
         elif [ "$store_changed" -gt "$loaded" ]; then
             echo "The Play Store was updated, the module is checked when it opens."
+        elif [ "$loaded" -lt $((boot - 5)) ]; then
+            # A report from before the boot says nothing about the module now
+            # (5 s: the clock can be corrected a little after the boot)
+            echo "The Play Store has not loaded the list yet."
         elif [ "$loaded" -ge "$list_time" ]; then
             echo "Active: the Play Store uses the current list."
         else
@@ -1276,7 +1305,7 @@ $p
                     cat >"$SKIP_FILE.tmp.$$" || echo write >&3; } 3>&1)
                 # the new list is printed from the staged file: exit 0 means
                 # changed and printed
-                [ -z "$st" ] && new=$(cat "$SKIP_FILE.tmp.$$") && mv -f "$SKIP_FILE.tmp.$$" "$SKIP_FILE" || {
+                [ -z "$st" ] && new=$(cat "$SKIP_FILE.tmp.$$") && { fsync "$SKIP_FILE.tmp.$$" 2>/dev/null; mv -f "$SKIP_FILE.tmp.$$" "$SKIP_FILE"; } || {
                     # cat reports a failed write (busybox grep does not)
                     rm -f "$SKIP_FILE.tmp.$$"
                     case "$st" in *read*) die "cannot read $SKIP_FILE" ;; esac
