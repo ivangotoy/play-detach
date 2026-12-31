@@ -33,6 +33,13 @@
 - A package name with a dot at its end is refused; `remove` still takes one off the list, and older backups that hold one can still be restored
 - WebUI: the save window also warns when a backup with the same name in another case would be replaced
 - A release run gets over a forge that does not answer for a moment, and tries update.json again when a fetch fails
+- The status is not left on "was updated" when the Play Store started again right after its own update
+- `status` says that no app is detached instead of waiting for a start of the Play Store
+- A command whose output is cut off (`add ... | head -n 1`) no longer leaves the list locked for up to 30 seconds
+- `backup` takes a folder of the internal storage in upper or lower case (`/sdcard/download`)
+- A module update no longer replaces the automatic backup when the list holds comments or empty lines only
+- After the module is removed, the command in Termux removes itself at its next use when the uninstaller could not
+- WebUI: the switches for automatic detach and the installers no longer jump back for a moment
 
 ### Fork changes after v1.5.3-ci23
 
