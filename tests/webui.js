@@ -27,6 +27,28 @@ function fn(name) {
   return src.slice(start, end + 2);
 }
 
+// What the taken functions use of app.js besides the names a row gives them:
+// state on one line (let, or a const with a plain value) and helper functions.
+// Put before the body, so a function of app.js can keep state of its own.
+function withOwn(given, body) {
+  const own = new Map();
+  for (const m of src.matchAll(/^(?:let (\w+)\b.*;|const (\w+) = (?:new (?:Weak)?(?:Map|Set)\(\)|[{[(\d"].*);)(?: *\/\/.*)?$/gm)) own.set(m[1] || m[2], () => m[0]);
+  for (const m of src.matchAll(/^(?:async )?function (\w+)\(/gm)) own.set(m[1], () => fn(m[1]));
+  for (const m of body.matchAll(/^(?:async )?function (\w+)\(|\b(?:let|const) (\w+) =|, (\w+) = /gm)) own.delete(m[1] || m[2] || m[3]);
+  for (const name of given) own.delete(name);
+  let all = body;
+  for (let more = true; more; ) {
+    more = false;
+    for (const [name, text] of own) {
+      if (!new RegExp(`(?<![.\\w"])${name}\\b`).test(all)) continue;
+      own.delete(name);
+      all = `${text()}\n${all}`;
+      more = true;
+    }
+  }
+  return all;
+}
+
 function load(storage, exec) {
   const body = [constLine("sq"), constLine("BACKUP_DIR"), fn("startDir"), "return { sq, startDir, BACKUP_DIR };"].join("\n");
   return new Function("STORAGE", "exec", body)(storage, exec);
@@ -131,8 +153,8 @@ async function main() {
   // readState: the status line decision (state and phase) from the output of
   // `play-detach status`, the number of detached apps and, only while the
   // self-check has no answer, the last module log line
-  const stateBody = [constLine("FAIL_STEPS"), constLine("lines"), 'let logCache = { loaded: -1, line: "" };', "let lastStatus = null;",
-    fn("readState"), "return readState;"].join("\n");
+  const stateBody = withOwn(["exec", "CLI", "updateCounts"], [constLine("FAIL_STEPS"), constLine("lines"), 'let logCache = { loaded: -1, line: "" };', "let lastStatus = null;",
+    fn("readState"), "return readState;"].join("\n"));
   const state = async (status, detached, logLine) => {
     const calls = [];
     const fake = async (cmd) => {
@@ -370,18 +392,16 @@ async function main() {
   await autoLoad.loadAutoLog();
   check("loadAutoLog: the log cannot be read, the shown log stays", JSON.stringify(autoLoad.get()) === autoWant);
 
-  // loadSkip / setSkip: play-detach autoskip exits 1 when the auto-skip file
-  // cannot be read; add/remove print the new list, exit 0 only when changed
+  // loadSkip: play-detach autoskip exits 1 when the auto-skip file cannot be
+  // read (the switches of the installers: with the rows of the whole page)
   const skipCmds = [];
   let skipRes = { errno: 0, stdout: "com.example.inst\nnot a name!\n", stderr: "" };
-  const skipToasts = [];
-  const skip = new Function(
-    "exec", "CLI", "lines", "sq", "toast", "t", "installerName",
-    [constLine("PKG_RE"), "let skipSet = null;", fn("loadSkip"), fn("setSkip"), "return { loadSkip, setSkip, get: () => skipSet };"].join("\n")
+  const skipGiven = ["exec", "CLI", "lines", "renderSkip", "renderSettings"];
+  const skip = new Function(...skipGiven,
+    withOwn(skipGiven, [constLine("PKG_RE"), "let skipSet = null;", fn("loadSkip"), "return { loadSkip, get: () => skipSet };"].join("\n"))
   )(
     async (cmd) => (skipCmds.push(cmd), skipRes),
-    "CLI", (x) => x.split("\n").map((l) => l.trim()).filter(Boolean), (x) => `'${x}'`,
-    (msg, bad) => skipToasts.push(`${bad ? "error" : "info"}:${msg}`), (k, ...a) => `${k}:${a.join(",")}`, (x) => x
+    "CLI", (x) => x.split("\n").map((l) => l.trim()).filter(Boolean), () => {}, () => {}
   );
   await skip.loadSkip();
   check("loadSkip: the list is read with play-detach autoskip, other lines left out",
@@ -389,18 +409,6 @@ async function main() {
   skipRes = { errno: 1, stdout: "", stderr: "Error: cannot read /data/adb/play-detach/auto-skip" };
   await skip.loadSkip();
   check("loadSkip: the list cannot be read, the installer box is hidden (no list)", skip.get() === null);
-  const skipBox = { checked: true, disabled: false };
-  skipRes = { errno: 1, stdout: "", stderr: "Error: cannot read /data/adb/play-detach/auto-skip" };
-  await skip.setSkip("com.example.more", skipBox);
-  check("setSkip: the change fails, the switch goes back with the error",
-    skipCmds.pop() === "CLI autoskip add 'com.example.more'" && skipBox.checked === false && !skipBox.disabled &&
-    skipToasts.pop() === "error:Error: cannot read /data/adb/play-detach/auto-skip");
-  skipBox.checked = true;
-  skipRes = { errno: 0, stdout: "com.example.inst\ncom.example.more\n", stderr: "" };
-  await skip.setSkip("com.example.more", skipBox);
-  check("setSkip: the printed new list is taken, the switch stays on",
-    JSON.stringify([...skip.get()]) === '["com.example.inst","com.example.more"]' && skipBox.checked === true &&
-    skipToasts.pop() === "info:t_skip_on:com.example.more");
 
   // restore: "Restored N" only when the restored list could be read
   const toasts = [];
@@ -514,9 +522,9 @@ async function main() {
   // renderSettings: the lines of the self-check in Status and settings
   const sheetLines = (stv) => {
     const doc = { createElement: () => ({ append() {} }) };
-    new Function(
-      "st", "$", "t", "when", "document", "renderSkip", "renderHistory", "autoApps", "autoLog", "labelOf",
-      [constLine("FAIL_STEPS"), fn("renderSettings"), "renderSettings();"].join("\n")
+    const given = ["st", "$", "t", "when", "document", "renderSkip", "renderHistory", "autoApps", "autoLog", "labelOf"];
+    new Function(...given,
+      withOwn(given, [constLine("FAIL_STEPS"), fn("renderSettings"), "renderSettings();"].join("\n"))
     )(stv, el$, (k, ...a) => `${k}:${a.join(",")}`, (x) => x, doc, () => {}, () => {}, () => [], [], (x) => x);
     return el$("check-lines").items.map((li) => li.textContent);
   };
@@ -676,19 +684,19 @@ async function main() {
   for (const a of rcApps.values()) a.detached = false;
   const rcToasts = [];
   const rcEls = { "picker-name": { value: "" } };
-  const rcPage = new Function(
-    "$", "exec", "change", "CLI", "STORAGE", "apps", "toast", "t", "confirmAsk", "localStorage",
-    [
+  const rcGiven = ["$", "exec", "change", "CLI", "STORAGE", "apps", "toast", "t", "confirmAsk", "localStorage"];
+  const rcPage = new Function(...rcGiven,
+    withOwn(rcGiven, [
       constLine("PKG_RE"), constLine("sq"), constLine("lines"),
       `const picker = { dir: "${rcBackups}" }; const st = null; const AUTO_SEEN_KEY = "k"; const selected = new Set();`,
       "let autoLog = [], changes = [], skipSet = null;",
       "const niceDir = (x) => x, installerName = (x) => x;",
-      "const render = () => {}, refreshStatus = async () => {}, updateCounts = () => 0, stopSelect = () => {}, renderSkip = () => {}, showAutoNote = () => {};",
+      "const render = () => {}, refreshStatus = async () => {}, updateCounts = () => 0, stopSelect = () => {}, renderSkip = () => {}, renderSettings = () => {}, showAutoNote = () => {};",
       ...["toggle", "bulk", "reattachAll", "cleanName", "saveBackup", "loadAutoBackup", "setAutoBackup", "loadDetached", "restore", "loadAutoLog",
         "loadHistory", "askClear", "loadSkip", "setSkip", "setAutoDetach"].map(fn),
       "return { toggle, bulk, reattachAll, saveBackup, loadAutoBackup, setAutoBackup, restore, loadAutoLog, loadHistory, askClear, loadSkip, setSkip,",
       "  setAutoDetach, autoLog: () => autoLog, changes: () => changes, skip: () => [...skipSet].join(\" \") };",
-    ].join("\n")
+    ].join("\n"))
   )(
     (id) => (rcEls[id] ||= { hidden: false, checked: false, disabled: false }), shExec, shExec, rcCli, rcStorage, rcApps,
     (msg, bad) => rcToasts.push(`${bad ? "error" : "info"}:${msg}`), (k) => k, (a, b, c, action) => (rcEls.pending = action()),
@@ -2314,6 +2322,661 @@ async function pageRows() {
     await p.wait(1000);
     return alike(["first", /^Automatic backup/.test(shown[0]), true], ["names", shown.slice(1).sort().join(), names.sort().join()],
       ["the part to save", warned, false], ["on the list", phone.listed(), DELTA]);
+  });
+
+  // --- the status after an update of the Play Store ---------------------------------
+  // The Play Store can update itself and start again before the scan notices the new
+  // version: the page shows what that start reported. The status comes from the real
+  // play-detach: it scans what dumpsys says (the times are those of the phone's zone)
+  // and reads the last report. Only Android's commands are stand-ins.
+  const up = path.join(work, "store-update");
+  for (const d of ["bin", "data", "storage", "noproc"]) fs.mkdirSync(path.join(up, d), { recursive: true });
+  for (const [c, text] of Object.entries({
+    id: "echo 0", pidof: "exit 1", logcat: "exit 0", magisk: "exit 1", am: "exit 0", cmd: "exit 0", su: "exit 0",
+    dumpsys: `[ "$*" != "package com.android.vending" ] || cat "${up}/dump"`,
+    pm: `echo "package:${ALPHA}  installer=com.android.vending"`,
+  })) fs.writeFileSync(path.join(up, "bin", c), `#!/bin/sh\n${text}\n`, { mode: 0o755 });
+  const upFile = (n) => path.join(up, "data", n);
+  const upRun = (cmd) => {
+    const r = cp.spawnSync(process.env.SH || "sh", [path.join(root, "module/play-detach"), cmd], { cwd: work, encoding: "utf8",
+      env: { ...process.env, PATH: `${up}/bin:${process.env.PATH}`, PD_BB: "1", PD_DATA_DIR: `${up}/data`, PD_STORAGE: `${up}/storage`, PD_PROC: `${up}/noproc`, PD_FS_ROOT: up } });
+    if (r.status !== 0) throw new Error(`play-detach ${cmd}: ${r.stderr}`);
+    return r.stdout;
+  };
+  const two = (n) => String(n).padStart(2, "0");
+  const dumpTime = (sec) => {
+    const d = new Date(sec * 1000);
+    return `${d.getFullYear()}-${two(d.getMonth() + 1)}-${two(d.getDate())} ${two(d.getHours())}:${two(d.getMinutes())}:${two(d.getSeconds())}`;
+  };
+  const upNow = Math.floor(Date.now() / 1000);
+  const upDump = (code, at) => fs.writeFileSync(path.join(up, "dump"), `Packages:
+  Package [com.android.vending] (6f1d2ab):
+    appId=10123
+    codePath=/data/app/~~Zm9vYmFyYmF6cXV4MDAwMA==/com.android.vending-cXV4Zm9vYmFyYmF6MDAwMA==
+    versionCode=${code} minSdk=31 targetSdk=35
+    versionName=${code}.0-21 [0] [PR] 700000000
+    timeStamp=${dumpTime(at - 5)}
+    lastUpdateTime=${dumpTime(at)}
+    User 0: ceDataInode=4242 installed=true hidden=false suspended=false stopped=false notLaunched=false enabled=0
+      firstInstallTime=2009-01-01 00:00:00
+`);
+  const upReport = (at) => {
+    fs.writeFileSync(upFile("status"), `loaded=${at} packages=1\n`);
+    fs.writeFileSync(upFile("hook"), `hook=ok api=36 at=${at}\n`);
+  };
+  // version 1 is known for two hours, the list is three hours old
+  const upPhone = () => {
+    for (const f of fs.readdirSync(path.join(up, "data"))) fs.rmSync(upFile(f), { recursive: true });
+    fs.writeFileSync(upFile("detach.list"), `${ALPHA}\n`);
+    fs.utimesSync(upFile("detach.list"), upNow - 10800, upNow - 10800);
+    upReport(upNow - 7000);
+    upDump(84100, upNow - 90000);
+    upRun("scan");
+    fs.utimesSync(upFile("store"), upNow - 7200, upNow - 7200);
+  };
+  // what the page shows for the status of now: the line, its colour, and the
+  // lines of Status and settings
+  const upPage = async (list = [ALPHA]) => {
+    const p = await openPage({ list });
+    p.answer(/play-detach status/, answerOf(0, upRun("status"), ""));
+    await p.wait(7000);
+    p.tap("status");
+    await p.wait(1000);
+    return { line: p.$("status-text").textContent, state: p.$("status").dataset.state, lines: p.$("check-lines").children.map((li) => li.textContent) };
+  };
+  const [UP_ACTIVE, UP_WAITS] = ["Active in Play Store - 1 app detached", "Play Store updated - 1 app detached, checked when it opens"];
+  const waitLine = (x) => x.lines.some((l) => l.startsWith("The Play Store was updated after its last start."));
+  // the time of the update that is shown, by the minute: from the update to the scan
+  const upTimes = (from) => {
+    const all = [];
+    for (let s = from; s <= Math.floor(Date.now() / 1000) + 59; s += 20) {
+      all.push(new Date(s * 1000).toLocaleString("en-GB", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" }).replace(/\D+/g, " ").trim());
+    }
+    return all;
+  };
+  const upTime = (x, from) => {
+    const l = x.lines.find((y) => y.startsWith("Play Store updated: "));
+    return !!l && upTimes(from).includes(l.replace(/\D+/g, " ").trim());
+  };
+  await pageRow("page: the Play Store updated itself and started before the scan: active, nothing waits for the Play Store", async () => {
+    upPhone();
+    upDump(84200, upNow - 600);
+    upReport(upNow - 590);
+    upRun("scan");
+    const x = await upPage();
+    return alike(["the status line", x.line, UP_ACTIVE], ["its state", x.state, "ok"], ["the line about a check that is due", waitLine(x), false]);
+  });
+  await pageRow("page: the Play Store updated itself and started before the scan: its version and the time of the update are shown", async () => {
+    upPhone();
+    upDump(84200, upNow - 600);
+    upReport(upNow - 590);
+    upRun("scan");
+    const x = await upPage();
+    return alike(["the version", x.lines.includes("Play Store version: 84200.0-21"), true], ["the time", upTime(x, upNow - 600), true]);
+  });
+  await pageRow("page: the Play Store was updated and did not start since: updated, with the time, then active once it started", async () => {
+    upPhone();
+    upDump(84200, upNow - 600);
+    upReport(upNow - 601);
+    upRun("scan");
+    const x = await upPage();
+    upReport(Math.floor(Date.now() / 1000));
+    const y = await upPage();
+    return alike(["the status line", x.line, UP_WAITS], ["its state", x.state, "warn"], ["the line about a check that is due", waitLine(x), true],
+      ["the time", upTime(x, upNow - 600), true], ["after a start", [y.line, y.state].join(), [UP_ACTIVE, "ok"].join()], ["the time then", upTime(y, upNow - 600), true]);
+  });
+  for (const [n, by, line] of [["a second before", -1, UP_ACTIVE], ["in the second of", 0, UP_ACTIVE], ["a second after", 1, UP_WAITS]]) {
+    await pageRow(`page: a store file of an older version, updated ${n} the last report: read as before`, async () => {
+      upPhone();
+      fs.writeFileSync(upFile("store"), `code=84100 name=84100.0-21 changed=${upNow - 100 + by}\n`);
+      upReport(upNow - 100);
+      return alike(["the status line", (await upPage()).line, line]);
+    });
+  }
+  await pageRow("page: the list was emptied: no apps detached yet, nothing waits for the Play Store", async () => {
+    upPhone();
+    fs.writeFileSync(upFile("detach.list"), "");
+    const x = await upPage([]);
+    return alike(["the status line", x.line, "No apps detached yet"], ["its state", x.state, "idle"], ["the lines", x.lines.join("|"),
+      "With an empty list the module stays out of the Play Store.|Play Store version: 84100.0-21"]);
+  });
+
+  // --- the switches in Status and settings stay where they were put -----------------
+  // The status and the list of excluded installers are read again while the page is
+  // open. Each of them can be read before a change and arrive after it.
+  const STORE = "com.aurora.store", OTHER = "org.fdroid.fdroid", APK = "com.google.android.packageinstaller";
+  const STORES = [...PAGE_APPS, { pkg: "com.example.one", label: "One", by: STORE }, { pkg: "com.example.two", label: "Two", by: OTHER }];
+  const LOOK = /play-detach status/, SKIPS = /play-detach autoskip( list)?$/;
+  const AUTO = { "auto-detach": "" };
+  const isOn = (p, id) => (p.$(id).checked ? "on" : "off");
+  const auto = (p) => isOn(p, "ad-switch");
+  const sign = (p) => (p.$("status-auto").hidden ? "no sign" : "sign");
+  const signOf = (want) => (want === "on" ? "sign" : "no sign");
+  const savedAuto = () => ("data/auto-detach" in phone.files ? "on" : "off");
+  const savedSkip = () => phone.cli("autoskip").split("\n").filter(Boolean).join(" ");
+  // the row of an installer, its switch
+  const instRow = (p, who) => p.$("skip-list").querySelectorAll("label").find((l) => l.textContent.includes(who)) || null;
+  const inst = (p, who) => { const r = p.$("skip").hidden ? null : instRow(p, who); return r ? (r.querySelector("input").checked ? "on" : "off") : "not there"; };
+  const instLocked = (p, who) => { const i = instRow(p, who).querySelector("input"); return i.disabled || i.getAttribute("aria-disabled") === "true"; };
+  const tapInst = (p, who) => instRow(p, who).click();
+  const openSheet = async (p) => { p.tap("status"); await p.wait(1000); };
+  const sheet = async (o = {}) => { const p = await openPage({ list: [ALPHA], ...o }); await openSheet(p); return p; };
+  const stores = (o = {}) => sheet({ apps: STORES, ...o, files: { ...AUTO, ...(o.files || {}) } });
+  // the next look at the status is on its way, its answer comes after open()
+  const lookOnTheWay = async (p) => {
+    const h = p.hold(LOOK);
+    for (let i = 0; i < 100 && !h.waiting.length; i++) await p.wait(50);
+    if (!h.waiting.length) throw new Error("the status was not read");
+    return h;
+  };
+  // everything f shows from now on, at every step of the clock
+  const follow = (p, f) => {
+    const seen = [];
+    const look = () => { const x = f(); if (x !== seen[seen.length - 1]) seen.push(x); };
+    look();
+    p.clock.after = look;
+    return () => { look(); return seen.join(", then "); };
+  };
+
+  for (const want of ["on", "off"]) {
+    const files = want === "on" ? {} : AUTO;
+    await pageRow(`page: automatic detach switched ${want} while the status is read, the status arrives before the change is saved: the switch stays ${want}`, async () => {
+      const p = await sheet({ files });
+      const old = await lookOnTheWay(p), h = p.hold(/ autodetach /);
+      p.tap("ad-switch");
+      const shown = follow(p, () => auto(p));
+      await p.wait(100);
+      old.open();
+      await p.wait(500);
+      h.open();
+      await p.wait(200);
+      const then = sign(p);
+      await p.wait(7000);
+      return alike(["the switch", shown(), want], ["the sign", then, signOf(want)], ["the sign later", sign(p), signOf(want)], ["locked", p.$("ad-switch").disabled, false], ["saved", savedAuto(), want]);
+    });
+    await pageRow(`page: automatic detach switched ${want} while the status is read, the status arrives after the change is saved: the switch and the sign stay ${want}`, async () => {
+      const p = await sheet({ files });
+      const old = await lookOnTheWay(p);
+      p.tap("ad-switch");
+      const shown = follow(p, () => auto(p));
+      await p.wait(200);
+      const signs = follow(p, () => { shown(); return sign(p); });
+      old.open();
+      await p.wait(7000);
+      return alike(["the switch", shown(), want], ["the sign", signs(), signOf(want)], ["saved", savedAuto(), want]);
+    });
+    await pageRow(`page: automatic detach switched ${want} and the window closed while the status is read: the sign in the status line stays ${want}`, async () => {
+      const p = await sheet({ files });
+      const old = await lookOnTheWay(p);
+      p.tap("ad-switch");
+      await p.wait(200);
+      p.tap("settings-close");
+      const signs = follow(p, () => sign(p));
+      old.open();
+      await p.wait(500);
+      p.tap("status");
+      const again = auto(p);
+      await p.wait(7000);
+      return alike(["the sign", signs(), signOf(want)], ["the switch when opened again", again, want], ["the switch later", auto(p), want]);
+    });
+  }
+  await pageRow("page: automatic detach switched on right after the window opened, everything it reads arrives later: the switch stays on", async () => {
+    const p = await openPage({ list: [ALPHA] });
+    const old = p.hold(/play-detach (status|autoskip|autolog|history|autobackup)/);
+    await openSheet(p);
+    p.tap("ad-switch");
+    const shown = follow(p, () => auto(p));
+    await p.wait(200);
+    old.open();
+    await p.wait(7000);
+    return alike(["the switch", shown(), "on"], ["the sign", sign(p), "sign"]);
+  });
+  await pageRow("page: automatic detach switched on while two looks at the status are on their way: the switch and the sign stay on", async () => {
+    const p = await openPage({ list: [ALPHA] });
+    const old = await lookOnTheWay(p);
+    await openSheet(p);
+    if (old.waiting.length < 2) return "the opened window did not read the status";
+    p.tap("ad-switch");
+    const shown = follow(p, () => auto(p));
+    await p.wait(200);
+    const signs = follow(p, () => { shown(); return sign(p); });
+    old.open();
+    await p.wait(7000);
+    return alike(["the switch", shown(), "on"], ["the sign", signs(), "sign"]);
+  });
+  await pageRow("page: automatic detach switched on while the history is read after a look at the status: the switch stays on", async () => {
+    const p = await sheet();
+    const old = p.hold(/play-detach history/);
+    phone.cli(`add ${BETA}`);
+    for (let i = 0; i < 100 && !old.waiting.length; i++) await p.wait(50);
+    if (!old.waiting.length) return "the history was not read";
+    const h = p.hold(/ autodetach /);
+    p.tap("ad-switch");
+    const shown = follow(p, () => auto(p));
+    await p.wait(100);
+    old.open();
+    await p.wait(500);
+    h.open();
+    await p.wait(7000);
+    return alike(["the switch", shown(), "on"], ["the sign", sign(p), "sign"]);
+  });
+  await pageRow("page: automatic detach switched on and off again, the status read before each of them arrives after both: the switch stays off", async () => {
+    const p = await sheet();
+    const old = await lookOnTheWay(p);
+    p.tap("ad-switch");
+    await p.wait(200);
+    p.tap("settings-close");
+    await openSheet(p);
+    if (old.waiting.length < 2) return "the opened window did not read the status";
+    p.tap("ad-switch");
+    const shown = follow(p, () => auto(p));
+    await p.wait(200);
+    const signs = follow(p, () => { shown(); return sign(p); });
+    old.open();
+    await p.wait(7000);
+    return alike(["the switch", shown(), "off"], ["the sign", signs(), "no sign"], ["saved", savedAuto(), "off"]);
+  });
+  await pageRow("page: automatic detach switched on while the status cannot be read for a while: the switch and the sign stay on", async () => {
+    const p = await sheet();
+    const works = p.answer(LOOK, (cmd) => ({ ...phone.run(cmd), errno: 1, stderr: "Error: cannot read /data/adb/play-detach/detach.list\n" }));
+    await p.wait(4000);
+    p.tap("ad-switch");
+    const shown = follow(p, () => auto(p));
+    await p.wait(200);
+    const signs = follow(p, () => { shown(); return sign(p); });
+    await p.wait(7000);
+    works();
+    await p.wait(4000);
+    return alike(["the switch", shown(), "on"], ["the sign", signs(), "sign"]);
+  });
+  await pageRow("page: automatic detach switched on while the status is read, the change fails: on until then, off with the error after it", async () => {
+    const p = await sheet();
+    const old = await lookOnTheWay(p), h = p.hold(/ autodetach /);
+    phone.put("pm-fails", "");
+    p.tap("ad-switch");
+    const shown = follow(p, () => auto(p));
+    await p.wait(100);
+    phone.drop("pm-fails");
+    old.open();
+    await p.wait(500);
+    const until = shown();
+    h.open();
+    await p.wait(200);
+    const said = p.toast();
+    await p.wait(7000);
+    return alike(["while it is saved", until, "on"], ["the switch", shown(), "on, then off"], ["the message", said, "Error: cannot remember the installed apps, try again"], ["the sign", sign(p), "no sign"], ["locked", p.$("ad-switch").disabled, false]);
+  });
+  await pageRow("page: automatic detach switched on while the switch of an app is still saved, the window closed and opened meanwhile: it stays on", async () => {
+    const p = await openPage({ list: [ALPHA] });
+    const h = p.hold(/ add /);
+    p.flip(GAMMA);
+    await openSheet(p);
+    p.tap("ad-switch");
+    const shown = follow(p, () => auto(p));
+    await p.wait(200);
+    p.tap("settings-close");
+    await openSheet(p);
+    h.open();
+    await p.wait(7000);
+    return alike(["the switch", shown(), "on"], ["the sign", sign(p), "sign"], ["saved", savedAuto(), "on"], ["the app", [p.sw(GAMMA), phone.listed()].join(), `on,${listed(ALPHA, GAMMA)}`]);
+  });
+
+  for (const want of ["on", "off"]) {
+    const files = want === "on" ? {} : { "auto-skip": `${STORE}\n` };
+    await pageRow(`page: the switch of an installer turned ${want}, a look at the status while it is saved: it stays ${want}`, async () => {
+      const p = await stores({ files });
+      const h = p.hold(/ autoskip (add|remove) /);
+      tapInst(p, STORE);
+      const shown = follow(p, () => inst(p, STORE));
+      await p.wait(4000);
+      h.open();
+      await p.wait(7000);
+      return alike(["its switch", shown(), want], ["locked", instLocked(p, STORE), false], ["the other installer", inst(p, OTHER), "off"], ["saved", savedSkip(), want === "on" ? STORE : ""]);
+    });
+    for (const [when, first] of [["before the change is saved", true], ["after the change is saved", false]]) {
+      await pageRow(`page: the switch of an installer turned ${want}, the list of installers read before it arrives ${when}: it stays ${want}`, async () => {
+        const p = await stores({ files });
+        p.tap("settings-close");
+        const old = p.hold(SKIPS);
+        await openSheet(p);
+        if (!old.waiting.length) return "the opened window did not read the list of installers";
+        const h = p.hold(/ autoskip (add|remove) /);
+        tapInst(p, STORE);
+        const shown = follow(p, () => inst(p, STORE));
+        await p.wait(100);
+        for (const x of first ? [old, h] : [h, old]) {
+          x.open();
+          await p.wait(500);
+        }
+        await p.wait(7000);
+        return alike(["its switch", shown(), want], ["saved", savedSkip(), want === "on" ? STORE : ""]);
+      });
+    }
+  }
+  await pageRow("page: the switches of two installers turned on one after the other, a look at the status before the second is saved: both stay on", async () => {
+    const p = await stores();
+    const second = p.hold(/ autoskip add 'org/);
+    tapInst(p, STORE);
+    tapInst(p, OTHER);
+    const shown = follow(p, () => [inst(p, STORE), inst(p, OTHER)].join());
+    await p.wait(4000);
+    second.open();
+    await p.wait(7000);
+    return alike(["the switches", shown(), "on,on"], ["saved", savedSkip(), `${STORE} ${OTHER}`]);
+  });
+  await pageRow("page: the switches of two installers turned on one after the other, the answer of the first arrives last: both stay on", async () => {
+    const p = await stores();
+    const first = p.hold(/ autoskip add 'com/), second = p.hold(/ autoskip add 'org/);
+    tapInst(p, STORE);
+    tapInst(p, OTHER);
+    const shown = follow(p, () => [inst(p, STORE), inst(p, OTHER)].join());
+    await p.wait(100);
+    second.open();
+    await p.wait(200);
+    first.open();
+    await p.wait(7000);
+    return alike(["the switches", shown(), "on,on"], ["saved", savedSkip(), `${STORE} ${OTHER}`]);
+  });
+  await pageRow("page: the switch of an installer turned on, a look at the status while it is saved, the change fails: on until then, off with the error after it", async () => {
+    const p = await stores({ files: { "disk-full": "" } });
+    const h = p.hold(/ autoskip add /);
+    tapInst(p, STORE);
+    const shown = follow(p, () => inst(p, STORE));
+    await p.wait(4000);
+    const until = shown();
+    h.open();
+    await p.wait(200);
+    const said = p.toast();
+    await p.wait(7000);
+    return alike(["while it is saved", until, "on"], ["its switch", shown(), "on, then off"], ["the message", said.includes("Error: cannot write /data/adb/play-detach/auto-skip") || said, true], ["locked", instLocked(p, STORE), false], ["saved", savedSkip(), ""]);
+  });
+  await pageRow("page: the switch of an installer turned on, a look at the status, tapped a second time while it is saved: no tap that can be made is lost", async () => {
+    const p = await stores();
+    const h = p.hold(/ autoskip (add|remove) /);
+    tapInst(p, STORE);
+    await p.wait(4000);
+    const meanwhile = inst(p, STORE), can = !instLocked(p, STORE), want = can ? "off" : "on";
+    tapInst(p, STORE);
+    await p.wait(100);
+    h.open();
+    await p.wait(7000);
+    return alike(["while it is saved", meanwhile, "on"], ["then", inst(p, STORE), want], ["saved", savedSkip(), can ? "" : STORE]);
+  });
+
+  // --- what stays: the switches in Status and settings -------------------------------
+  for (const [who, api] of [["", true], [", a manager without the package calls", false]]) {
+    for (const want of ["on", "off"]) {
+      await pageRow(`page: automatic detach switched ${want}${who}: at once, one command, the message, the sign and the installers go with it, no app is drawn again`, async () => {
+        const p = await sheet({ api, files: want === "on" ? {} : AUTO });
+        await p.wait(4000);
+        const before = p.rows(), m = p.mark();
+        p.tap("ad-switch");
+        const shown = follow(p, () => auto(p));
+        await p.wait(200);
+        const said = p.toast(), along = [sign(p), p.$("skip").classList.contains("off") ? "greyed out" : "in use"].join();
+        await p.wait(20000);
+        const sent = p.since(m).filter((c) => !c.startsWith("play-detach status"));
+        return alike(["the switch", shown(), want], ["the message", said, want === "on" ? "New sideloaded apps will be detached automatically" : "Automatic detach off"],
+          ["the sign and the installers", along, want === "on" ? "sign,in use" : "no sign,greyed out"], ["commands other than the status", sent.join(), `play-detach autodetach ${want}`],
+          ["looks at the status", p.since(m).length - sent.length <= 8, true], ["the rows stay", kept(before, p.rows()), true], ["saved", savedAuto(), want]);
+      });
+    }
+    await pageRow(`page: an installer switched on, another one and the first one off again${who}: at once, one command each, the message, the others stay`, async () => {
+      const p = await stores({ api });
+      await p.wait(4000);
+      const before = p.rows(), m = p.mark(), said = [], seen = [];
+      for (const x of [STORE, OTHER, STORE]) {
+        tapInst(p, x);
+        const at = inst(p, x);
+        await p.wait(200);
+        said.push(p.toast());
+        seen.push([at, inst(p, STORE), inst(p, OTHER), inst(p, APK)].join());
+        await p.wait(4000);
+      }
+      const sent = p.since(m).filter((c) => !c.startsWith("play-detach status"));
+      return alike(["the switches", seen.join(" "), "on,on,off,off on,on,on,off off,off,on,off"],
+        ["the messages", said.join(), "Apps from Aurora Store are not detached automatically,Apps from F-Droid are not detached automatically,Apps from Aurora Store are detached automatically again"],
+        ["the changes", sent.filter((c) => / (add|remove) /.test(c)).join(), `play-detach autoskip add '${STORE}',play-detach autoskip add '${OTHER}',play-detach autoskip remove '${STORE}'`],
+        ["other commands", (sent.length <= 6 && sent.every((c) => c.startsWith("play-detach autoskip"))) || sent.join(), true], ["the rows stay", kept(before, p.rows()), true], ["saved", savedSkip(), OTHER]);
+    });
+  }
+  await pageRow("page: Status and settings is open and nothing changes: each look reads only the status", async () => {
+    const p = await stores({ files: { "auto-skip": `${STORE}\n` } });
+    await p.wait(4000);
+    const m = p.mark(), before = p.rows();
+    const shown = follow(p, () => [auto(p), sign(p), inst(p, STORE), inst(p, OTHER)].join());
+    await p.wait(30000);
+    const sent = p.since(m);
+    return alike(["commands", sent.length, 10], ["other than the status", sent.filter((c) => !c.startsWith("play-detach status")).join(), ""], ["shown", shown(), "on,sign,on,off"], ["the rows stay", kept(before, p.rows()), true]);
+  });
+  await pageRow("page: opened with automatic detach and an excluded installer from before: the sign is there, both switches are on", async () => {
+    const p = await openPage({ list: [ALPHA], apps: STORES, files: { ...AUTO, "auto-skip": `${STORE}\n` } });
+    const first = sign(p);
+    p.tap("status");
+    const at = auto(p);
+    await p.wait(1000);
+    return alike(["the sign", first, "sign"], ["at once", at, "on"], ["the installers", [STORE, OTHER].map((x) => inst(p, x)).join(), "on,off"]);
+  });
+  for (const [what, act] of [["on", (p) => p.tap("ad-switch")], ["on, a status read before it arrives after it", async (p) => {
+    const old = await lookOnTheWay(p);
+    p.tap("ad-switch");
+    await p.wait(200);
+    old.open();
+  }]]) {
+    await pageRow(`page: automatic detach switched ${what}, then off from the command line: off at the next look`, async () => {
+      const p = await sheet();
+      await act(p);
+      await p.wait(300);
+      phone.cli("autodetach off");
+      await p.wait(4000);
+      return alike(["the switch", auto(p), "off"], ["the sign", sign(p), "no sign"]);
+    });
+  }
+  await pageRow("page: automatic detach switched on, off from the command line before the page has its answer: off at the next look", async () => {
+    const p = await sheet();
+    const h = p.hold(/ autodetach /);
+    p.tap("ad-switch");
+    await p.wait(100);
+    phone.cli("autodetach off");
+    h.open();
+    await p.wait(7000);
+    return alike(["the switch", auto(p), "off"], ["the sign", sign(p), "no sign"]);
+  });
+  for (const open of [true, false]) {
+    await pageRow(`page: automatic detach switched on and off from the command line, Status and settings ${open ? "open" : "closed"}: shown at the next look`, async () => {
+      const p = await openPage({ list: [ALPHA] });
+      if (open) await openSheet(p);
+      const seen = [];
+      for (const to of ["on", "off", "on"]) {
+        phone.cli(`autodetach ${to}`);
+        await p.wait(4000);
+        seen.push(open ? `${auto(p)} ${sign(p)}` : sign(p));
+      }
+      p.tap("status");
+      return alike(["shown", seen.join(), open ? "on sign,off no sign,on sign" : "sign,no sign,sign"], ["the switch", auto(p), "on"]);
+    });
+  }
+  await pageRow("page: automatic detach switched on, the page hidden at once, off from the command line meanwhile: off when it is shown again", async () => {
+    const p = await sheet();
+    p.tap("ad-switch");
+    p.show(false);
+    await p.wait(10000);
+    phone.cli("autodetach off");
+    p.show(true);
+    await p.wait(500);
+    return alike(["the switch", auto(p), "off"], ["the sign", sign(p), "no sign"]);
+  });
+  await pageRow("page: automatic detach cannot be switched on: back with the error, then on from the command line: on at the next look", async () => {
+    const p = await sheet();
+    phone.put("pm-fails", "");
+    p.tap("ad-switch");
+    const at = auto(p);
+    await p.wait(200);
+    phone.drop("pm-fails");
+    const then = [auto(p), sign(p), p.$("ad-switch").disabled, p.toast()].join();
+    await p.wait(7000);
+    const later = [auto(p), sign(p)].join();
+    phone.cli("autodetach on");
+    await p.wait(4000);
+    return alike(["at once", at, "on"], ["then", then, "off,no sign,false,Error: cannot remember the installed apps, try again"], ["later", later, "off,no sign"], ["at last", [auto(p), sign(p)].join(), "on,sign"]);
+  });
+  await pageRow("page: automatic detach cannot be switched off: back with the error, the sign stays", async () => {
+    const p = await sheet({ files: AUTO });
+    const works = p.answer(/ autodetach off/, answerOf(1, "", "rm: can't remove '/data/adb/play-detach/auto-detach': Read-only file system\nError: autodetach off: cannot remove /data/adb/play-detach/auto-detach\n"));
+    p.tap("ad-switch");
+    const at = auto(p);
+    await p.wait(200);
+    works();
+    const then = [auto(p), sign(p), p.$("ad-switch").disabled].join(), said = p.toast();
+    await p.wait(7000);
+    return alike(["at once", at, "off"], ["then", then, "on,sign,false"], ["the message", said.includes("Error: autodetach off: cannot remove"), true], ["later", [auto(p), sign(p)].join(), "on,sign"]);
+  });
+  await pageRow("page: automatic detach switched on, the answer never comes: the message says so, the next look shows what is saved, the switch works again", async () => {
+    const p = await sheet();
+    const h = p.hold(/ autodetach /);
+    p.tap("ad-switch");
+    await p.wait(60100);
+    const said = p.toast();
+    p.holds.splice(p.holds.indexOf(h), 1);
+    await p.wait(4000);
+    const next = [auto(p), sign(p), p.$("ad-switch").disabled].join();
+    p.tap("ad-switch");
+    await p.wait(4000);
+    return alike(["the message", said, "no answer from the root shell"], ["the next look", next, "on,sign,false"], ["switched off", [auto(p), sign(p), savedAuto()].join(), "off,no sign,off"]);
+  });
+  await pageRow("page: the answer of a look at the status never comes, automatic detach switched on meanwhile: it stays on, later looks work", async () => {
+    const p = await sheet();
+    const h = await lookOnTheWay(p);
+    p.holds.splice(p.holds.indexOf(h), 1);
+    p.tap("ad-switch");
+    const shown = follow(p, () => auto(p));
+    await p.wait(70000);
+    const long = [shown(), sign(p)].join();
+    phone.cli("autodetach off");
+    await p.wait(4000);
+    return alike(["meanwhile", long, "on,sign"], ["later", [auto(p), sign(p)].join(), "off,no sign"]);
+  });
+  await pageRow("page: the status cannot be read for a while: automatic detach, its sign and the installers stay as they were", async () => {
+    const p = await stores({ files: { "auto-skip": `${STORE}\n` } });
+    const shown = follow(p, () => [auto(p), sign(p), inst(p, STORE), inst(p, OTHER)].join());
+    const works = p.answer(LOOK, answerOf(1, "", ""));
+    await p.wait(7000);
+    works();
+    await p.wait(4000);
+    return alike(["shown", shown(), "on,sign,on,off"]);
+  });
+  await pageRow("page: an installer cannot be excluded: its switch goes back with the error, the others stay", async () => {
+    const p = await stores({ files: { "auto-skip": `${OTHER}\n`, "disk-full": "" } });
+    tapInst(p, STORE);
+    const at = inst(p, STORE);
+    await p.wait(200);
+    const then = [inst(p, STORE), instLocked(p, STORE), inst(p, OTHER)].join(), said = p.toast();
+    phone.drop("disk-full");
+    tapInst(p, STORE);
+    await p.wait(7000);
+    return alike(["at once", at, "on"], ["then", then, "off,false,on"], ["the message", said.includes("Error: cannot write /data/adb/play-detach/auto-skip"), true],
+      ["tried again", [inst(p, STORE), inst(p, OTHER), savedSkip()].join(), `on,on,${STORE} ${OTHER}`]);
+  });
+  await pageRow("page: an installer switched on, the answer never comes: the message says so, the window opened again shows what is saved", async () => {
+    const p = await stores();
+    const h = p.hold(/ autoskip add /);
+    tapInst(p, STORE);
+    await p.wait(60100);
+    const said = p.toast();
+    p.holds.splice(p.holds.indexOf(h), 1);
+    p.tap("settings-close");
+    await openSheet(p);
+    return alike(["the message", said, "no answer from the root shell"], ["its switch", [inst(p, STORE), instLocked(p, STORE)].join(), "on,false"]);
+  });
+  await pageRow("page: an installer switched on, then installers excluded and included from the command line: shown when Status and settings is opened again", async () => {
+    const p = await stores();
+    tapInst(p, STORE);
+    await p.wait(200);
+    p.tap("settings-close");
+    phone.cli(`autoskip remove ${STORE}`);
+    phone.cli(`autoskip add ${OTHER}`);
+    await openSheet(p);
+    return alike(["the switches", [STORE, OTHER].map((x) => inst(p, x)).join(), "off,on"]);
+  });
+  await pageRow("page: an installer excluded from the command line, then another one with its switch: both are on at the next look", async () => {
+    const p = await stores();
+    phone.cli(`autoskip add ${OTHER}`);
+    tapInst(p, STORE);
+    await p.wait(4000);
+    return alike(["the switches", [STORE, OTHER].map((x) => inst(p, x)).join(), "on,on"], ["saved", savedSkip(), `${STORE} ${OTHER}`]);
+  });
+  await pageRow("page: the list of excluded installers cannot be read: their switches are hidden, automatic detach can be switched, they are back when it can be read", async () => {
+    const p = await openPage({ list: [ALPHA], apps: STORES, files: { "auto-skip": `${STORE}\n` } });
+    const works = p.answer(SKIPS, answerOf(1, "", "Error: cannot read /data/adb/play-detach/auto-skip\n"));
+    await openSheet(p);
+    const none = p.$("skip").hidden;
+    p.tap("ad-switch");
+    await p.wait(4000);
+    const then = [auto(p), p.$("skip").hidden].join();
+    works();
+    p.tap("settings-close");
+    await openSheet(p);
+    return alike(["hidden", none, true], ["automatic detach on, still hidden", then, "on,true"], ["back", [STORE, OTHER].map((x) => inst(p, x)).join(), "on,off"]);
+  });
+  await pageRow("page: files of automatic detach edited by hand (text in the flag, Windows line ends, empty lines, no line end): the switches are right, one more installer is added to them", async () => {
+    const p = await openPage({ list: [ALPHA], apps: STORES, files: { "auto-detach": "1\r\n", "auto-skip": `${OTHER}\r\n\r\ncom.example.unknown` } });
+    await openSheet(p);
+    const first = [auto(p), sign(p), ...[STORE, OTHER, "com.example.unknown"].map((x) => inst(p, x))].join();
+    tapInst(p, STORE);
+    await p.wait(4000);
+    return alike(["at first", first, "on,sign,off,on,on"], ["one more", [STORE, OTHER, "com.example.unknown"].map((x) => inst(p, x)).join(), "on,on,on"], ["saved", savedSkip(), `${STORE} com.example.unknown ${OTHER}`]);
+  });
+  await pageRow("page: the installers shown are those of the apps and of the list, not the Play Store and not backup apps, a new one comes at the next look", async () => {
+    const p = await stores({ apps: [...STORES, { pkg: "com.example.back", label: "Back", by: "org.swiftapps.swiftbackup" }], files: { "auto-skip": "com.example.unknown\n" } });
+    const names = () => p.$("skip-list").querySelectorAll("small").map((x) => x.textContent).sort().join();
+    const first = names();
+    p.setApps([...STORES, { pkg: "com.example.fresh", label: "Fresh", by: "dev.imranr.obtainium" }]);
+    await p.wait(4000);
+    return alike(["at first", first, [STORE, "com.example.unknown", APK, OTHER].sort().join()], ["then", names(), [STORE, "com.example.unknown", APK, "dev.imranr.obtainium", OTHER].sort().join()]);
+  });
+  await pageRow("page: another language: the installers and the switches in Status and settings are shown in it, the switches stay", async () => {
+    const p = await stores({ files: { "auto-skip": `${APK}\n` } });
+    const first = instRow(p, APK).textContent.includes("Package installer (APK file)");
+    p.tap("settings-close");
+    p.language("ru");
+    await p.wait(500);
+    await openSheet(p);
+    return alike(["at first", first, true], ["then", instRow(p, APK).textContent.includes("Установщик пакетов (APK-файл)"), true], ["the sign", [sign(p), p.$("status-auto").textContent].join(), "sign,Авто"],
+      ["the switches", [auto(p), inst(p, APK), inst(p, STORE)].join(), "on,on,off"]);
+  });
+  await pageRow("page: the automatic backup switched off and on in Status and settings while the status is read: at once, in both windows, automatic detach stays", async () => {
+    const p = await sheet({ files: AUTO });
+    const both = () => [isOn(p, "set-backup"), isOn(p, "auto-switch"), "data/no-auto-backup" in phone.files ? "off" : "on"].join();
+    const first = both(), seen = [];
+    for (let i = 0; i < 2; i++) {
+      const old = await lookOnTheWay(p);
+      p.tap("set-backup");
+      const at = isOn(p, "set-backup");
+      await p.wait(200);
+      old.open();
+      await p.wait(200);
+      seen.push([at, p.toast(), both()].join());
+    }
+    return alike(["at first", first, "off,off,off"], ["then", seen.join(" "), "on,Automatic backup on,on,on,on off,Automatic backup off,off,off,off"], ["automatic detach", [auto(p), sign(p)].join(), "on,sign"]);
+  });
+  await pageRow("page: the automatic backup cannot be switched on: its switch goes back with the error, in both windows", async () => {
+    const p = await sheet();
+    const text = "rm: can't remove '/data/adb/play-detach/no-auto-backup': Read-only file system\nError: autobackup on: cannot remove /data/adb/play-detach/no-auto-backup\n";
+    p.answer(/ autobackup on/, answerOf(1, "", text));
+    const seen = [];
+    for (const id of ["set-backup", "auto-switch"]) {
+      if (id === "auto-switch") {
+        p.tap("settings-close");
+        p.tab("detached");
+        p.tap("backup");
+        await p.wait(1000);
+      }
+      p.tap(id);
+      const at = isOn(p, id);
+      await p.wait(200);
+      seen.push([at, isOn(p, "set-backup"), isOn(p, "auto-switch"), p.$(id).disabled, p.toast().includes("Error: autobackup on: cannot remove")].join());
+    }
+    return alike(["the switches", seen.join(" "), "on,off,off,false,true on,off,off,false,true"]);
   });
 }
 

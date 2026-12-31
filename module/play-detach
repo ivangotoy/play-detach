@@ -213,6 +213,9 @@ on_signal() {
     exit 1
 }
 trap on_signal INT TERM HUP
+# The reader of the output is gone ("add ... | head -n 1"): the command goes on
+# without it. ash would end here without its EXIT trap and leave the lock.
+trap 'exec >/dev/null' PIPE
 
 # take_lock <dir> <tries, 0.1 s apart> <stale after seconds>
 take_lock() {
@@ -424,6 +427,12 @@ save_backup() {
     esac
     if [ -n "$m" ]; then
         [ ! -d "$m" ] || adir=$m
+        # Shared storage ignores upper and lower case, and pwd below gives the
+        # name the kernel knows: that one is used, unless a folder on the way
+        # is a link (refused below)
+        kdir=$(cd -P "$adir" && pwd -P)
+        while [ ! -L "$m" ] && [ "$m" != "$rr/data/media" ]; do m=${m%/*}; done
+        [ -z "$kdir" ] || [ -L "$m" ] || adir=$kdir
     else
         case "$dir/" in
             "$r/sdcard/"*) m="$r/data/media/0${dir#"$r/sdcard"}" ;;
@@ -756,7 +765,8 @@ scan_store() {
     # the Android shell), so it is piped straight into sed.
     vals=$(dumpsys package "$STORE" 2>/dev/null |
         sed -n -e 's/.*versionCode=\([0-9][0-9]*\).*/C \1/p' -e 's/.*versionName=\([^ ]*\).*/N \1/p' \
-            -e 's/^[[:space:]]*userId=\([0-9][0-9]*\).*/U \1/p' -e 's/^[[:space:]]*appId=\([0-9][0-9]*\).*/U \1/p')
+            -e 's/^[[:space:]]*userId=\([0-9][0-9]*\).*/U \1/p' -e 's/^[[:space:]]*appId=\([0-9][0-9]*\).*/U \1/p' \
+            -e 's/^[[:space:]]*lastUpdateTime=\([0-9].*\)/T \1/p')
     code=$(lines_of "$vals" | sed -n 's/^C //p' | head -n 1)
     name=$(lines_of "$vals" | sed -n 's/^N //p' | head -n 1)
     # its uid: the self-check uses only the Play Store's own processes
@@ -767,6 +777,11 @@ scan_store() {
         changed=0
     elif [ "$store_code" != "$code" ]; then
         changed=$(date +%s)
+        # It can have started since the update: the time of the update counts,
+        # not that of this scan. Not a time before the old version was saved
+        # (back to the version of the system image) or one still to come.
+        at=$(date -d "$(lines_of "$vals" | sed -n 's/^T //p' | head -n 1)" +%s 2>/dev/null)
+        [ "${at:-0}" -gt "$(stat -c %Y "$STORE_FILE")" ] && [ "$at" -le "$changed" ] && changed=$at
     else
         changed=$store_changed
     fi
@@ -1177,6 +1192,9 @@ $p
             echo "Problem: the module could not start in the Play Store (step: $hook)."
         elif [ "$notloaded" = 1 ]; then
             echo "Problem: the module did not load in the running Play Store. Is Zygisk active?"
+        elif [ "$count" -eq 0 ] && [ -z "$read_failed" ]; then
+            # the module stays out of the Play Store then and reports nothing
+            echo "No app is detached."
         elif [ "$loaded" -eq 0 ]; then
             echo "The Play Store has not loaded the list yet."
         elif [ "$store_changed" -gt "$loaded" ]; then

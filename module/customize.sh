@@ -221,8 +221,10 @@ if [ -f "$MODPATH/detach.txt" ]; then
     rm -f "$MODPATH/detach.txt"
 fi
 
-# First automatic backup of an existing list
-if [ -d "$BDIR" ] && [ ! -L "$BDIR" ] && [ -s "$DATA_DIR/detach.list" ] && [ ! -f "$DATA_DIR/no-auto-backup" ]; then
+# First automatic backup of an existing list. One without an app (comments,
+# an empty line) is not 0 bytes, but must not replace a good copy either.
+if [ -d "$BDIR" ] && [ ! -L "$BDIR" ] && [ -s "$DATA_DIR/detach.list" ] && [ ! -f "$DATA_DIR/no-auto-backup" ] &&
+    [ -n "$("$MODPATH/play-detach" list 2>/dev/null)" ]; then
     "$MODPATH/play-detach" backup "$BDIR/play-detach-auto.txt" >/dev/null 2>&1 &&
         ui_print "$(m "- Detached apps saved to Play-Detach/play-detach-auto.txt" "- Откреплённые приложения сохранены в Play-Detach/play-detach-auto.txt" "- 已分离的应用已保存到 Play-Detach/play-detach-auto.txt")"
 fi
@@ -266,7 +268,20 @@ for a in "$@"; do
     shift
     set -- "$@" "'$q$a'"
 done
+(
 exec su -c /data/adb/modules/play-detach/play-detach "$@"
+)
+rc=$?
+# 127, not found: uninstall.sh runs before the first unlock and cannot reach
+# this file, so it goes here once the module's data is gone. A module that waits
+# for the restart has its data already, but not everywhere a folder in modules.
+me=/data/data/com.termux/files/usr/bin/play-detach
+if [ $rc = 127 ] &&
+    su -c '[ ! -e /data/adb/play-detach ]' &&
+    grep -q '/data/adb/modules/play-detach/' "$me" 2>/dev/null && rm -f "$me"; then
+    echo "Play Detach is not installed any more: this command was removed from Termux" >&2
+fi
+exit $rc
 EOF
                 chown "$owner" play-detach && chmod 755 play-detach &&
                 { set_ctx "$bin" play-detach || :; } &&
