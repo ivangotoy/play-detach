@@ -3405,13 +3405,25 @@ sd_clean() { [ -z "$(ls -A "$D/data" | grep -e lock -e '\.tmp\.')" ]; }
 # have its app id, and "away" while its card is not there
 sd_names() { grep -v ' ' "$D/data/seen.list"; }
 sd_time() { stat -c %Y "$D/data/seen.list"; }
+# case_right <pid>:<case> <folder>: that case ended with 0. wait can have lost the
+# status of a child that ended long ago (127, ash of busybox 1.37), so each case
+# leaves it in a file too
+case_right() {
+    wait "${1%%:*}"
+    r=$?
+    [ "$r" != 127 ] || read -r r 2>/dev/null <"$2/ended-${1#*:}"
+    [ "$r" = 0 ]
+}
 # sd_case <case> <name of the row>: runs sd_do_<case>, all cases at once
 sd_case() {
     (
         sd_phone "$1"
         "sd_do_$1"
+        r=$?
+        echo "$r" >"$SD/ended-$1"
+        exit "$r"
     ) </dev/null >/dev/null 2>&1 &
-    echo "$! $2" >>"$SD/cases"
+    echo "$!:$1 $2" >>"$SD/cases"
 }
 
 sd_do_once() { sd_on && sd_out && sd_scan && sd_in && sd_scan && sd_scan && sd_none; }
@@ -3551,8 +3563,7 @@ sd_do_ended() {
 sd_case ended "a scan ended by a signal while the SD card is away: no lock or temporary file left, the next scan detaches nothing"
 
 while read -r p n; do
-    wait "$p"
-    check "$n" [ $? = 0 ]
+    check "$n" case_right "$p" "$SD"
 done <"$SD/cases"
 # (its stand-ins are used again at the end of this file)
 for f in "$SD"/*; do [ "$f" = "$SD/bin" ] || "$REAL_RM" -rf "$f"; done
@@ -6015,8 +6026,11 @@ cm_case() {
         : >"$D/calls"
         cm_apps old
         "cm_do_$1"
+        r=$?
+        echo "$r" >"$CM/ended-$1"
+        exit "$r"
     ) </dev/null >/dev/null 2>&1 &
-    echo "$! $2" >>"$CM/cases"
+    echo "$!:$1 $2" >>"$CM/cases"
 }
 
 # --- a lock from the future ---
@@ -6625,7 +6639,7 @@ else
 fi
 
 while read -r p n; do
-    if wait "$p"; then ok "$n"; else no "$n"; fi
+    check "$n" case_right "$p" "$CM"
 done <"$CM/cases"
 rm -f "$SW/ticks"
 [ -z "$sw_ticker" ] || wait "$sw_ticker"
@@ -6939,9 +6953,10 @@ rp_case() {
         "rp_do_$1"
         r=$?
         rp_closed
+        echo "$r" >"$RP/ended-$1"
         exit $r
     ) </dev/null >"$RP/$1.log" 2>&1 &
-    echo "$! $2" >>"$RP/cases"
+    echo "$!:$1 $2" >>"$RP/cases"
 }
 rp_list() { cm_id "$D/data/detach.list"; }
 rp_listed() { cm_time "$1" "$D/data/detach.list"; } # rp_listed <seconds from now>: when the list was saved
@@ -7298,6 +7313,12 @@ rp_do_clearedlater() {
     cm_pd clear && rp_says "No app is detached." && rp_scan && cm_pd check && cm_notes 1 && rp_says "No app is detached."
 }
 rp_case clearedlater "a start got no list and that was told, then every app is re-attached: no app is detached"
+rp_do_unreadlist() {
+    rp_good -60 && rp_failed "$RP_REFUSED" && rp_scan && rp_says "$RP_NOLIST" || return 1
+    CM_PATH=$CM/fail-tr:$CM_PATH
+    ! cm_pd status && cm_out hook=list && [ "$(tail -n 1 "$D/out")" = "$RP_NOLIST" ]
+}
+rp_case unreadlist "status, a start got no list and now the list cannot be read: exit 1, the failed step is still said"
 rp_do_comment() {
     rp_good -60 && printf '# com.example.app\n\n' >"$D/data/detach.list" || return 1
     rp_failed "$RP_CLOSED" && rp_scan && cm_pd check && cm_notes 0 && rp_says "No app is detached."
@@ -7413,7 +7434,7 @@ else
 fi
 
 while read -r p n; do
-    if wait "$p"; then ok "$n"; else no "$n"; fi
+    check "$n" case_right "$p" "$RP"
 done <"$RP/cases"
 "$REAL_CHMOD" -R u+rwX "$RP"
 
@@ -7803,7 +7824,6 @@ sd_do_dumpcut() { sd_dumps cut; }
 sd_case dumpcut "the system's dump is cut off while the SD card is away or comes back: no app is detached"
 
 while read -r p n; do
-    wait "$p"
-    check "$n" [ $? = 0 ]
+    check "$n" case_right "$p" "$SD"
 done <"$SD/cases"
 "$REAL_RM" -rf "$SD"
