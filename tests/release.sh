@@ -330,6 +330,8 @@ chmod 755 "$STUBS/head"
 
 # git wrapper: records argv and whether the token came in through
 # GIT_CONFIG_* (never through argv), then runs the real git
+# (without CURL_STATE: in the build step of a test this git is the wrapper of the
+# suite around it, which would count and plan each fetch a second time)
 REAL_GIT=$(command -v git)
 cat >"$STUBS/git" <<EOF
 #!/usr/bin/env bash
@@ -352,7 +354,7 @@ if [ -n "\${CURL_STATE:-}" ]; then
     # push-lost: the first push lands on the forge but reports a failure (its reply was lost)
     if [ "\$op" = push ] && [ -e "\$CURL_STATE/push-lost" ]; then
         rm -f "\$CURL_STATE/push-lost"
-        "$REAL_GIT" "\$@"
+        env -u CURL_STATE "$REAL_GIT" "\$@"
         exit 1
     fi
     # push-refused: every push is refused and nothing lands
@@ -367,20 +369,20 @@ if [ -n "\${CURL_STATE:-}" ]; then
         case "\${plan:0:1}" in
             x)
                 # the real git with a forge that is not there leaves the clone as a failed fetch does
-                "$REAL_GIT" -c "url.\$CURL_STATE/gone/.insteadOf=\$SERVER_URL/" "\$@" 2>/dev/null
+                env -u CURL_STATE "$REAL_GIT" -c "url.\$CURL_STATE/gone/.insteadOf=\$SERVER_URL/" "\$@" 2>/dev/null
                 echo "fatal: unable to access '\$SERVER_URL/\$REPOSITORY.git/': Failed to connect to \${SERVER_URL##*/} port 443 after 0 ms: Could not connect to server" >&2
                 exit 128 ;;
             r)
                 printf ' ! [remote rejected] HEAD -> main (pre-receive hook declined)\\nerror: failed to push some refs to %s\\n' "'\$SERVER_URL/\$REPOSITORY.git'" >&2
                 exit 1 ;;
             l)
-                "$REAL_GIT" "\$@"
+                env -u CURL_STATE "$REAL_GIT" "\$@"
                 echo "fatal: the remote end hung up unexpectedly" >&2
                 exit 128 ;;
         esac ;;
     esac
 fi
-exec "$REAL_GIT" "\$@"
+exec env -u CURL_STATE "$REAL_GIT" "\$@"
 EOF
 chmod 755 "$STUBS/git"
 
