@@ -1180,6 +1180,13 @@ $p
             # be taken out on purpose, so that is only a warning.
             [ -z "$(tail -c 1 <"$file")" ] || die "$file is cut off in the middle of a line, nothing was restored"
             echo "Warning: $file holds $held package(s), but its first line says $said" >&2
+        elif [ "$held" = "$said" ] && [ -n "$(tail -c 1 <"$file")" ]; then
+            # Cut off inside its last name, or only the line end is gone
+            last=$(tail -n 1 <"$file")
+            case "$last" in
+                *'#'*) ;;
+                *[A-Za-z]*) echo "Warning: $file has no line end after its last name, check that this name is whole: $last" >&2 ;;
+            esac
         fi
         list_lock
         { [ -z "$pkgs" ] || printf '%s\n' "$pkgs"; } | write_list restore

@@ -16,10 +16,10 @@
 
 - The README and the help page name the Magisk version the installer needs (v26.1 or newer); the Chinese help page quotes the status line as the WebUI shows it
 - The README and `play-detach help` say that an empty list never replaces the automatic backup
-- Coming from zygisk-detach: its list is taken over once, so an update no longer detaches apps again that you re-attached since; an entry that is no package name is left out and named instead of stopping the whole list; the old module and its files are removed only when its list was copied; the automatic backup of the move lies in Play-Detach
+- Coming from zygisk-detach: its list is taken over once, so updates no longer detach apps again that you re-attached since (the first update after a move made with an earlier version, or after you switched zygisk-detach off yourself, still copies it one last time); an entry that is no package name is left out and named instead of stopping the whole list; the old module and its files are removed only when its list was copied; the automatic backup of the move lies in Play-Detach
 - The Play Store restart after a change also happens when the terminal closes as the command ends, or when the command is stopped while the automatic backup is saved
 - A list or auto-skip file edited by hand without a line end at its end keeps its last name when another one is added
-- `play-detach restore` refuses a backup file that is empty or cut off, and warns when it holds fewer packages than its first line says
+- `play-detach restore` refuses a backup file that is empty or was cut off with apps missing, and warns when it holds fewer packages than its first line says or when its last name may be cut off
 - Commands that change something refuse arguments they would drop: `play-detach clear com.example.app` no longer re-attaches every app
 
 ### Fork changes after v1.5.3-ci23
