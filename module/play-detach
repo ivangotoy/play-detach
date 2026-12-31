@@ -589,8 +589,8 @@ hook_from_log() {
 # 1.0.0 restores the GOT slot about 20 ms later): the log then says
 # "active", but nothing is detached. Each Play Store process is read here:
 # the data pages of libbinder.so (they hold the GOT) must have a pointer
-# into the module's library. Prints "reverted" when a Play Store process
-# with the module mapped has no such pointer; prints nothing when it cannot
+# into the module's library. Prints "hooked" when one has it, "reverted" when
+# a process with the module mapped has none; prints nothing when it cannot
 # tell (no Play Store process, the library is not visible by name, memory
 # not readable), so a doubt never turns the status red.
 hook_reverted() {
@@ -671,7 +671,7 @@ hook_reverted() {
         done <<EOF
 $plan
 EOF
-        [ -n "$found" ] && return 0
+        [ -n "$found" ] && echo hooked && return 0
         # a mapping that gave no bytes (the process ended mid-read): cannot tell
         [ -n "$readable" ] && [ -z "$short" ] || continue
         seen=1
@@ -1066,7 +1066,11 @@ check_hook() {
             rm -f "$NOTIFIED"
             return 0
             ;;
-        unknown) return 0 ;;
+        unknown)
+            # no line in the log, but seen in place: a later failure is new
+            [ ! -e "$NOTIFIED" ] || [ "$(hook_reverted)" != hooked ] || rm -f "$NOTIFIED"
+            return 0
+            ;;
     esac
     [ "$(cat "$NOTIFIED" 2>/dev/null)" = "$hook" ] && return 0
     echo "$hook" >"$NOTIFIED"
