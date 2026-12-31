@@ -6597,3 +6597,157 @@ rm -f "$SW/ticks"
 [ -z "$sw_ticker" ] || wait "$sw_ticker"
 if have pkill; then pkill -f "$SW/.*/mod/service.sh" 2>/dev/null; fi
 "$REAL_CHMOD" -R u+rwX "$CM"
+
+# ---------------------------------------------------------------------------
+# src/zygisk/main.cpp: a whole start of the library in the Play Store. A
+# Zygisk places the waiting hooks of all modules at once and answers for all
+# of them: when one of another module fails, the hook of this module can be in
+# its place all the same. Then the library stays and works; it is unloaded only
+# when its own hook is not there. The real main.cpp is built with the host C++
+# compiler and stand-ins of the Android headers (tests/native_hook.cpp says
+# more), then the real command reads the log and the status file of such a
+# start. The module build is untouched.
+# ---------------------------------------------------------------------------
+
+if have c++; then
+    NH=$WORK/native-hook
+    mkdir -p "$NH/inc/android" "$NH/32"
+    cat >"$NH/inc/jni.h" <<'EOF2'
+#pragma once
+#include <stdint.h>
+typedef int32_t jint;
+typedef int64_t jlong;
+typedef uint8_t jboolean;
+struct _jobject {};
+typedef _jobject *jobject;
+typedef jobject jclass, jstring, jintArray, jobjectArray;
+struct _jfieldID {};
+typedef _jfieldID *jfieldID;
+struct JNINativeMethod { const char *name; const char *signature; void *fnPtr; };
+enum { JNI_FINE, JNI_NO_CLASS, JNI_NO_FIELD, JNI_ZERO };
+struct JNIEnv {
+    int mode;
+    jint code;
+    jclass FindClass(const char *) { return mode == JNI_NO_CLASS ? nullptr : reinterpret_cast<jclass>(8); }
+    void ExceptionClear() {}
+    jfieldID GetStaticFieldID(jclass, const char *, const char *) { return mode == JNI_NO_FIELD ? nullptr : reinterpret_cast<jfieldID>(8); }
+    jint GetStaticIntField(jclass, jfieldID) { return mode == JNI_ZERO ? 0 : code; }
+    void DeleteLocalRef(jobject) {}
+    const char *GetStringUTFChars(jstring s, jboolean *) { return reinterpret_cast<const char *>(s); }
+    void ReleaseStringUTFChars(jstring, const char *) {}
+};
+EOF2
+    echo 'extern "C" int android_get_device_api_level();' >"$NH/inc/android/api-level.h"
+    cat >"$NH/inc/android/log.h" <<'EOF2'
+#pragma once
+enum { ANDROID_LOG_VERBOSE = 2, ANDROID_LOG_DEBUG, ANDROID_LOG_INFO, ANDROID_LOG_WARN, ANDROID_LOG_ERROR, ANDROID_LOG_FATAL };
+extern "C" int __android_log_print(int prio, const char *tag, const char *fmt, ...);
+EOF2
+    # The data folder of the rows ($WORK/case, see fresh) for the one of the
+    # phone; the folder of the Play Store belongs to the user of the test
+    mkdir -p "$NH/store"
+    sed -e "s|\"/data/adb/play-detach/|\"$WORK/case/data/|g" -e "s|\"/data/user_de/0/com.android.vending\"|\"$NH/store\"|g" \
+        "$ROOT/src/zygisk/main.cpp" >"$NH/main.cpp"
+    cp "$ROOT/src/zygisk/zygisk.hpp" "$NH/zygisk.hpp"
+    # nh_build <folder> [compiler flag]: the library as Android.mk builds it
+    # (no C++ library: APP_STL is none), so that closing it removes it (g++
+    # keeps a library with a unique symbol loaded)
+    nh_build() {
+        nh_unique=
+        echo 'int x;' >"$NH/try.cpp"
+        c++ -fno-gnu-unique -c -o "$NH/try.o" "$NH/try.cpp" >/dev/null 2>&1 && nh_unique=-fno-gnu-unique
+        c++ $2 -std=c++20 -fPIC -shared -DBINDER -o "$1/libbinder.so" "$ROOT/tests/native_hook.cpp" &&
+            c++ $2 $nh_unique -std=c++20 -fno-exceptions -fno-rtti -fno-threadsafe-statics -nostdinc++ -D_FILE_OFFSET_BITS=64 \
+                -fPIC -shared -I "$NH/inc" -o "$1/library.so" "$NH/main.cpp" &&
+            c++ $2 -std=c++20 -Wall -Wextra -D_FILE_OFFSET_BITS=64 -rdynamic -I "$NH/inc" -I "$NH" \
+                -o "$1/native_hook" "$ROOT/tests/native_hook.cpp" -ldl
+    }
+    # nh_start <folder> <kind of start>: a start with the list of the fake phone
+    nh_start() { "$1/native_hook" start "$1/libbinder.so" "$1/library.so" "$PD_DATA_DIR" "$LOGSTUB" "$2" >"$C/start" 2>&1; }
+    nh_came() { [ "$(tail -n 1 "$C/start")" = "$1" ]; }
+    # the self-check after a start and what the status says then
+    nh_check() { PD_PROC=$C/noproc pd check && [ ! -s "$C/err" ]; }
+    nh_hook() { grep -q "^hook=$1 at=[0-9]*\$" "$PD_DATA_DIR/hook"; }
+    nh_says() { PD_PROC=$C/noproc pd status && [ ! -s "$C/err" ] && [ "$(tail -n 1 "$C/out")" = "$1" ]; }
+    nh_notes() { grep -c '^su 2000 -c cmd notification post' "$WORK/calls.log"; }
+    NH_ACTIVE="Active: the Play Store uses the current list."
+    NH_PLT="Problem: the module could not start in the Play Store (step: plt)."
+    stub logcat <<EOF2
+[ -f "$LOGSTUB" ] && cat "$LOGSTUB"
+exit 0
+EOF2
+
+    if nh_build "$NH" >"$NH/build.log" 2>&1; then
+        fresh
+        rm -f "$LOGSTUB"
+        "$NH/native_hook" rows "$NH/libbinder.so" "$NH/library.so" "$PD_DATA_DIR" "$NH/log" >"$NH/out" 2>&1
+        nrc=$?
+        while read -r r n; do
+            case "$r" in
+                ok) ok "native start: $n" ;;
+                FAIL) no "native start: $n" ;;
+            esac
+        done <"$NH/out"
+        grep -q '^ok a start without an error, API 36: ' "$NH/out" || no "native start: test ran"
+        [ "$nrc" = 0 ] || grep -q '^FAIL' "$NH/out" || no "native start: test ended with $nrc"
+
+        # --- the command after such a start ---
+
+        # nh_phone: three detached apps, the Play Store was not started yet
+        nh_phone() {
+            fresh
+            rm -f "$LOGSTUB"
+            pd add com.example.app com.example.other com.example.two
+            : >"$WORK/calls.log"
+        }
+        nh_phone
+        nh_start "$NH" clean
+        check "self-check after a start without an error: the hook is in place, no notification" \
+            all 'nh_came works' nh_check 'nh_hook "ok api=36"' '[ "$(nh_notes)" = 0 ]' 'nh_says "$NH_ACTIVE"'
+        nh_phone
+        nh_start "$NH" other
+        check "self-check after another module's waiting hook failed: the hook is in place, no notification" \
+            all nh_check 'nh_hook "ok api=36"' '[ "$(nh_notes)" = 0 ]'
+        check "status after another module's waiting hook failed: active" nh_says "$NH_ACTIVE"
+        for nh_kind in "missing:the hook was not placed" "both:the hook was not placed and another module's failed too"; do
+            nh_phone
+            nh_start "$NH" "${nh_kind%%:*}"
+            check "self-check after ${nh_kind#*:}: the step is named, one notification" \
+                all 'nh_came unloaded' nh_check nh_check 'nh_hook "plt api=0"' '[ "$(nh_notes)" = 1 ]' 'nh_says "$NH_PLT"'
+        done
+        # the start before, a while ago, could not place the hook
+        nh_phone
+        now=$(($(date +%s) - 100))
+        echo "$now.100  root  1234  1234 E PlayDetach: PLT hook on IPCThreadState::transact failed" >"$LOGSTUB"
+        echo "loaded=$now packages=3" >"$PD_DATA_DIR/status"
+        nh_check
+        nh_noted=$(nh_notes)
+        nh_start "$NH" other
+        check "self-check, the hook was not placed, then a start where only another module's failed: in place, the note is cleared" \
+            all '[ "$nh_noted" = 1 ]' nh_check 'nh_hook "ok api=36"' '[ "$(nh_notes)" = 1 ]' '[ ! -e "$PD_DATA_DIR/notified" ]'
+
+        # --- the same in a 32-bit process ---
+
+        # a compiler can build them on a machine that cannot run them: without
+        # arguments the test ends with 2
+        if nh_build "$NH/32" -m32 >"$NH/build32.log" 2>&1 && { "$NH/32/native_hook" >/dev/null 2>&1; [ $? = 2 ]; }; then
+            nh_phone
+            nh_start "$NH/32" other
+            check "32-bit process, another module's waiting hook fails: the module works" nh_came works
+            nh_phone
+            nh_start "$NH/32" clean
+            check "32-bit process, a start without an error: the module works" nh_came works
+            nh_phone
+            nh_start "$NH/32" both
+            check "32-bit process, the hook is not placed: the library is unloaded" nh_came unloaded
+        else
+            skipped "native start in a 32-bit process (c++ builds none here)"
+        fi
+    else
+        sed 's/^/    /' "$NH/build.log"
+        no "native start: the library built from main.cpp with the host compiler"
+    fi
+    rm -f "$LOGSTUB"
+else
+    skipped "native start (no c++)"
+fi
