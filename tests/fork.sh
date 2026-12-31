@@ -3881,6 +3881,33 @@ rc=$?
 check "scan, a skip file with a byte order mark: an app of its first installer is not detached, another new one is" \
     all 'rc_is 0' 'now_listed com.example.c'
 
+# The same file saved on Windows: CR line ends too
+win_skip() {
+    fresh
+    printf '%scom.example.shop\r\ncom.example.tool\r\n' "$mark_" >"$PD_DATA_DIR/auto-skip"
+}
+win_skip
+pd autoskip list
+rc=$?
+check "autoskip list, a file with CR line ends: the installers only" all 'rc_is 0' 'out_is "$SHOPS"'
+pd autoskip add com.example.tool
+rc=$?
+check "autoskip add of an installer that is in a file with CR line ends: every installer once" all 'rc_is 0' 'out_is "$SHOPS"'
+win_skip
+pd autoskip remove com.example.tool
+rc=$?
+check "autoskip remove from a file with CR line ends: taken off" all 'rc_is 0' 'out_is com.example.shop'
+for x in com.example.shop com.example.tool; do
+    win_skip
+    ad_apps com.example.a
+    pd autodetach on
+    printf 'package:%s  installer=%s\n' com.example.a com.google.android.packageinstaller com.example.b "$x" \
+        com.example.c com.google.android.packageinstaller >"$PD_TEST_PM"
+    pd scan
+    rc=$?
+    check "scan, a skip file with CR line ends: an app of $x is not detached, another new one is" all 'rc_is 0' 'now_listed com.example.c'
+done
+
 # --- a name with a dot at its end ---
 
 fresh
