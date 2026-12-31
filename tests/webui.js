@@ -2062,6 +2062,259 @@ async function pageRows() {
     await p.wait(1000);
     return alike(["seen", seen, "off,off,on; 2 selected; example; gamma alpha beta delta; 0"], ["on the list", phone.listed(), listed(ALPHA, BETA, GAMMA)]);
   });
+
+  // --- names on the list that the page does not show, and a list saved on a PC -----
+  for (const [what, name] of [["with a dot at its end", `${ALPHA}.`], ["with two dots", "com..example"], ["with a space", "com example"]]) {
+    await pageRow(`page: a name ${what} is on the list: the list is not read again and again, no row is drawn again`, async () => {
+      const p = await openPage({ list: [name, BETA] });
+      await p.wait(4000);
+      const m = p.mark(), before = p.rows();
+      await p.wait(30000);
+      return alike(["switches", states(p), "off,on,off"], ["readings of the list", reads(p.since(m)), 0], ["the rows stay", kept(before, p.rows()), true]);
+    });
+  }
+  await pageRow("page: a name with a dot at its end comes onto the list while it is open: the list is not read again and again", async () => {
+    const p = await openPage({ list: [BETA] });
+    await p.wait(1000);
+    const m = p.mark();
+    phone.files = { ...phone.files, "data/detach.list": { text: `${ALPHA}.\n${BETA}\n`, time: Math.floor(p.clock.now / 1000) } };
+    await p.wait(30000);
+    return alike(["readings of the list", reads(p.since(m)) <= 3 || reads(p.since(m)), true], ["switches", states(p), "off,on,off"]);
+  });
+  await pageRow("page: a name with a dot at its end is on the list, a switch turned on: it stays on, the list is not read again and again", async () => {
+    const p = await openPage({ list: [`${ALPHA}.`, BETA] });
+    const m = p.mark();
+    p.flip(GAMMA);
+    await p.wait(30000);
+    return alike(["readings of the list", reads(p.since(m)) <= 2 || reads(p.since(m)), true], ["switches", states(p), "off,on,on"]);
+  });
+  await pageRow("page: every kind of name the command line takes is shown when it is on the list", async () => {
+    const names = ["android", "a", "A", "1", "_", "com.Example_1.App2", "com.example.1", `com.example.${"0".repeat(243)}`];
+    const p = await openPage({ list: [] });
+    phone.cli(`set ${names.join(" ")}`);
+    await p.wait(7000);
+    return alike(["not shown", names.filter((n) => p.sw(n) !== "on").join() || "none", "none"], ["Detached", p.count("n-detached"), names.length]);
+  });
+  await pageRow("page: a list saved on a PC with a byte order mark: its first app switched off is off the list", async () => {
+    const p = await openPage({ files: { "detach.list": `\uFEFF${ALPHA}\n${BETA}\n` } });
+    const before = states(p);
+    p.flip(ALPHA);
+    await p.wait(7000);
+    return alike(["before", before, "on,on,off"], ["then", states(p), "off,on,off"], ["on the list", phone.listed(), BETA]);
+  });
+
+  // --- the save window warns before a file is replaced -----------------------------
+  // Shared storage ignores upper and lower case: phone.txt is written over
+  // Phone.txt. The files are real ones in the storage folder of the phone; the
+  // commands the page sends read the folder and write the backup.
+  const stored = (name) => path.join(phone.dir, "storage", name.includes("/") ? name : `Play-Detach/${name}`);
+  const putFile = (name) => fs.writeFileSync(stored(name), `${GAMMA}\n`);
+  const inFile = (name) => fs.readFileSync(stored(name), "utf8").split("\n").filter((l) => /^com\./.test(l)).join(" ");
+  // the page with Alpha and Beta detached and these files in Play-Detach
+  const withFiles = async (files, o = {}) => {
+    const p = await openPage({ list: [ALPHA, BETA], ...o });
+    fs.rmSync(path.join(phone.dir, "storage"), { recursive: true, force: true });
+    for (const d of ["Play-Detach/Old", "Download"]) fs.mkdirSync(path.join(phone.dir, "storage", d), { recursive: true });
+    files.forEach(putFile);
+    // a known answer does not know these files: every command is run
+    p.answer(/^/, (cmd) => {
+      const known = phone.known;
+      phone.known = new Map();
+      try { return phone.run(cmd); } finally { phone.known = known; }
+    });
+    Object.assign(p, {
+      type: async (name) => {
+        p.$("picker-name").value = name;
+        p.$("picker-name").dispatchEvent(new PageEvent("input", { bubbles: true }));
+        await p.wait(300);
+      },
+      // what the open save window says about the name in its field
+      warning: () => (p.$("picker").hidden || p.$("picker-save").hidden ? "no save window" : p.$("picker-warn").hidden ? "none" : "replaced"),
+      entries: () => p.$("picker-list").querySelectorAll("button"),
+      go: async (label) => { p.entries().find((b) => b.textContent === label).click(); await p.wait(1000); },
+    });
+    p.tab("detached");
+    return p;
+  };
+  const saveWindow = async (files, o) => {
+    const p = await withFiles(files, o);
+    p.tap("backup");
+    await p.wait(1000);
+    return p;
+  };
+  // [the typed name, the wanted warning], ... in one window
+  const typedNames = async (files, names, o) => {
+    const p = await saveWindow(files, o);
+    const seen = [];
+    for (const [name, want] of names) {
+      await p.type(name);
+      seen.push([`"${name}"`, p.warning(), want]);
+    }
+    return alike(...seen);
+  };
+  const warnAll = (...names) => names.map((n) => [n, "replaced"]);
+  const warnNone = (...names) => names.map((n) => [n, "none"]);
+
+  await pageRow("page: Save backup, a name that differs from a file there in upper and lower case only: the warning is shown", () =>
+    typedNames(["Phone.txt", "my list.txt", "play-detach-auto.txt"], warnAll("phone.txt", "PHONE.txt", "pHoNe.txt", "My List.txt", "Play-Detach-Auto.txt")));
+  await pageRow("page: Save backup, the ending typed as .TXT over a file that ends in .txt, and the other way round: the warning is shown", () =>
+    typedNames(["Phone.txt", "Work.TXT"], warnAll("Phone.TXT", "phone.Txt", "Work.txt", "work.txt")));
+  await pageRow("page: Save backup, a name in another case typed without its ending or with spaces around it: the warning is shown", () =>
+    typedNames(["Phone.txt"], warnAll("phone", "PHONE", "  phone.txt ")));
+  await pageRow("page: Save backup, Russian and accented names that differ in upper and lower case only: the warning is shown", () =>
+    typedNames(["Телефон.txt", "Café.txt", "手机 Backup.txt"], warnAll("телефон.txt", "ТЕЛЕФОН.txt", "café.txt", "CAFÉ.txt", "手机 backup.txt")));
+  await pageRow("page: Save backup, the name offered at first is there in another case: the warning is shown without typing", async () => {
+    const p = await saveWindow([]);
+    const offered = p.$("picker-name").value;
+    p.tap("picker-cancel");
+    putFile(offered.toUpperCase());
+    p.tap("backup");
+    await p.wait(1000);
+    return alike(["a name is offered", /^play-detach-.+\.txt$/.test(offered), true], ["the warning", p.warning(), "replaced"]);
+  });
+  await pageRow("page: Save backup, a name in another case and a change of the folder: the warning is about the folder that is shown", async () => {
+    const p = await saveWindow(["Phone.txt"]);
+    await p.type("phone.txt");
+    const seen = [p.warning()];
+    await p.go("Old");
+    seen.push(p.warning());
+    await p.go("Up one folder");
+    seen.push(p.warning());
+    return alike(["Play-Detach, Old, Play-Detach", seen.join(), "replaced,none,replaced"]);
+  });
+  await pageRow("page: Save backup, a name in another case typed before the folder is read: the warning comes with the folder", async () => {
+    const p = await withFiles(["Phone.txt"]);
+    const h = p.hold(/\/data\/media\/0/);
+    p.tap("backup");
+    await p.wait(200);
+    await p.type("phone.txt");
+    h.open();
+    await p.wait(1000);
+    return alike(["the warning", p.warning(), "replaced"]);
+  });
+
+  // --- what stays: the save window and the restore window --------------------------
+  for (const [who, api] of [["", true], [", a manager without the package calls", false]]) {
+    await pageRow(`page: Save backup, the name of a file that is there${who}: the warning is shown, for another name it is not`, () =>
+      typedNames(["Phone.txt", "Work.TXT", "play-detach-backup.txt"],
+        [...warnAll("Phone.txt", "Phone", " Phone.txt ", "Work.TXT", "play-detach-backup.txt"), ...warnNone("Tablet.txt", "Tablet"), ...warnAll("Phone.txt")], { api }));
+  }
+  await pageRow("page: Save backup, a name one character shorter, longer or other than a file there: no warning", () =>
+    typedNames(["Phone.txt", "My-List.txt"], warnNone("Phon", "hone", "Phones", "Phone1", "Phone.txt.txt", "Phome", "My List", "My_List", "MyList", "")));
+  await pageRow("page: Save backup, a name that differs from a file there in an accent or a letter: no warning", () =>
+    typedNames(["Résumé.txt", "Pina.txt", "мой.txt", "все.txt", "手机.txt"], warnNone("Resume", "Résume", "Piña", "мои", "всё", "手表", "手机1")));
+  await pageRow("page: Save backup, Russian, Chinese and accented names as they are there, with spaces, quotes and signs: the warning is shown", () =>
+    typedNames(["Телефон.txt", "手机.txt", "Café.txt", "My list, it's $HOME.txt", "a+b (1) [x].txt"],
+      warnAll("Телефон", "手机", "Café", "My list, it's $HOME", "a+b (1) [x].txt")));
+  await pageRow("page: Save backup, two files whose names differ in upper and lower case only: the warning is shown for each", () =>
+    typedNames(["Phone.txt", "phone.txt"], [...warnAll("Phone.txt", "phone.txt"), ...warnNone("phone2.txt")]));
+  await pageRow("page: Save backup, a folder has the name or a file with it lies in another folder: no warning", async () => {
+    const p = await withFiles(["Download/Phone.txt", "Play-Detach/Old/Phone.txt"]);
+    fs.mkdirSync(stored("Folder.txt"));
+    p.tap("backup");
+    await p.wait(1000);
+    await p.type("Phone.txt");
+    const other = p.warning();
+    await p.type("Folder.txt");
+    return alike(["in another folder", other, "none"], ["the name of a folder", p.warning(), "none"]);
+  });
+  await pageRow("page: Save backup, the name offered at first: no warning while it is free, a warning once a backup was saved under it", async () => {
+    const p = await saveWindow([]);
+    const free = p.warning();
+    p.tap("picker-ok");
+    await p.wait(1000);
+    p.tap("backup");
+    await p.wait(1000);
+    return alike(["free", free, "none"], ["saved before", p.warning(), "replaced"]);
+  });
+  await pageRow("page: Save backup, the name of a file there and a change of the folder: the warning is about the folder that is shown", async () => {
+    const p = await saveWindow(["Phone.txt"]);
+    await p.type("Phone.txt");
+    const seen = [p.warning()];
+    await p.go("Old");
+    seen.push(p.warning());
+    await p.go("Up one folder");
+    seen.push(p.warning());
+    return alike(["Play-Detach, Old, Play-Detach", seen.join(), "replaced,none,replaced"]);
+  });
+  await pageRow("page: Save backup, a folder that is gone when it is opened: the error is shown, the folder and its warning stay", async () => {
+    const p = await saveWindow(["Phone.txt"]);
+    await p.type("Phone.txt");
+    fs.rmdirSync(stored("Old"));
+    await p.go("Old");
+    const told = [p.toast(), p.warning()].join();
+    await p.type("Tablet.txt");
+    return alike(["the message and the warning", told, "Could not open this folder,replaced"], ["another name", p.warning(), "none"]);
+  });
+  await pageRow("page: Save backup, the name of a file there typed before the folder is read: the warning comes with the folder", async () => {
+    const p = await withFiles(["Phone.txt"]);
+    const h = p.hold(/\/data\/media\/0/);
+    p.tap("backup");
+    await p.wait(200);
+    await p.type("Phone.txt");
+    h.open();
+    await p.wait(1000);
+    return alike(["the warning", p.warning(), "replaced"]);
+  });
+  await pageRow("page: Save backup, names are typed: no command reads the storage again, the folder is not drawn again", async () => {
+    const p = await saveWindow(["Phone.txt"]);
+    const before = p.entries();
+    const m = p.mark();
+    for (const name of ["P", "Ph", "Phone", "phone", "Phone.txt", "", "Tablet"]) await p.type(name);
+    return alike(["commands", p.sent.slice(m).filter((s) => s.cmd.includes("/data/media/0")).length, 0],
+      ["entries", before.length > 0 && kept(before, p.entries()), true]);
+  });
+  await pageRow("page: Save backup, no name or only slashes: Save here is off, with a name it is on, also when a file is replaced", async () => {
+    const p = await saveWindow(["Phone.txt"]);
+    const seen = [];
+    for (const name of ["", "  ", "/", "Phone.txt", "phone.txt", "Tablet"]) {
+      await p.type(name);
+      seen.push(p.$("picker-ok").disabled ? "off" : "on");
+    }
+    return alike(["Save here", seen.join(), "off,off,off,on,on,on"]);
+  });
+  await pageRow("page: Save backup, Save here tapped right after the name of a file there is typed: the file holds the list of now, no other file is made", async () => {
+    const p = await saveWindow(["Phone.txt"]);
+    p.type("Phone.txt");
+    p.tap("picker-ok");
+    await p.wait(1000);
+    return alike(["the message", p.toast(), "Saved 2 apps to Internal storage/Play-Detach/Phone.txt"], ["in the file", inFile("Phone.txt"), listed(ALPHA, BETA)],
+      ["files", fs.readdirSync(stored("")).sort().join(), "Old,Phone.txt"]);
+  });
+  await pageRow("page: Save backup, a name in another case than a file there can be saved: a file with that name holds the list of now", async () => {
+    const p = await saveWindow(["Phone.txt"]);
+    await p.type("phone.txt");
+    p.tap("picker-ok");
+    await p.wait(1000);
+    const files = fs.readdirSync(stored("")).filter((f) => f.toLowerCase() === "phone.txt");
+    return alike(["the window is closed", p.$("picker").hidden, true], ["the message", /^Saved 2 apps/.test(p.toast()), true],
+      ["a file holds the list", files.some((f) => inFile(f) === listed(ALPHA, BETA)), true]);
+  });
+  await pageRow("page: Save backup, a free name is saved as it was typed, also with .TXT, Russian and Chinese letters and accents", async () => {
+    const p = await withFiles([]);
+    for (const name of ["List.TXT", "Мой Телефон", "手机 A", "CAFÉ"]) {
+      p.tap("backup");
+      await p.wait(1000);
+      await p.type(name);
+      p.tap("picker-ok");
+      await p.wait(1000);
+    }
+    return alike(["files", fs.readdirSync(stored("")).sort().join(), ["Old", "List.TXT", "Мой Телефон.txt", "手机 A.txt", "CAFÉ.txt"].sort().join()]);
+  });
+  await pageRow("page: Restore shows the names of the files as they are, the automatic backup first, no warning, and restores the tapped one", async () => {
+    const names = ["Phone.txt", "phone.txt", "Work.TXT", "Мой Телефон.txt", "手机.txt", "CAFÉ.txt"];
+    const p = await withFiles([...names, "play-detach-auto.txt", "picture.png"]);
+    fs.writeFileSync(stored("phone.txt"), `${DELTA}\n`);
+    p.tap("restore");
+    await p.wait(1000);
+    const shown = p.entries().map((b) => b.textContent).filter((x) => x !== "Up one folder" && x !== "Old");
+    const warned = !p.$("picker-save").hidden;
+    await p.go("phone.txt");
+    p.tap("confirm-yes");
+    await p.wait(1000);
+    return alike(["first", /^Automatic backup/.test(shown[0]), true], ["names", shown.slice(1).sort().join(), names.sort().join()],
+      ["the part to save", warned, false], ["on the list", phone.listed(), DELTA]);
+  });
 }
 
 main().then(

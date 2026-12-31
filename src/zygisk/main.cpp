@@ -86,12 +86,13 @@ bool isPkgChar(char c) {
 }
 
 // Parses the newline separated list in place. Blank lines and lines starting
-// with '#' are ignored, invalid names are skipped.
+// with '#' are ignored, invalid names are skipped, and so is the UTF-8 byte
+// order mark a list edited on a PC can start with.
 void parseList(char* buf, size_t size) {
     g_pkgs = static_cast<Pkg*>(calloc(kMaxPackages, sizeof(Pkg)));
     if (!g_pkgs) return;
 
-    size_t pos = 0;
+    size_t pos = size >= 3 && memcmp(buf, "\xEF\xBB\xBF", 3) == 0 ? 3 : 0;
     while (pos < size && g_pkgCount < kMaxPackages) {
         size_t start = pos;
         while (pos < size && buf[pos] != '\n') pos++;
@@ -169,7 +170,7 @@ bool writeAll(int fd, const void* buf, size_t size) {
 // Counts the package lines in a list buffer (same rules as parseList, without
 // validating characters, which is enough for the status file).
 size_t countEntries(const char* buf, size_t size) {
-    size_t count = 0, pos = 0;
+    size_t count = 0, pos = size >= 3 && memcmp(buf, "\xEF\xBB\xBF", 3) == 0 ? 3 : 0;
     while (pos < size) {
         while (pos < size && (buf[pos] == ' ' || buf[pos] == '\t' || buf[pos] == '\r')) pos++;
         if (pos < size && buf[pos] != '\n' && buf[pos] != '#') count++;

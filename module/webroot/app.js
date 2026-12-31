@@ -720,7 +720,9 @@ async function openDir(dir) {
     return;
   }
   picker.dir = dir;
-  picker.files = new Set(data.files);
+  // Shared storage ignores upper and lower case. Upper case, as toLowerCase keeps
+  // letters apart that are the same there (Greek σ and ς)
+  picker.files = new Set(data.files.map((f) => f.toUpperCase()));
 
   // Breadcrumbs
   const crumbs = $("picker-path");
@@ -788,7 +790,7 @@ function cleanName() {
 function checkName() {
   if (picker.mode !== "save") return;
   const name = cleanName();
-  $("picker-warn").hidden = !picker.files.has(name);
+  $("picker-warn").hidden = !picker.files.has(name.toUpperCase());
   $("picker-ok").disabled = !name;
 }
 

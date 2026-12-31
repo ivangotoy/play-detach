@@ -23,36 +23,63 @@ TOKEN=test-token-not-a-secret
 cat >"$STUBS/curl" <<'EOF'
 #!/usr/bin/env bash
 # curl stub for the Forgejo release API. State in $CURL_STATE. $CURL_GIT is the real git
-# (the git on PATH is the wrapper below, which logs calls of the script under test)
+# (the git on PATH is the wrapper below, which logs calls of the script under test).
+# It fails, repeats (--retry and its companions) and writes (-o, -w) as curl does: an answer
+# written to stdout stays there when the call is repeated, a file is emptied first. Its pauses
+# only move the clock of the case ($CURL_STATE/clock, milliseconds).
 S=$CURL_STATE
 printf '%s\n' "$*" >>"$S/argv.log"
 # a child of the release step that got the token in its environment
 [ -z "${RELEASE_TOKEN+x}${FORGEJO_TOKEN+x}${GITHUB_TOKEN+x}" ] || echo curl >>"$S/token-env"
 [ -z "${RELEASE_SIGN_KEY+x}" ] || echo curl >>"$S/key-env"
 m=GET out="" w="" url="" upload="" data="" ct=- mt=- retry=- auth=none hfile=- hmode=- fail=""
-while [ $# -gt 0 ]; do
+heads="" delay=0 maxtime=0 on_refused="" on_all=""
+# opt <name> <value>: an option with a value
+opt() {
     case "$1" in
-        -X) m=$2; shift ;;
-        -o) out=$2; shift ;;
-        -w) w=$2; shift ;;
-        -F) upload=${2#attachment=@}; shift ;;
-        --connect-timeout) ct=$2; shift ;;
-        --max-time) mt=$2; shift ;;
-        --retry) retry=$2; shift ;;
-        -H)
+        X | request) m=$2 ;;
+        o | output) out=$2 ;;
+        w | write-out) w=$2 ;;
+        F | form) upload=${2#attachment=@} ;;
+        connect-timeout) ct=$2 ;;
+        m | max-time) mt=$2 ;;
+        retry) retry=$2 ;;
+        retry-delay) delay=$2 ;;
+        retry-max-time) maxtime=$2 ;;
+        D | dump-header) heads=$2 ;;
+        url) url=$2 ;;
+        H | header)
             case "$2" in
                 @*)
                     hfile=${2#@}
                     hmode=$(stat -c %a "$hfile" 2>/dev/null || echo missing)
                     if [ "$(cat "$hfile" 2>/dev/null)" = "Authorization: token $CURL_SECRET" ]; then auth=file-ok; else auth=file-bad; fi ;;
                 Authorization:*) auth=literal ;;
-            esac
+            esac ;;
+        d | data | data-raw | data-binary) data=$2 ;;
+    esac
+}
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --request | --output | --write-out | --form | --connect-timeout | --max-time | --retry | --retry-delay | --retry-max-time | \
+            --dump-header | --url | --header | --data | --data-raw | --data-binary | --speed-limit | --speed-time | --user-agent | --stderr)
+            opt "${1#--}" "$2"
             shift ;;
-        -d) data=$2; shift ;;
-        --fail | --fail-with-body) fail=1 ;;
+        --fail) fail=all ;;
+        --fail-with-body) fail=body ;;
+        --retry-connrefused) on_refused=1 ;;
+        --retry-all-errors) on_all=1 ;;
         --*) ;;
-        -*f*) fail=1 ;;
-        -*) ;;
+        -?*)
+            letters=${1#-}
+            while [ -n "$letters" ]; do
+                l=${letters:0:1} letters=${letters:1}
+                case "$l" in
+                    f) fail=all ;;
+                    [XowFmHdDAyY])
+                        if [ -n "$letters" ]; then opt "$l" "$letters"; letters=""; else opt "$l" "$2"; shift; fi ;;
+                esac
+            done ;;
         *) url=$1 ;;
     esac
     shift
@@ -61,14 +88,14 @@ done
 printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$m" "$url" "$ct" "$mt" "$retry" "$auth" "$hfile" "$hmode" >>"$S/calls.tsv"
 api="$SERVER_URL/api/v1/repos/$REPOSITORY"
 web="$SERVER_URL/$REPOSITORY"
-say() { if [ -n "$out" ]; then printf '%s' "$1" >"$out"; else printf '%s' "$1"; fi; }
-# answer <status> <body>: with -w the status follows the body; a 404 ends a --fail call with 22
-answer() {
-    say "$2"
-    [ -z "$w" ] || printf '%s' "$1"
-    [ "$1" != 404 ] || [ -z "$fail" ] || { echo "curl: (22) The requested URL returned error: 404" >&2; exit 22; }
-    exit 0
-}
+T="$S/body.$$"
+trap 'rm -f "$T"' EXIT
+clock() { cat "$S/clock"; }
+# the end of one try: answer <status> <body>, answer_file <file>, or broken <curl's exit status> <what it says>
+answer() { code=$1; printf '%s' "$2" >"$T"; }
+answer_file() { code=200; cat "$1" >"$T"; }
+broken() { code=000 rc=$1 err=$2; }
+no_reply() { broken 28 "Operation timed out after ${mt}000 milliseconds with 0 bytes received"; }
 not_found() { answer 404 "{\"errors\": null, \"message\": \"The target couldn't be found.\", \"url\": \"$SERVER_URL/api/swagger\"}"; }
 # rels list <url> | latest | tag <name>: that answer from $S/releases.json; status 1: no such
 # release. What is no list is handed on as it is
@@ -96,57 +123,198 @@ if not d: sys.exit(1)
 print(json.dumps(d[0]))
 PY
 }
+# release <draft: true|false>: the release of this run as the forge answers it
+release() { answer "$1" "{\"id\": 7, \"draft\": $2, \"author\": {\"login\": \"answer-of-the-forge\"}}"; }
+asset() { answer "$1" "{\"id\": $2, \"browser_download_url\": \"$web/releases/download/$(cat "$S/tag")$3\", \"uuid\": \"answer-of-the-forge\"}"; }
+# the forge's answer to this call
+serve() {
+    local r sha kf
+    case "$m $url" in
+        # the release list: $S/releases.json, else none; "listfail": it is refused
+        "GET $api/releases?"*)
+            if [ "$CURL_FAIL" = listfail ]; then answer 403 '{"message": "token does not have the required scope"}'; else answer 200 "$(rels list "$url")"; fi ;;
+        "GET $api/releases/latest")
+            if r=$(rels latest); then answer 200 "$r"; else not_found; fi ;;
+        "GET $api/releases/tags/"*)
+            if r=$(rels tag "${url##*/}"); then answer 200 "$r"; else not_found; fi ;;
+        # a tag: one of the forge's repo, or the one the publish request of this run makes
+        "GET $api/tags/"*)
+            sha=$("$CURL_GIT" --git-dir="$SERVER_URL/$REPOSITORY.git" rev-parse -q --verify "refs/tags/${url##*/}^{commit}")
+            [ -n "$sha" ] || [ ! -f "$S/published" ] || [ "${url##*/}" != "$(dirname "$(cat "$S/tag")")" ] || sha=$(cat "$S/base")
+            if [ -n "$sha" ]; then answer 200 "{\"name\": \"${url##*/}\", \"commit\": {\"sha\": \"$sha\"}, \"id\": \"answer-of-the-forge\"}"; else not_found; fi ;;
+        "POST $api/releases")
+            printf '%s' "$data" >"$S/draft.json"
+            # the signing key file must be gone before the draft
+            kf=$(cut -f1 "$S/sign-keyfile" 2>/dev/null)
+            [ -z "$kf" ] || [ ! -e "$kf" ] || echo "$kf" >"$S/key-at-draft"
+            if [ "$CURL_FAIL" = draftlost ]; then no_reply; else release 201 true; fi ;;
+        # assets by name: the zip (id 9, $S/asset.zip) and its signature (id 10, $S/asset.sig)
+        "POST $api/releases/7/assets?name="*.sig) cp "$upload" "$S/asset.sig" && asset 201 10 .sig ;;
+        "POST $api/releases/7/assets?name="*) cp "$upload" "$S/asset.zip" && asset 201 9 ;;
+        "GET $api/releases/7/assets/9") asset 200 9 ;;
+        "GET $api/releases/7/assets/10") asset 200 10 .sig ;;
+        "GET $web/releases/download/"*.sig)
+            # "backsig": the download back before publish is corrupt, "anonsig": the
+            # anonymous one after publish
+            case "$CURL_FAIL:$([ -f "$S/published" ] && echo published)" in
+                backsig: | anonsig:published) answer 200 corrupt ;;
+                *) answer_file "$S/asset.sig" ;;
+            esac ;;
+        "GET $api/releases/7")
+            if [ -f "$S/published" ]; then release 200 false; else release 200 true; fi ;;
+        "PATCH $api/releases/7")
+            touch "$S/published"
+            if [ "$CURL_FAIL" = publishlost ]; then no_reply; else release 200 false; fi ;;
+        "DELETE $api/releases/7") touch "$S/deleted"; answer 204 "" ;;
+        "GET $web/releases/download/"*)
+            if [ "$CURL_FAIL" = back ]; then answer 200 corrupt; else answer_file "$S/asset.zip"; fi ;;
+        "GET $web/raw/branch/main/"*)
+            if r=$("$CURL_GIT" --git-dir="$SERVER_URL/$REPOSITORY.git" show "main:${url#"$web/raw/branch/main/"}" 2>/dev/null); then answer 200 "$r"; else not_found; fi ;;
+        *) echo "curl stub: unexpected $m $url" >&2; answer 404 "Not found." ;;
+    esac
+}
+# what this call asks for, the name used in $S/faults
+public=""; [ ! -f "$S/published" ] || public=1
 case "$m $url" in
-    # the release list: $S/releases.json, else none; "listfail": the call fails
-    "GET $api/releases?"*)
-        [ "$CURL_FAIL" = listfail ] && exit 22
-        say "$(rels list "$url")" ;;
-    "GET $api/releases/latest")
-        r=$(rels latest) || not_found
-        answer 200 "$r" ;;
-    "GET $api/releases/tags/"*)
-        r=$(rels tag "${url##*/}") || not_found
-        answer 200 "$r" ;;
-    # a tag: one of the forge's repo, or the one the publish request of this run makes
-    "GET $api/tags/"*)
-        sha=$("$CURL_GIT" --git-dir="$SERVER_URL/$REPOSITORY.git" rev-parse -q --verify "refs/tags/${url##*/}^{commit}")
-        [ -n "$sha" ] || [ ! -f "$S/published" ] || [ "${url##*/}" != "$(dirname "$(cat "$S/tag")")" ] || sha=$(cat "$S/base")
-        [ -n "$sha" ] || not_found
-        answer 200 "{\"name\": \"${url##*/}\", \"commit\": {\"sha\": \"$sha\"}}" ;;
-    "POST $api/releases")
-        printf '%s' "$data" >"$S/draft.json"
-        # the signing key file must be gone before the draft
-        kf=$(cut -f1 "$S/sign-keyfile" 2>/dev/null)
-        [ -z "$kf" ] || [ ! -e "$kf" ] || echo "$kf" >"$S/key-at-draft"
-        [ "$CURL_FAIL" = draftlost ] && exit 28; say '{"id": 7}' ;;
-    # assets by name: the zip (id 9, $S/asset.zip) and its signature (id 10, $S/asset.sig)
-    "POST $api/releases/7/assets?name="*.sig)
-        cp "$upload" "$S/asset.sig" && say '{"id": 10}' ;;
-    "POST $api/releases/7/assets?name="*)
-        cp "$upload" "$S/asset.zip" && say '{"id": 9}' ;;
-    "GET $api/releases/7/assets/9")
-        say "{\"browser_download_url\": \"$web/releases/download/$(cat "$S/tag")\"}" ;;
-    "GET $api/releases/7/assets/10")
-        say "{\"browser_download_url\": \"$web/releases/download/$(cat "$S/tag").sig\"}" ;;
-    "GET $web/releases/download/"*.sig)
-        # "backsig": the download back before publish is corrupt, "anonsig": the
-        # anonymous one after publish
-        case "$CURL_FAIL:$([ -f "$S/published" ] && echo published)" in
-            backsig: | anonsig:published) echo corrupt >"$out" ;;
-            *) cp "$S/asset.sig" "$out" ;;
-        esac ;;
-    "GET $api/releases/7")
-        if [ -f "$S/published" ]; then say '{"id": 7, "draft": false}'; else say '{"id": 7, "draft": true}'; fi ;;
-    "PATCH $api/releases/7") touch "$S/published"; [ "$CURL_FAIL" = publishlost ] && exit 28; say '{}' ;;
-    "DELETE $api/releases/7") touch "$S/deleted"; say '{}' ;;
-    "GET $web/releases/download/"*)
-        if [ "$CURL_FAIL" = back ]; then echo corrupt >"$out"; else cp "$S/asset.zip" "$out"; fi ;;
-    "GET $web/raw/branch/main/"*)
-        "$CURL_GIT" --git-dir="$SERVER_URL/$REPOSITORY.git" show "main:${url#"$web/raw/branch/main/"}" ;;
-    *) echo "curl stub: unexpected $m $url" >&2; exit 22 ;;
+    "GET $api/releases?"*) what=list ;;
+    "GET $api/releases/tags/"*) what=freerelease ;;
+    "GET $api/tags/"*) what=${public:+tag}; what=${what:-freetag} ;;
+    "POST $api/releases") what=create ;;
+    "POST $api/releases/7/assets?name="*) what=upload ;;
+    "GET $api/releases/7/assets/9") what=asset ;;
+    "GET $api/releases/7/assets/10") what=sigasset ;;
+    "GET $web/releases/download/"*.sig) what=${public:+anonsig}; what=${what:-backsig} ;;
+    "GET $web/releases/download/"*) what=${public:+anon}; what=${what:-back} ;;
+    "GET $api/releases/7") what=state ;;
+    "PATCH $api/releases/7") what=publish ;;
+    "DELETE $api/releases/7") what=delete ;;
+    "GET $web/raw/branch/main/"*) what=feed ;;
+    *) what=other ;;
 esac
+# The faults of the case, one line each in $S/faults: <what> <kind> <amount>, the first line for
+# <what> that is not used up counts. Kinds: a status (the next <amount> tries get it), cut (their
+# answer ends half way), old (they get an update.json of an earlier release),
+# emptylist (a client error whose text is an empty list), refused, reset and silent
+# (from this try on the forge is away for everybody, <amount> seconds or "ever"; silent: its host
+# is down, each try ends after the 30 s of --connect-timeout), ended (the script
+# under test gets a signal, as when a job is cancelled).
+away() {
+    local until how
+    [ -f "$S/away" ] || return 1
+    read -r until how <"$S/away"
+    [ "$until" = ever ] || [ "$(clock)" -lt "$until" ] || return 1
+    if [ "$how" = reset ]; then broken 56 "Recv failure: Connection reset by peer"
+    elif [ "$how" = silent ]; then sleep 30; broken 28 "Connection timed out after 30000 milliseconds"
+    else broken 7 "Failed to connect to ${SERVER_URL##*/} port 443 after 0 ms: Could not connect to server"; fi
+}
+one_try() {
+    local f_what f_kind f_n n=0 kind=""
+    code=000 rc=0 err=""
+    away && return
+    while read -r f_what f_kind f_n; do
+        n=$((n + 1))
+        if [ "$f_what" = "$what" ] && [ "$f_n" != 0 ]; then kind=$f_kind; break; fi
+    done <"$S/faults"
+    case "$kind" in
+        "") serve; return ;;
+        ended)
+            # the release step gets a signal while it waits for this answer
+            sed -i "${n}d" "$S/faults"
+            kill -TERM "$(cat "$S/pid")" && : >"$S/signalled"
+            serve
+            return ;;
+        refused | reset | silent)
+            sed -i "${n}d" "$S/faults"
+            [ "$f_n" = ever ] || f_n=$(($(clock) + f_n * 1000))
+            echo "$f_n $kind" >"$S/away"
+            away
+            return ;;
+    esac
+    sed -i "${n}s/.*/$f_what $kind $((f_n - 1))/" "$S/faults"
+    case "$kind" in
+        cut)
+            serve
+            n=$(($(wc -c <"$T") / 2))
+            "$CURL_HEAD" -c "$n" "$T" >"$T.half"; mv "$T.half" "$T"
+            rc=18 err="end of response with $n bytes missing" ;;
+        old) answer 200 '{"version": "v0.9", "versionCode": 1, "zipUrl": "https://example.invalid/old.zip", "changelog": ""}' ;;
+        emptylist) answer 403 '[]' ;;
+        500) answer 500 "{\"message\": \"database is locked\", \"url\": \"$SERVER_URL/api/swagger\"}" ;;
+        5*) answer "$kind" $'<html>\r\n<head><title>'"$kind"$'</title></head>\r\n<body>\r\n</body>\r\n</html>\r\n' ;;
+        *) answer "$kind" "{\"message\": \"status $kind\", \"url\": \"$SERVER_URL/api/swagger\"}" ;;
+    esac
+}
+left=${retry/-/0} start=$(clock) pause=0
+while :; do
+    one_try
+    written=""
+    if [ "$code" != 000 ]; then
+        [ -z "$heads" ] || printf 'HTTP/1.1 %s\r\n\r\n' "$code" >"$heads"
+        if [ "$rc" = 0 ] && [ "$code" -ge 400 ] && [ -n "$fail" ]; then rc=22 err="The requested URL returned error: $code"; fi
+        if [ "$rc" != 22 ] || [ "$fail" = body ]; then
+            written=1
+            if [ -n "$out" ]; then cat "$T" >"$out"; else cat "$T"; fi
+        fi
+    fi
+    # one line per try: method url what clock status curl's-exit-status
+    printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$m" "$url" "$what" "$(clock)" "$code" "$rc" >>"$S/tries.tsv"
+    [ "$rc" = 0 ] || echo "curl: ($rc) $err" >&2
+    again=""
+    case "$rc:$code" in
+        28:* | 0:408 | 0:429 | 0:50[0234] | 22:408 | 22:429 | 22:50[0234]) again=1 ;;
+        7:*) again=$on_refused ;;
+    esac
+    [ "$rc" = 0 ] || [ -z "$on_all" ] || again=1
+    [ -n "$again" ] && [ "$left" -gt 0 ] || break
+    [ "$maxtime" = 0 ] || [ $(($(clock) - start)) -lt "$(awk -v s="$maxtime" 'BEGIN { printf "%d", s * 1000 }')" ] || break
+    left=$((left - 1))
+    if [ "$delay" != 0 ]; then sleep "$delay"
+    else
+        pause=$((pause ? pause * 2 : 1))
+        [ "$pause" -le 600 ] || pause=600
+        sleep "$pause"
+    fi
+    [ -z "$written" ] || [ -z "$out" ] || : >"$out"
+done
+if [ -n "$w" ]; then
+    w=${w//'%{http_code}'/$code} w=${w//'%{response_code}'/$code} w=${w//'%{exitcode}'/$rc} w=${w//'%{errormsg}'/$err}
+    printf '%b' "$w"
+fi
+exit "$rc"
 EOF
 chmod 755 "$STUBS/curl"
+
+# The clock of a case ($CURL_STATE/clock, milliseconds): sleep moves it and does not wait, date +%s
+# reads it. $CLOCK_ENV is read by the bash of the release step before the script: SECONDS and
+# EPOCHSECONDS follow the clock too
+REAL_SLEEP=$(command -v sleep) REAL_DATE=$(command -v date)
+CLOCK="$W/clock"
+CLOCK_ENV="$W/clock.env"
+mkdir -p "$CLOCK"
+cat >"$CLOCK/sleep" <<'EOF'
+#!/usr/bin/env bash
+ms=$(printf '%s\n' "$@" | awk '{ u = 1; if ($0 ~ /m$/) u = 60; if ($0 ~ /h$/) u = 3600; t += $0 * u } END { printf "%d", t * 1000 }')
+echo $(($(cat "$CURL_STATE/clock") + ms)) >"$CURL_STATE/clock"
+EOF
+cat >"$CLOCK/date" <<EOF
+#!/usr/bin/env bash
+[ "\$*" = +%s ] || exec "$REAL_DATE" "\$@"
+echo \$((\$("$REAL_DATE" +%s) + \$(cat "\$CURL_STATE/clock") / 1000))
+EOF
+chmod 755 "$CLOCK/sleep" "$CLOCK/date"
+cat >"$CLOCK_ENV" <<'EOF'
+case "$0" in */module-ci.sh) ;; *) return 0 ;; esac
+echo "$$" >"$CURL_STATE/pid"
+unset EPOCHSECONDS
+EPOCHSECONDS=$(date +%s) clock_seen=0
+clock_follow() {
+    local now
+    now=$(($(cat "$CURL_STATE/clock") / 1000))
+    SECONDS=$((SECONDS + now - clock_seen)) EPOCHSECONDS=$((EPOCHSECONDS + now - clock_seen)) clock_seen=$now
+}
+sleep() { local r=0; command sleep "$@" || r=$?; clock_follow; return "$r"; }
+curl() { local r=0; command curl "$@" || r=$?; clock_follow; return "$r"; }
+EOF
 
 # head stub: with PD_TEST_SLOW_HEAD set, "head -c N file" writes the file a line at a
 # time with a pause, as a head that writes in several pieces can; a reader that has
@@ -155,7 +323,7 @@ REAL_HEAD=$(command -v head)
 cat >"$STUBS/head" <<EOF
 #!/usr/bin/env bash
 if [ -n "\${PD_TEST_SLOW_HEAD:-}" ] && [ "\$1" = -c ]; then
-    while IFS= read -r line; do printf '%s\\n' "\$line" || exit 141; sleep 0.3; done <"\$3"
+    while IFS= read -r line; do printf '%s\\n' "\$line" || exit 141; "$REAL_SLEEP" 0.3; done <"\$3"
     exit 0
 fi
 exec "$REAL_HEAD" "\$@"
@@ -164,6 +332,8 @@ chmod 755 "$STUBS/head"
 
 # git wrapper: records argv and whether the token came in through
 # GIT_CONFIG_* (never through argv), then runs the real git
+# (without CURL_STATE: in the build step of a test this git is the wrapper of the
+# suite around it, which would count and plan each fetch a second time)
 REAL_GIT=$(command -v git)
 cat >"$STUBS/git" <<EOF
 #!/usr/bin/env bash
@@ -177,16 +347,44 @@ if [ -n "\${CURL_STATE:-}" ]; then
         [ "\${!k}" = http.extraHeader ] && [ "\${!v}" = "Authorization: token \$CURL_SECRET" ] && envauth=yes
     done
     printf '%s\\t%s\\t%s\\n' "\${1:-}" "\$envauth" "\${GIT_HTTP_LOW_SPEED_LIMIT:--}/\${GIT_HTTP_LOW_SPEED_TIME:--}" >>"\$CURL_STATE/git-env.tsv"
+    # the git command: the first word that is no option
+    op="" skip=""
+    for a in "\$@"; do
+        [ -z "\$skip" ] || { skip=""; continue; }
+        case "\$a" in -C | -c) skip=1 ;; -*) ;; *) op=\$a; break ;; esac
+    done
     # push-lost: the first push lands on the forge but reports a failure (its reply was lost)
-    if [ "\${1:-}" = push ] && [ -e "\$CURL_STATE/push-lost" ]; then
+    if [ "\$op" = push ] && [ -e "\$CURL_STATE/push-lost" ]; then
         rm -f "\$CURL_STATE/push-lost"
-        "$REAL_GIT" "\$@"
+        env -u CURL_STATE "$REAL_GIT" "\$@"
         exit 1
     fi
     # push-refused: every push is refused and nothing lands
-    [ "\${1:-}" != push ] || [ ! -e "\$CURL_STATE/push-refused" ] || exit 1
+    [ "\$op" != push ] || [ ! -e "\$CURL_STATE/push-refused" ] || exit 1
+    # plan-fetch, plan-push: a letter for each fetch or push, in turn. x: no connection to the
+    # forge, r: the forge refuses the push, l: the push lands and its reply is lost, else it works
+    case "\$op" in fetch | push)
+        plan=\$(cat "\$CURL_STATE/plan-\$op")
+        printf '%s' "\${plan:1}" >"\$CURL_STATE/plan-\$op"
+        # one line per fetch or push: command clock letter
+        printf '%s\\t%s\\t%s\\n' "\$op" "\$(cat "\$CURL_STATE/clock")" "\${plan:0:1}" >>"\$CURL_STATE/git-net.tsv"
+        case "\${plan:0:1}" in
+            x)
+                # the real git with a forge that is not there leaves the clone as a failed fetch does
+                env -u CURL_STATE "$REAL_GIT" -c "url.\$CURL_STATE/gone/.insteadOf=\$SERVER_URL/" "\$@" 2>/dev/null
+                echo "fatal: unable to access '\$SERVER_URL/\$REPOSITORY.git/': Failed to connect to \${SERVER_URL##*/} port 443 after 0 ms: Could not connect to server" >&2
+                exit 128 ;;
+            r)
+                printf ' ! [remote rejected] HEAD -> main (pre-receive hook declined)\\nerror: failed to push some refs to %s\\n' "'\$SERVER_URL/\$REPOSITORY.git'" >&2
+                exit 1 ;;
+            l)
+                env -u CURL_STATE "$REAL_GIT" "\$@"
+                echo "fatal: the remote end hung up unexpectedly" >&2
+                exit 128 ;;
+        esac ;;
+    esac
 fi
-exec "$REAL_GIT" "\$@"
+exec env -u CURL_STATE "$REAL_GIT" "\$@"
 EOF
 chmod 755 "$STUBS/git"
 
@@ -198,10 +396,12 @@ chmod 755 "$STUBS/git"
 # "listfail" the release list cannot be read. SEED_FEED: an update.json committed on main
 # after the dispatched commit; RELEASES: the forge's release list (JSON). HISTORY: a function that
 # makes earlier commits, releases and tags on the forge and sets BASE, the dispatched commit.
+# FAULTS: "<what>:<kind>:<amount> ..." for the curl stub; FETCHES, PUSHES: a letter for each fetch and
+# push for the git wrapper; CONF_MORE: more text for module-ci.conf.
 release_case() {
     local built=$2 d="$W/$1"
     rm -rf "$d"
-    mkdir -p "$d/forge/owner" "$d/seed/.forgejo" "$d/state" "$d/run" "$d/src/.ci-out"
+    mkdir -p "$d/forge/owner" "$d/seed/.forgejo" "$d/state" "$d/run" "$d/tmp" "$d/src/.ci-out"
     git init -q --bare -b main "$d/forge/$REPOSITORY.git"
     printf 'id=mod\nname=Mod\nversion=v1.0\nversionCode=5\nupdateJson=https://example.invalid/update.json\n' >"$d/seed/module.prop"
     printf 'ZIP_PREFIX=mod\nVERSION_CODE_FLOOR=1\nSYNC_ROOT_PROP=module.prop\n' >"$d/seed/.forgejo/module-ci.conf"
@@ -216,6 +416,7 @@ release_files() {
         git -C "$CURL_STATE/race" push -q origin HEAD:refs/heads/main
 }
 EOF2
+    [ -z "${CONF_MORE:-}" ] || printf '%s\n' "$CONF_MORE" >>"$d/seed/.forgejo/module-ci.conf"
     [ -z "${SIGN_PUB:-}" ] || cp "$SIGN_PUB" "$d/seed/.forgejo/release-signing.pub"
     git -C "$d/seed" init -q -b main
     git -C "$d/seed" add -A
@@ -251,6 +452,10 @@ EOF2
     fi
     [ -z "${PUSH_LOST:-}" ] || : >"$d/state/push-lost"
     [ -z "${PUSH_REFUSED:-}" ] || : >"$d/state/push-refused"
+    echo 0 >"$d/state/clock"
+    printf '%s\n' ${FAULTS:-} | tr : ' ' >"$d/state/faults"
+    printf '%s' "${FETCHES:-}" >"$d/state/plan-fetch"
+    printf '%s' "${PUSHES:-}" >"$d/state/plan-push"
     # PLANT_SRC: the build leaves a source-sha file naming another commit (the build merges
     # nothing and the release reads no sha from it)
     [ -z "${PLANT_SRC:-}" ] || printf '%s\n%s\n' "$PLANT_SRC" "$PLANT_SRC" >"$d/src/.ci-out/src"
@@ -270,7 +475,7 @@ PY
         unset RELEASE_SIGN_KEY
         [ -z "${SIGN_KEY+x}" ] || export RELEASE_SIGN_KEY="$SIGN_KEY"
         cd "$d/run" &&
-            PATH="$STUBS:$PATH" CURL_STATE="$d/state" CURL_GIT=$REAL_GIT CURL_SECRET=$TOKEN CURL_FAIL=${3:-} PD_TEST_SLOW_HEAD=${SLOW_HEAD:-} \
+            PATH="$CLOCK:$STUBS:$PATH" BASH_ENV="$CLOCK_ENV" TMPDIR="$d/tmp" CURL_STATE="$d/state" CURL_GIT=$REAL_GIT CURL_HEAD=$REAL_HEAD CURL_SECRET=$TOKEN CURL_FAIL=${3:-} PD_TEST_SLOW_HEAD=${SLOW_HEAD:-} \
                 SERVER_URL="$d/forge" REPOSITORY=$REPOSITORY \
                 BASE_SHA=$BASE FORGEJO_TOKEN="$(printf 'fixture-%s' forge)" GITHUB_TOKEN="$(printf 'fixture-%s' gh)" RELEASE_TOKEN=$TOKEN RUN_NUMBER=3 \
                 timeout 120 bash "$ROOT/.forgejo/module-ci.sh" release "$d/src"
@@ -546,15 +751,14 @@ all_calls_time_limited() {
 no_retry_on_changes() {
     awk -F'\t' '$1 ~ /^(POST|PATCH|DELETE)$/ { n++; if ($5 != "-") bad++ } END { exit !(n > 0 && bad == 0) }' "$1/state/calls.tsv"
 }
-reads_retried() {
-    awk -F'\t' -v api="$1/forge/api/v1/repos/$REPOSITORY" '$1 == "GET" && index($2, api) == 1 && $3 != "-" && $5 != "-" { r = 1 }
-        END { exit !r }' "$1/state/calls.tsv"
-}
+# the forge is asked again after a server error, whoever repeats it: curl or the script
+reads_retried() { [ "$(awk -F'\t' '$3 == "asset" { n++ } END { print n + 0 }' "$1/state/tries.tsv")" -gt 1 ]; }
+FAULTS="asset:500:1" release_case rereads v1.0
 check "release: every curl call has connect and total time limits" all_calls_time_limited "$W/token"
 check "release: no retry on POST, PATCH or DELETE" no_retry_on_changes "$W/token"
 check "failed release: no retry on the draft DELETE" no_retry_on_changes "$W/tokenfail"
 check "failed release: every curl call has time limits" all_calls_time_limited "$W/tokenfail"
-check "release: API reads are still retried" reads_retried "$W/token"
+check "release: API reads are still retried" reads_retried "$W/rereads"
 # git has no time limit of its own: every git call gets a stall limit
 # (GIT_HTTP_LOW_SPEED_*) from the environment
 git_stall_limited() {
@@ -1144,3 +1348,322 @@ past_oldfeed() {
 }
 HISTORY=past_oldfeed release_case oldfeed v1.0
 check "run after a release with an older kind of update.json and tag: released one above it" released_from_base 7
+
+# ---------------------------------------------------------------------------
+# The forge fails for a moment during the release step: a server error with a text in front of the good
+# answer, a connection refused or reset while it restarts, a fetch or a push of main that does not get
+# through. Reads are asked again and only the good answer counts, writes are sent once, update.json gets
+# five tries with a pause between them. FAULTS, FETCHES and PUSHES say what fails (see the curl stub
+# and the git wrapper above); every pause only moves the clock of the case.
+# ---------------------------------------------------------------------------
+
+# later <arguments of release_case>: that case at the side of the others, eight at a time
+LATER=0 LATER_CASES=""
+later() {
+    LATER_CASES="$LATER_CASES $1"
+    (
+        release_case "$@"
+        printf 'RC=%q D=%q TAG=%q UPDATE_URL=%q MAIN_PROP=%q\n' "$RC" "$D" "$TAG" "$UPDATE_URL" "$MAIN_PROP" >"$W/$1.vars"
+    ) &
+    LATER=$((LATER + 1))
+    [ $((LATER % 8)) != 0 ] || wait
+}
+# seen <case>: the results of that case are the ones the checks below look at
+seen() { RC=lost D="$W/$1"; . "$W/$1.vars"; }
+
+# tries <what>: how often it was asked, repeats by curl itself counted too
+tries() { awk -F'\t' -v w="$1" '$3 == w { n++ } END { print n + 0 }' "$D/state/tries.tsv"; }
+git_tries() { awk -F'\t' -v op="$1" '$1 == op { n++ } END { print n + 0 }' "$D/state/git-net.tsv" 2>/dev/null || echo 0; }
+waited() { cat "$D/state/clock"; }
+forge_main() { git --git-dir="$D/forge/$REPOSITORY.git" "$@"; }
+main_commits() { forge_main rev-list --count main; }
+# released with versionCode $1, update.json on main names it, no draft or release deleted
+went_well() { [ "$RC" = 0 ] && [ -f "$D/state/published" ] && [ ! -f "$D/state/deleted" ] && released_vc "$1"; }
+# ended with an error before the publish and the draft is gone
+draft_gone() { [ "$RC" != 0 ] && [ ! -f "$D/state/published" ] && [ -f "$D/state/deleted" ]; }
+# the release is out, the run ended with an error, nothing deleted, main as it was
+out_but_unfed() {
+    [ "$RC" != 0 ] && [ -f "$D/state/published" ] && [ "$(tries delete)" = 0 ] && [ "$(main_commits)" = 1 ]
+}
+# the log names the status $1 (the folder of the case is in many lines: taken out first)
+log_names() { sed "s|$W||g" "$D/log" | grep -qw -e "$1"; }
+# asked again after a pause, given up within a minute or so (with room for other ways to count it)
+gave_up_in_time() { [ "$(tries "$1")" -gt 1 ] && [ "$(waited)" -ge 1000 ] && [ "$(waited)" -le 180000 ]; }
+# the forge got every request that changes something once at most
+writes_once() {
+    awk -F'\t' '$1 != "GET" && $1 != "HEAD" && seen[$1 " " $2]++ { bad = 1 } END { exit bad }' "$D/state/tries.tsv"
+}
+# there is time between each try for update.json and the next (a try starts with its fetch)
+pause_between_tries() {
+    awk -F'\t' '$1 == "fetch" { if (n++ && $2 <= last) bad = 1; last = $2 } END { exit !(n > 1 && !bad) }' "$D/state/git-net.tsv"
+}
+
+# a published release above update.json: the answer of the release list decides about the versionCode
+FAIL_LIST='[{"id": 3, "draft": false, "body": "Built by module-release #2 from 0123456789ab (test build).\nversionCode 9"}]'
+# release_files that writes one more file, from the values of the run
+MORE_FILES='release_files() { printf "%s %s\n" "$VERSION" "$VC" >extra.txt; RELEASE_FILES=extra.txt; }'
+HAVE_KEY=""
+[ -z "${KEY_B64:-}" ] || [ ! -s "$W/sign.pub" ] || HAVE_KEY=1
+
+# reads
+RELEASES=$FAIL_LIST FAULTS="list:500:1" later errlist v1.0
+FAULTS="freerelease:502:1 freetag:503:1" later errfree v1.0
+FAULTS="asset:503:1" later errasset v1.0
+FAULTS="back:504:1" later errback v1.0
+FAULTS="tag:502:1" later errtag v1.0
+FAULTS="state:500:1" later errstate v1.0 back
+RELEASES=$FAIL_LIST FAULTS="list:refused:4" later awaylist v1.0
+FAULTS="freerelease:refused:4 freetag:refused:4" later awayfree v1.0
+FAULTS="asset:refused:4" later awayasset v1.0
+FAULTS="back:refused:4" later awayback v1.0
+FAULTS="tag:refused:4" later awaytag v1.0
+FAULTS="state:refused:4" later awaystate v1.0 back
+FAULTS="asset:reset:4 back:reset:4" later cutoffbefore v1.0
+FAULTS="tag:reset:4" later cutoffafter v1.0
+FAULTS="tag:refused:2 tag:502:1" later comesback v1.0
+FAULTS="tag:silent:75" later silentafter v1.0
+FAULTS="tag:refused:ever" later goneafter v1.0
+FAULTS="list:refused:ever" later gonebefore v1.0
+if [ -n "$HAVE_KEY" ]; then
+    SIGN_KEY=$KEY_B64 SIGN_PUB="$W/sign.pub" FAULTS="sigasset:502:1 backsig:502:1" later errsig v1.0
+    SIGN_KEY=$KEY_B64 SIGN_PUB="$W/sign.pub" FAULTS="sigasset:refused:4 backsig:refused:4" later awaysig v1.0
+fi
+RELEASES=$FAIL_LIST FAULTS="list:403:1" later nolist v1.0
+RELEASES=$FAIL_LIST FAULTS="list:emptylist:1" later errlooksgood v1.0
+FAULTS="asset:404:1" later noasset v1.0
+FAULTS="asset:499:1" later lastclient v1.0
+FAULTS="back:404:1" later noback v1.0
+FAULTS="tag:404:1" later notag2 v1.0
+FAULTS="tag:502:1 tag:404:1" later errthennone v1.0
+FAULTS="freerelease:403:1" later nofree v1.0
+FAULTS="list:500:999" later errlistever v1.0
+FAULTS="asset:503:999" later errassetever v1.0
+FAULTS="state:502:999" later errstateever v1.0 back
+RELEASES=$FAIL_LIST FAULTS="list:cut:1" later halflist v1.0
+FAULTS="asset:cut:1" later halfasset v1.0
+FAULTS="back:cut:1" later halfback v1.0
+FAULTS="tag:cut:1" later halftag v1.0
+# writes
+FAULTS="create:502:1" later errcreate v1.0
+FAULTS="upload:502:1" later errupload v1.0
+FAULTS="publish:502:1" later errpublish v1.0
+FAULTS="delete:502:1" later errdelete v1.0 back
+FAULTS="create:refused:4" later awaycreate v1.0
+FAULTS="upload:refused:4" later awayupload v1.0
+FAULTS="publish:refused:4" later awaypublish v1.0
+FAULTS="publish:refused:ever" later gonepublish v1.0
+# update.json
+FETCHES=x later nofetch v1.0
+PUSHES=x FETCHES=.x later nopushfetch v1.0
+FETCHES=xxxx later fifthfetch v1.0
+FETCHES=xxxxx later nofetches v1.0
+FETCHES=x.x.. PUSHES=xx later mixedlands v1.0
+FETCHES=x.x.x PUSHES=xx later mixedends v1.0
+PUSHES=rrrrr later nopushes v1.0
+RACE=1 FETCHES=.x later movednofetch v1.0
+PUSHES=l FETCHES=.x later landednofetch v1.0
+CONF_MORE=$MORE_FILES FETCHES=x PUSHES=r later morefiles v1.0
+CONF_MORE=$MORE_FILES PUSHES=rrrr later fifthpush v1.0
+FAULTS="feed:old:4" later fourold v1.0
+FAULTS="feed:old:5" later fiveold v1.0
+FAULTS="feed:refused:4" later awayfeed v1.0
+FAULTS="anon:refused:15" later awayanon v1.0
+later nofaults v1.0
+FAULTS="back:ended:1" later ended v1.0
+wait
+
+# A server error with a text, then the good answer: the reader gets the good one only
+seen errlist
+check "release list, a server error first: the good answer counts, released above the release it names" went_well 10
+seen errfree
+check "the questions whether release and tag are free, a server error first: released" went_well 5
+seen errasset
+check "address of the uploaded zip, a server error first: released" went_well 5
+seen errback
+check "download of the zip for the check, a server error first: released" went_well 5
+seen errtag
+check "tag after the publish, a server error first: released, update.json names the release" went_well 5
+seen errstate
+check "state of the draft at a failed run's end, a server error first: the draft is deleted" draft_gone
+if [ -n "$HAVE_KEY" ]; then
+    seen errsig
+    check "address and download of the signature, a server error first: released" went_well 5
+fi
+
+# The forge restarts and is away for some seconds
+seen awaylist
+check "forge away for some seconds at the release list: released above the release it names" went_well 10
+seen awayfree
+check "forge away for some seconds at the questions whether release and tag are free: released" went_well 5
+seen awayasset
+check "forge away for some seconds after the upload: released" went_well 5
+seen awayback
+check "forge away for some seconds at the download of the zip for the check: released" went_well 5
+seen awaytag
+check "forge away for some seconds after the publish: released, update.json names the release" went_well 5
+seen awaystate
+check "forge away for some seconds at a failed run's end: the draft is deleted" draft_gone
+if [ -n "$HAVE_KEY" ]; then
+    seen awaysig
+    check "forge away for some seconds at the address and the download of the signature: released" went_well 5
+fi
+seen cutoffbefore
+check "connections reset for some seconds before the publish: released" went_well 5
+seen cutoffafter
+check "connections reset for some seconds after the publish: released, update.json names the release" went_well 5
+seen comesback
+check "forge away, then a server error, then well again after the publish: released" went_well 5
+seen silentafter
+check "host of the forge down for 75 seconds after the publish: released, update.json names the release" went_well 5
+seen goneafter
+check "forge away for good after the publish: asked again with pauses, given up in time with an error" \
+    eval 'out_but_unfed && gave_up_in_time tag'
+seen gonebefore
+check "forge away for good at the release list: asked again with pauses, given up in time, nothing made" \
+    eval 'no_draft_request "cannot read the release list" && gave_up_in_time list'
+seen awayupload
+check "forge away for some seconds at the upload: the draft is deleted when it is back" draft_gone
+seen awaypublish
+check "forge away for some seconds at the publish: the draft is deleted when it is back" draft_gone
+
+# An answer that says no is an answer: no second question, no pause
+seen nolist
+check "release list refused with a client error: ends at once, nothing made, the status in the log" \
+    eval 'no_draft_request "cannot read the release list" && [ "$(tries list):$(waited)" = 1:0 ] && log_names 403'
+seen errlooksgood
+check "release list refused with a text that reads like an empty list: an error all the same, nothing made" \
+    no_draft_request "cannot read the release list"
+seen noasset
+check "address of the zip not found: ends at once, the draft deleted, the status in the log" \
+    eval 'draft_gone && [ "$(tries asset):$(waited)" = 1:0 ] && log_names 404'
+seen lastclient
+check "address of the zip, the last status before the server errors: ends at once, the draft deleted" \
+    eval 'draft_gone && [ "$(tries asset):$(waited)" = 1:0 ] && log_names 499'
+seen noback
+check "zip for the check not found: ends at once, the draft deleted, the status in the log" \
+    eval 'draft_gone && [ "$(tries back):$(waited)" = 1:0 ] && log_names 404'
+seen notag2
+check "tag not found after the publish: ends at once with an error, the release stays, main unchanged" \
+    eval 'out_but_unfed && [ "$(tries tag):$(waited)" = 1:0 ] && log_names 404'
+seen errthennone
+check "tag after the publish, a server error, then not found: ends there with an error, the release stays" \
+    eval 'out_but_unfed && [ "$(tries tag)" = 2 ] && log_names 404'
+seen nofree
+check "the question whether the release is free gets a client error: ends at once, nothing made" \
+    eval 'no_draft_request "release v1.0-ci3 exists (or the check failed)" && [ "$(tries freerelease):$(waited)" = 1:0 ]'
+
+# Server errors without end, half answers
+seen errlistever
+check "release list, only server errors: given up in time, nothing made" \
+    eval 'no_draft_request "cannot read the release list" && gave_up_in_time list'
+seen errassetever
+check "address of the zip, only server errors: given up in time, the draft deleted" eval 'draft_gone && gave_up_in_time asset'
+seen errstateever
+check "state of the draft, only server errors: nothing deleted, the log asks for a check by hand" \
+    eval '[ "$RC" != 0 ] && [ "$(tries delete)" = 0 ] && gave_up_in_time state && grep -q "release 7 not deleted.*check it by hand" "$D/log"'
+seen halflist
+check "half a release list: never taken as the list" \
+    eval 'went_well 10 || no_draft_request "cannot read the release list"'
+seen halfasset
+check "half an answer with the address of the zip: never taken as the address" eval 'went_well 5 || draft_gone'
+seen halfback
+check "half a zip downloaded for the check: never published on it" eval 'went_well 5 || draft_gone'
+seen halftag
+check "half an answer about the tag after the publish: never taken as the tag, the release stays" eval 'went_well 5 || out_but_unfed'
+
+# What changes something on the forge is sent once
+seen errcreate
+check "draft request gets a server error: sent once, nothing uploaded, its tag logged for a check by hand" \
+    eval '[ "$RC" != 0 ] && [ "$(tries create):$(tries upload):$(tries publish)" = 1:0:0 ] && grep -qF "the draft request for $TAG failed or its reply was lost" "$D/log"'
+seen errupload
+check "upload gets a server error: sent once, the draft deleted" eval 'draft_gone && [ "$(tries upload)" = 1 ]'
+seen errpublish
+check "publish request gets a server error: sent once, the draft deleted" eval 'draft_gone && [ "$(tries publish)" = 1 ]'
+seen errdelete
+check "delete of the draft gets a server error: sent once, the run ends with an error" \
+    eval '[ "$RC" != 0 ] && [ "$(tries delete)" = 1 ] && [ ! -f "$D/state/published" ]'
+seen awaycreate
+check "forge away at the draft request: sent once, nothing uploaded, its tag logged for a check by hand" \
+    eval '[ "$RC" != 0 ] && [ "$(tries create):$(tries upload):$(tries publish)" = 1:0:0 ] && grep -qF "the draft request for $TAG failed or its reply was lost" "$D/log"'
+seen gonepublish
+check "forge away for good at the publish: sent once, nothing deleted unasked, the log asks for a check by hand" \
+    eval '[ "$RC" != 0 ] && [ "$(tries publish):$(tries delete)" = 1:0 ] && grep -q "release 7 not deleted.*check it by hand" "$D/log"'
+
+# The tries for update.json
+seen nofetch
+check "update.json, the first fetch of main fails: the next try gets it to main" \
+    eval 'went_well 5 && [ "$(git_tries fetch):$(main_commits)" = 2:2 ]'
+seen nopushfetch
+check "update.json, the push and the fetch after it fail: the next try gets it to main" \
+    eval 'went_well 5 && [ "$(git_tries fetch):$(main_commits)" = 3:2 ]'
+seen fifthfetch
+check "update.json, only the last of the five fetches gets through: on main" \
+    eval 'went_well 5 && [ "$(git_tries fetch):$(main_commits)" = 5:2 ]'
+seen nofetches
+check "update.json, all five fetches fail: ends with an error after the fifth, nothing pushed, the release stays" \
+    eval 'out_but_unfed && [ "$(git_tries fetch):$(git_tries push)" = 5:0 ] && grep -q "^ERROR: .*update\.json" "$D/log"'
+check "update.json, all five fetches fail: a pause between each try and the next" \
+    eval '[ "$(git_tries fetch)" = 5 ] && pause_between_tries'
+seen mixedlands
+check "update.json, fetches and pushes fail in turn, the fifth try gets through: on main" \
+    eval 'went_well 5 && [ "$(git_tries fetch):$(git_tries push):$(main_commits)" = 5:3:2 ]'
+seen mixedends
+check "update.json, fetches and pushes fail in turn: counted together, ends with an error after five tries" \
+    eval 'out_but_unfed && [ "$(git_tries fetch):$(git_tries push)" = 5:2 ] && grep -q "^ERROR: .*update\.json" "$D/log"'
+seen nopushes
+check "update.json, every push refused: a pause between each try and the next" \
+    eval '[ "$RC" != 0 ] && [ "$(git_tries push)" = 5 ] && pause_between_tries'
+seen movednofetch
+check "update.json, main moved and the next fetch fails: on the new tip of main, the commit in between kept" \
+    eval 'went_well 5 && [ "$(main_commits)" = 3 ] && forge_main cat-file -e main:foreign.txt'
+seen landednofetch
+check "update.json, the push landed with its reply lost and the next fetch fails: seen as done, one commit" \
+    eval 'went_well 5 && [ "$(git_tries push):$(main_commits)" = 1:2 ]'
+# update.json, module.prop and the file of release_files in one commit on main
+all_files_in_one_commit() {
+    [ "$(main_commits)" = 2 ] && synced v1.0-ci3 && [ "$(forge_main show main:extra.txt)" = "v1.0-ci3 5" ] &&
+        [ "$(forge_main diff-tree -r --name-only --no-commit-id main | tr '\n' ' ')" = ".forgejo/update.json extra.txt module.prop " ]
+}
+seen morefiles
+check "update.json, a fetch fails and then a push: module.prop and the files of the project come with it in one commit" \
+    eval 'went_well 5 && all_files_in_one_commit'
+seen fifthpush
+check "update.json, only the last of the five pushes gets through: on main with all files in one commit" \
+    eval 'went_well 5 && [ "$(git_tries push)" = 5 ] && all_files_in_one_commit'
+
+# The last look at update.json and the public downloads keep their own tries
+seen fourold
+check "public update.json is still the old one for four looks: the fifth counts" \
+    eval 'went_well 5 && [ "$(tries feed)" = 5 ]'
+seen fiveold
+check "public update.json is still the old one at the fifth look: an error that names both versions, nothing deleted" \
+    eval '[ "$RC" != 0 ] && [ "$(tries feed):$(tries delete)" = 5:0 ] && grep -qF "answers versionCode '"'1'"', expected 5" "$D/log"'
+seen awayfeed
+check "forge away for some seconds at the last look at update.json: released" went_well 5
+seen awayanon
+check "forge away for a quarter of a minute at the public download: released" went_well 5
+
+# A run without failures, and what no run may do
+seen nofaults
+check "release without failures: no pause, every question and every request once" \
+    eval 'went_well 5 && [ "$(waited)" = 0 ] && [ "$(git_tries fetch):$(git_tries push)" = 1:1 ] && [ -z "$(cut -f3 "$D/state/tries.tsv" | sort | uniq -d)" ]'
+seen ended
+check "release ended by a signal: the folder with the token and the answers is removed" \
+    eval '[ -f "$D/state/signalled" ] && [ "$RC" != lost ] && header_file_0600_and_gone "$D" && [ -z "$(ls -A "$D/tmp")" ]'
+# in_all <check>: it holds for every case of this block
+in_all() {
+    local c n=0
+    for c in $LATER_CASES; do
+        seen "$c"
+        n=$((n + 1))
+        eval "$1" || { echo "     not in: $c"; return 1; }
+    done
+    [ "$n" -gt 0 ]
+}
+check "releases with failures: every draft request, upload, publish and delete sent once" in_all writes_once
+check "releases with failures: the token in no argv and no output" \
+    in_all 'no_token_in_argv "$D" && ! grep -qF "$TOKEN" "$D/log" && [ ! -e "$D/state/token-env" ]'
+check "releases with failures: every curl call has time limits, every API call gets the token from a file" \
+    in_all 'all_calls_time_limited "$D" && api_auth_from_file "$D"'
+check "releases with failures: no temporary file and no answer of the forge left" \
+    in_all 'header_file_0600_and_gone "$D" && [ -z "$(ls -A "$D/tmp")" ] && ! grep -rqs answer-of-the-forge "$D/run"'

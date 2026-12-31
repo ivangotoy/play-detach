@@ -150,7 +150,9 @@ hold() { printf 'echo $$ >"$1.reached"; i=0; while [ -e "$1.wait" ] && [ $i -lt 
 } >"$STUBS/rmdir"
 # mkdir that, once the installer's staging folder is made, moves it to
 # PD_TEST_MKDIR_TO and leaves a link to it, as a racing owner of the folder could
-REAL_MKDIR=$(command -v mkdir)
+# (the mkdir of uutils, in the image of the release, tells two at the same
+# moment that they made the folder: no lock holds with it, GNU's lies beside it)
+REAL_MKDIR=$(command -v gnumkdir || command -v mkdir)
 cat >"$STUBS/mkdir" <<EOF
 #!/bin/sh
 if [ -n "\$PD_TEST_MKDIR_TO" ]; then

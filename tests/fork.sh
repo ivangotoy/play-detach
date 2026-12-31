@@ -3530,3 +3530,505 @@ while read -r p n; do
     check "$n" [ $? = 0 ]
 done <"$SD/cases"
 "$REAL_RM" -rf "$SD"
+
+# ---------------------------------------------------------------------------
+# Three things a file or a name can bring along:
+#   - a backup that was saved while the folder Play-Detach was missing lies in
+#     Download; restore without a file names it once the folder is there again
+#   - a file saved on a PC can start with the UTF-8 byte order mark (the bytes
+#     EF BB BF); it is read as if the mark was not there
+#   - a name with a dot at its end is no package name; one that is on the list
+#     or in a backup already (earlier versions took it) stays manageable
+# ---------------------------------------------------------------------------
+
+mark_=$(printf '\357\273\277')
+# the output of play-detach list, to the byte
+now_listed() { [ "$(PATH="$STUBS:$PATH" PD_BB=1 "$SH" "$ROOT/module/play-detach" list 2>&1)" = "$1" ]; }
+# exit 1, an error on stderr, nothing on stdout, the list as it was
+refused_kept() { rc_is 1 && err_has "Error: " && [ ! -s "$C/out" ] && as_edited; }
+AB2="com.example.a
+com.example.b"
+
+# --- a backup in Download ---
+
+# dl_phone: a phone whose list has one app, with no backup anywhere
+dl_phone() {
+    fresh
+    hand_list 'com.example.own\n'
+    PDF=$PD_STORAGE/Play-Detach/play-detach-backup.txt
+    PDA=$PD_STORAGE/Play-Detach/play-detach-auto.txt
+    DLF=$PD_STORAGE/Download/play-detach-backup.txt
+    DLA=$PD_STORAGE/Download/play-detach-auto.txt
+}
+dl_save() { # dl_save <file> <name>...
+    dl_f=$1
+    shift
+    { bk_line $# && echo && printf '%s\n' "$@"; } >"$dl_f"
+}
+# the error names this file and the command that restores it
+dl_named() { err_has "$1" && err_has "play-detach restore $1"; }
+dl_plain() { [ "$(cat "$C/err")" = "Error: backup not found: $1" ]; }
+
+dl_phone
+rmdir "$PD_STORAGE/Play-Detach"
+pd add com.example.a
+pd backup
+pd clear
+"$REAL_RM" -f "$DLA"
+install_module
+cp "$PD_DATA_DIR/detach.list" "$C/as-edited"
+pd restore
+rc=$?
+check "restore without a file, the backup was saved while Play-Detach was missing and an update made the folder again: the error names it and how to restore it" \
+    all '[ -d "$PD_STORAGE/Play-Detach" ]' refused_kept 'dl_named "$DLF"'
+dl_phone
+dl_save "$DLF" com.example.a com.example.b
+pd restore
+rc=$?
+check "restore without a file, the only backup lies in Download: the error names it and how to restore it" all 'rc_is 1' 'dl_named "$DLF"'
+check "restore without a file, the only backup lies in Download: it is not restored on its own" refused_kept
+pd restore "$DLF"
+rc=$?
+check "restore of the backup in Download by its name: restored" all 'rc_is 0' 'now_listed "$AB2"'
+dl_phone
+dl_save "$DLA" com.example.a
+pd restore
+rc=$?
+check "restore without a file, only an automatic backup in Download: the error names it and how to restore it" \
+    all refused_kept 'dl_named "$DLA"'
+dl_phone
+dl_save "$DLF" com.example.a
+dl_save "$DLA" com.example.b
+pd restore
+rc=$?
+check "restore without a file, both backups in Download: the error names one of them and how to restore it" \
+    all refused_kept 'dl_named "$DLF" || dl_named "$DLA"'
+
+dl_phone
+dl_save "$DLF" com.example.a
+dl_save "$PDA" com.example.b
+pd restore
+rc=$?
+check "restore without a file, a backup in Download and the automatic one in Play-Detach: the error names one of them and how to restore it" \
+    all refused_kept 'dl_named "$DLF" || dl_named "$PDA"'
+dl_phone
+dl_save "$PDA" com.example.a
+dl_save "$DLA" com.example.b
+pd restore
+rc=$?
+check "restore without a file, an automatic backup in both folders: the one in Play-Detach is named" all refused_kept 'dl_named "$PDA"'
+dl_phone
+dl_save "$PDF" com.example.a com.example.b
+dl_save "$DLF" com.example.x
+dl_save "$DLA" com.example.y
+pd restore
+rc=$?
+check "restore without a file, a backup in Play-Detach and others in Download: the first one is restored without a word about the others" \
+    all 'rc_is 0' 'now_listed "$AB2"' 'out_is "Restored 2 package(s) from $PDF"' '[ ! -s "$C/err" ]'
+for e in "empty=" "cut off=# Play Detach backup, 2001"; do
+    dl_phone
+    printf '%s' "${e#*=}" >"$PDF"
+    dl_save "$DLF" com.example.x
+    pd restore
+    rc=$?
+    check "restore without a file, the backup in Play-Detach is ${e%%=*}, one is in Download: refused, nothing restored" refused_kept
+done
+dl_phone
+dl_save "$DLF" com.example.x
+for f in "$PDF" "$C/missing.txt"; do
+    pd restore "$f"
+    rc=$?
+    check "restore of a missing file by its name (${f##*/}), a backup is in Download: only the file asked for is named" \
+        all refused_kept 'dl_plain "$f"'
+done
+dl_phone
+mkdir "$DLF" "$DLA"
+pd restore
+rc=$?
+check "restore without a file, folders with the names of the backups in Download: the plain error" all refused_kept 'dl_plain "$PDF"'
+# without a usable Play-Detach, Download is the folder of the backups
+for e in missing "a link"; do
+    dl_phone
+    rmdir "$PD_STORAGE/Play-Detach"
+    if [ "$e" = "a link" ]; then
+        mkdir "$C/elsewhere"
+        dl_save "$C/elsewhere/play-detach-backup.txt" com.example.x
+        ln -s "$C/elsewhere" "$PD_STORAGE/Play-Detach"
+    fi
+    pd restore
+    rc=$?
+    check "restore without a file, Play-Detach is $e, no backup in Download: the plain error" all refused_kept 'dl_plain "$DLF"'
+    dl_save "$DLA" com.example.b
+    pd restore
+    rc=$?
+    check "restore without a file, Play-Detach is $e, the automatic backup is in Download: it is named" all refused_kept 'dl_named "$DLA"'
+    dl_save "$DLF" com.example.a com.example.b
+    pd restore
+    rc=$?
+    check "restore without a file, Play-Detach is $e, a backup is in Download: restored" \
+        all 'rc_is 0' 'now_listed "$AB2"' 'out_is "Restored 2 package(s) from $DLF"' '[ ! -s "$C/err" ]'
+done
+
+# --- a byte order mark at the start of a file ---
+
+fresh
+hand_list 'com.example.own\n'
+F=$PD_STORAGE/Download/pc.txt
+# marked <text>: $F with the mark in front of the text (printf %b)
+marked() { printf '%s%b' "$mark_" "$1" >"$F"; }
+# mark_restored <what> <list wanted> [warned]: as bk_restored, quiet
+mark_restored() {
+    bk_restored "a file with a byte order mark, $1" "$F" "$2" "${3-quiet}"
+}
+{ printf '%s' "$mark_" && bk_line 2 && printf '\r\ncom.example.a\r\ncom.example.b\r\n'; } >"$F"
+mark_restored "a backup saved on a PC with CR line ends" "$AB2"
+hand_list 'com.example.own\n'
+{ printf '%s' "$mark_" && bk_line 2 && printf '\n%s\n' "$AB2"; } >"$F"
+(
+    LC_ALL=C.UTF-8
+    export LC_ALL
+    pd restore "$F"
+)
+check "restore of a file with a byte order mark, in a UTF-8 locale" now_listed "$AB2"
+hand_list 'com.example.own\n'
+marked 'com.example.a\ncom.example.b\n'
+mark_restored "a name on its first line" "$AB2"
+hand_list 'com.example.own\n'
+marked '\r\ncom.example.a\r\ncom.example.b'
+mark_restored "its first line empty" "$AB2"
+marked com.example.a
+mark_restored "a single name without a line end" com.example.a
+{ printf '%s' "$mark_" && bk_line 2048 && echo && bk_names 2048; } >"$F"
+mark_restored "as many apps as the list can hold" "$(bk_names 2048)"
+{ printf '%s' "$mark_" && many_bytes && printf 'com.example.z%050d\n' 0; } >"$F"
+mark_restored "names of 65536 bytes" "$(many_bytes && printf 'com.example.z%050d' 0)"
+hand_list 'com.example.own\n'
+NAME255=com.example.$(printf '%0243d' 0)
+marked "$NAME255\\n"
+mark_restored "a name of 255 characters on its first line" "$NAME255"
+{ printf '%s' "$mark_" && bk_line 12 && echo && bk_names 11; } >"$F"
+mark_restored "a backup with one line taken out" "$(bk_names 11)" warned
+check "restore of a file with a byte order mark, a backup with one line taken out: a warning names both numbers" bk_warned 12 11
+
+for e in "a comment=# my apps\\n" "a name=" "an empty line=\\r\\n"; do
+    fresh
+    F=$PD_STORAGE/Download/pc.txt
+    hand_list 'com.example.own\n'
+    marked "${e#*=}com.example.a\\ncom.example.b\\n"
+    pd import "$F"
+    rc=$?
+    check "import of a file with a byte order mark before ${e%%=*}: every name on the list" \
+        all 'rc_is 0' 'out_is "Imported 2 package(s)"' '[ ! -s "$C/err" ]' 'now_listed "$AB2
+com.example.own"'
+done
+fresh
+printf '%scom.example.a\r\ncom.example.b\r\n' "$mark_" >"$C/detach.txt"
+install_module
+check "install with a detach.txt that starts with a byte order mark: its apps are detached" now_listed "$AB2"
+
+# Still refused, and nothing changes
+fresh
+F=$PD_STORAGE/Download/pc.txt
+hand_list 'com.example.own\n'
+mark_refused() { # mark_refused <what>: $F, by restore and by import
+    for mark_c in restore import; do
+        hand_list 'com.example.own\n'
+        pd "$mark_c" "$F"
+        rc=$?
+        check "$mark_c of $1: exit 1 with an error, nothing changed" refused_kept
+    done
+}
+marked ''
+mark_refused "a file with only a byte order mark"
+marked 'com.example.a\ncom example.b\n'
+mark_refused "a file with a byte order mark and an invalid name"
+marked "${NAME255}0\\n"
+mark_refused "a file with a byte order mark before a name of 256 characters"
+printf 'com.example.a\n%scom.example.b\n' "$mark_" >"$F"
+mark_refused "a file with the three bytes at the start of its second line"
+printf 'com.example.%sa\n' "$mark_" >"$F"
+mark_refused "a file with the three bytes inside a name"
+printf 'com.example.a%s\n' "$mark_" >"$F"
+mark_refused "a file with the three bytes after a name"
+printf '\357\273com.example.a\n' >"$F"
+mark_refused "a file with only the first two of the three bytes"
+printf '\377\376c\000o\000m\000.\000a\000\r\000\n\000' >"$F"
+mark_refused "a UTF-16 file (little endian)"
+printf '\376\377\000c\000o\000m\000.\000a\000\r\000\n' >"$F"
+mark_refused "a UTF-16 file (big endian)"
+# (import takes the names a cut off file holds, restore does not)
+for e in "inside a name=, 4 package(s)\\ncom.example.a\\ncom.exa" "inside its first line=, 4 pack" "inside the date="; do
+    hand_list 'com.example.own\n'
+    marked "# Play Detach backup, 2001-02-03 04:05${e#*=}"
+    pd restore "$F"
+    rc=$?
+    check "restore of a backup with a byte order mark, cut off ${e%%=*}: exit 1 with an error, nothing changed" refused_kept
+done
+{ printf '%s' "$mark_" && bk_names 2049; } >"$F"
+mark_refused "a file with a byte order mark and one app too many"
+# A helper that fails must not lose names or let half a file in
+{ printf '%s' "$mark_" && bk_line 2 && printf '\n%s\n' "$AB2"; } >"$F"
+mark_whole() {
+    for h in tr sed cat head tail cut dd od awk; do
+        failing "mark-$h" "$h"
+        hand_list 'com.example.own\n'
+        PATH="$STUBS/mark-$h:$PATH" pd restore "$F"
+        rc=$?
+        if rc_is 0; then now_listed "$AB2"; else as_edited; fi || { echo "     $h fails: exit $rc"; return 1; }
+    done
+}
+check "restore of a file with a byte order mark while a helper command fails: all of it or nothing" mark_whole
+# Ended while it holds the list (the new one can be written already)
+hand_list 'com.example.own\n'
+pd_held "$C/h" restore "$F"
+{
+    kill -TERM "$held"
+    "$REAL_RM" -f "$C/h.wait"
+    wait "$held"
+} 2>/dev/null
+rc=$?
+check "restore of a file with a byte order mark, ended by a signal: the old or the new list, no lock or temporary file left" \
+    all 'not rc_is 0' 'as_edited || now_listed "$AB2"' no_leftovers
+pd restore "$F"
+rc=$?
+check "restore of a file with a byte order mark after one that was ended: restored" all 'rc_is 0' 'now_listed "$AB2"'
+
+# detach.list edited on a PC
+mark_list() {
+    fresh
+    printf '%s%b' "$mark_" "$1" >"$PD_DATA_DIR/detach.list"
+}
+mark_list '# my apps\r\ncom.example.a\r\ncom.example.b\r\n'
+pd list
+rc=$?
+check "list, a detach.list with a byte order mark before a comment: the names only" all 'rc_is 0' 'out_is "$AB2"'
+PD_PROC=$C/noproc pd status
+check "status, a detach.list with a byte order mark before a comment: the names are counted" grep -qx detached=2 "$C/out"
+mark_list ''
+pd list
+rc=$?
+check "list, a detach.list with only a byte order mark: nothing" all 'rc_is 0' '[ ! -s "$C/out" ]'
+mark_list 'com.example.a\ncom.example.b\n'
+pd list
+rc=$?
+check "list, a detach.list with a byte order mark before a name: the names only" all 'rc_is 0' 'out_is "$AB2"'
+pd backup "$C/saved.txt"
+check "backup of a detach.list with a byte order mark: the names only" \
+    sh -c '[ "$(grep -v "^#" "$1")" = "$2" ]' sh "$C/saved.txt" "$AB2"
+pd add com.example.a com.example.c
+rc=$?
+check "add to a detach.list with a byte order mark: the first name is already detached, the new one is added" \
+    all 'rc_is 0' 'out_is "Already detached: com.example.a
+Detached: com.example.c"' 'now_listed "$AB2
+com.example.c"'
+check "add to a detach.list with a byte order mark: the history names the new app only" history_is "detach user com.example.c"
+mark_list 'com.example.a\ncom.example.b\n'
+pd remove com.example.a
+rc=$?
+check "remove of the first name of a detach.list with a byte order mark: taken off, in the history" \
+    all 'rc_is 0' 'out_is "Re-attached: com.example.a"' 'now_listed com.example.b' 'history_is "reattach user com.example.a"'
+mark_list 'com.example.a\ncom.example.b\n'
+pd clear
+check "clear of a detach.list with a byte order mark: the history has the names" history_is "reattach user com.example.a
+reattach user com.example.b"
+mark_list 'com.example.a\n'
+pd_held "$C/h" add com.example.b
+PATH="$STUBS:$PATH" PD_BB=1 "$SH" "$ROOT/module/play-detach" add com.example.c >/dev/null 2>&1 &
+second=$!
+"$REAL_RM" -f "$C/h.wait"
+wait "$held"
+wait "$second"
+check "two adds in the same moment to a detach.list with a byte order mark: every name on it" now_listed "$AB2
+com.example.c"
+fresh
+ad_apps com.example.a
+pd autodetach on
+ad_apps com.example.b
+pd scan
+printf '%scom.example.a\n' "$mark_" >"$PD_DATA_DIR/detach.list"
+ad_apps com.example.a com.example.b
+pd scan
+rc=$?
+check "scan, the first app of a detach.list with a byte order mark installed again: still detached" \
+    all 'rc_is 0' 'out_has "Still detached: com.example.a"' 'now_listed com.example.a'
+
+# The skip file edited on a PC
+mark_skip() {
+    fresh
+    printf '%scom.example.shop\ncom.example.tool\n' "$mark_" >"$PD_DATA_DIR/auto-skip"
+}
+SHOPS="com.example.shop
+com.example.tool"
+mark_skip
+pd autoskip list
+rc=$?
+check "autoskip list, a file with a byte order mark: the installers only" all 'rc_is 0' 'out_is "$SHOPS"'
+pd autoskip add com.example.last
+rc=$?
+check "autoskip add to a file with a byte order mark: every installer once" all 'rc_is 0' 'out_is "com.example.last
+$SHOPS"'
+mark_skip
+pd autoskip remove com.example.shop
+rc=$?
+check "autoskip remove of the first installer of a file with a byte order mark: taken off" all 'rc_is 0' 'out_is com.example.tool'
+mark_skip
+ad_apps com.example.a
+pd autodetach on
+printf 'package:%s  installer=%s\n' com.example.a com.google.android.packageinstaller com.example.b com.example.shop \
+    com.example.c com.google.android.packageinstaller >"$PD_TEST_PM"
+pd scan
+rc=$?
+check "scan, a skip file with a byte order mark: an app of its first installer is not detached, another new one is" \
+    all 'rc_is 0' 'now_listed com.example.c'
+
+# The same file saved on Windows: CR line ends too
+win_skip() {
+    fresh
+    printf '%scom.example.shop\r\ncom.example.tool\r\n' "$mark_" >"$PD_DATA_DIR/auto-skip"
+}
+win_skip
+pd autoskip list
+rc=$?
+check "autoskip list, a file with CR line ends: the installers only" all 'rc_is 0' 'out_is "$SHOPS"'
+pd autoskip add com.example.tool
+rc=$?
+check "autoskip add of an installer that is in a file with CR line ends: every installer once" all 'rc_is 0' 'out_is "$SHOPS"'
+win_skip
+pd autoskip remove com.example.tool
+rc=$?
+check "autoskip remove from a file with CR line ends: taken off" all 'rc_is 0' 'out_is com.example.shop'
+for x in com.example.shop com.example.tool; do
+    win_skip
+    ad_apps com.example.a
+    pd autodetach on
+    printf 'package:%s  installer=%s\n' com.example.a com.google.android.packageinstaller com.example.b "$x" \
+        com.example.c com.google.android.packageinstaller >"$PD_TEST_PM"
+    pd scan
+    rc=$?
+    check "scan, a skip file with CR line ends: an app of $x is not detached, another new one is" all 'rc_is 0' 'now_listed com.example.c'
+done
+
+# --- a name with a dot at its end ---
+
+fresh
+hand_list 'com.example.own\n'
+printf 'com.example.a\ncom.example.b.\n' >"$C/in.txt"
+# dot_refused <command and arguments>: the error names the name, nothing changes
+dot_refused() {
+    pd "$@"
+    rc=$?
+    refused_kept && err_has "invalid" && err_has "'com.example.b.'" && [ ! -e "$PD_DATA_DIR/auto-skip" ]
+}
+check "add of a name with a dot at its end: refused, nothing changed" dot_refused add com.example.b.
+hand_list 'com.example.own\n'
+check "add of a good name and one with a dot at its end: refused, nothing changed" dot_refused add com.example.a com.example.b.
+hand_list 'com.example.own\n'
+check "set to a name with a dot at its end: refused, nothing changed" dot_refused set com.example.a com.example.b.
+hand_list 'com.example.own\n'
+check "import of a file with such a name: refused, nothing changed" dot_refused import "$C/in.txt"
+check "autoskip add of a name with a dot at its end: refused, nothing changed" dot_refused autoskip add com.example.b.
+fresh
+hand_list ''
+for n in a. "${NAME255%?}."; do
+    pd add "$n"
+    rc=$?
+    check "add of a name of ${#n} characters with a dot at its end: refused" refused_kept
+    hand_list ''
+done
+
+# The move from zygisk-detach, whose list can hold such a name: the installer
+# copy of the move rows above, made again
+mkdir -p "$MV_ROOT"
+cp -R "$ROOT/module" "$MV_ROOT/module"
+for f in customize.sh play-detach; do
+    sed -e "s|/data/adb|$WORK/case/adb|g" -e "s|/data/data|$WORK/case/dd|g" "$ROOT/module/$f" >"$MV_ROOT/module/$f"
+done
+echo 'ui_print "the installer goes on"' >>"$MV_ROOT/module/customize.sh"
+printf '%s\n' com.example.keep com.example.dot. com.example.more | move_phone
+move_install
+"$REAL_RM" -rf "$MV_ROOT"
+check "move, a name with a dot at its end: the others come over" all move_ended 'move_has com.example.keep' 'move_has com.example.more'
+check "move, a name with a dot at its end: it is left out and named" all 'not move_has com.example.dot.' 'move_names com.example.dot.'
+
+# Names that are taken
+for n in android a A 1 _ com.Example_1.App2 com.example.1 "$NAME255"; do
+    fresh
+    hand_list ''
+    pd add "$n"
+    rc=$?
+    check "add of the name $(printf %.30s "$n") (${#n} characters): on the list" all 'rc_is 0' 'now_listed "$n"'
+done
+hand_list 'com.example.own\n'
+for n in "${NAME255}0" . com.example.. ; do
+    pd add "$n"
+    rc=$?
+    check "add of the name $(printf %.30s "$n") (${#n} characters): refused" refused_kept
+done
+pd remove "com example"
+rc=$?
+check "remove of a name with a space: refused" refused_kept
+
+# Such a name is on the list already
+DOT=com.example.dot.
+dot_list() {
+    fresh
+    hand_list 'com.example.dot\ncom.example.dot.\ncom.example.own\n'
+}
+dot_list
+pd list
+rc=$?
+check "list, a name with a dot at its end on it: shown" all 'rc_is 0' 'grep -qxF "$DOT" "$C/out"' 'grep -qx com.example.own "$C/out"'
+pd remove "$DOT"
+rc=$?
+check "remove of a name with a dot at its end that is on the list: only that one is taken off" \
+    all 'rc_is 0' 'out_is "Re-attached: $DOT"' 'now_listed "com.example.dot
+com.example.own"'
+dot_list
+pd remove com.example.dot
+rc=$?
+check "remove of a name, the same with a dot at its end is on the list too: the name is taken off" \
+    all 'rc_is 0' 'not grep -qx com.example.dot "$PD_DATA_DIR/detach.list"' 'grep -qx com.example.own "$PD_DATA_DIR/detach.list"'
+dot_list
+pd add com.example.new
+rc=$?
+check "add of another app, a name with a dot at its end on the list: the good names are on it" \
+    all 'rc_is 0' '[ "$(grep -vxF "$DOT" "$PD_DATA_DIR/detach.list")" = "com.example.dot
+com.example.new
+com.example.own" ]'
+dot_list
+pd set com.example.new
+rc=$?
+check "set, a name with a dot at its end on the list: replaced" all 'rc_is 0' 'now_listed com.example.new'
+dot_list
+pd clear
+rc=$?
+check "clear, a name with a dot at its end on the list: empty" all 'rc_is 0' '[ ! -s "$PD_DATA_DIR/detach.list" ]'
+dot_list
+ad_apps com.example.own
+pd autodetach on
+ad_apps com.example.own com.example.new
+pd scan
+rc=$?
+check "scan, a name with a dot at its end on the list: the new app is detached" \
+    all 'rc_is 0' 'grep -qx com.example.new "$PD_DATA_DIR/detach.list"' 'grep -qx com.example.own "$PD_DATA_DIR/detach.list"'
+fresh
+printf 'com.example.dot.\ncom.example.shop\n' >"$PD_DATA_DIR/auto-skip"
+pd autoskip remove "$DOT"
+rc=$?
+check "autoskip remove of a name with a dot at its end that is in the file: taken off" all 'rc_is 0' 'out_is com.example.shop'
+
+# A backup made by an earlier version
+F=$C/older.txt
+dot_restored() {
+    hand_list 'com.example.own\n'
+    pd restore "$F"
+    rc=$?
+    rc_is 0 && [ "$(grep -vxF "$DOT" "$PD_DATA_DIR/detach.list")" = "$AB2" ] &&
+        { grep -qxF "$DOT" "$PD_DATA_DIR/detach.list" || err_has "$DOT"; }
+}
+{ bk_line 3 && printf '\n%s\n' "$AB2" "$DOT"; } >"$F"
+check "restore of an older backup with a name with a dot at its end: the others are back, that one too or named in a warning" dot_restored
+{ bk_line 3 && printf '\n%s\n' com.example.a "$DOT" && printf com.example.b; } >"$F"
+check "restore of such a backup without a line end at its end: the others are back, that one too or named in a warning" dot_restored
+{ bk_line 3 && printf '\r\n%s\r\n%s\r\n%s\r\n' com.example.a "$DOT" com.example.b; } >"$F"
+check "restore of such a backup with CR line ends: the others are back, that one too or named in a warning" dot_restored

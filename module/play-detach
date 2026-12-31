@@ -42,6 +42,10 @@ MAX_BYTES=65536
 RESTORERS=" com.android.vending com.miui.backup org.swiftapps.swiftbackup com.machiav3lli.backup "
 MAX_AUTO=5 # more new apps than this in one scan = probably a restore, skip
 PROC=${PD_PROC:-/proc} # /proc, a fake one in the tests
+# Byte order mark a PC editor can put at the start of a file. The bytes
+# themselves: the sed of busybox and toybox knows no \xEF.
+BOM=$(printf '\357\273\277')
+CR=$(printf '\r')
 
 die() {
     echo "Error: $*" >&2
@@ -116,6 +120,13 @@ notify() {
 }
 
 valid_pkg() {
+    case "$1" in *.) return 1 ;; esac
+    listed_pkg "$1"
+}
+
+# A name that can be on the list or in a backup: earlier versions took one
+# with a dot at its end too
+listed_pkg() {
     case "$1" in
         '' | .* | *..* | *[!A-Za-z0-9._]*) return 1 ;;
     esac
@@ -129,22 +140,24 @@ check_pkgs() {
 }
 
 # Prints the lines of file $1 without CRs, blanks, comments and spaces at
-# the ends. Returns 1 when tr or sed fail: a lost read is not an empty file.
+# the ends, and without a byte order mark. Returns 1 when tr or sed fail: a
+# lost read is not an empty file.
 clean_lines() {
     { rd=$({ { tr -d '\r' <"$1" || echo tr >&3; } |
-        { sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//' -e '/^$/d' -e '/^#/d' || echo sed >&3; } >&4; } 3>&1); } 4>&1
+        { sed -e "1s/^$BOM//" -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//' -e '/^$/d' -e '/^#/d' || echo sed >&3; } >&4; } 3>&1); } 4>&1
     [ -z "$rd" ]
 }
 
 # Prints the package lines of a file (no blanks or comments) after checking
-# each whole line, so "com.a com.b" on one line is rejected.
+# each whole line, so "com.a com.b" on one line is rejected. $2 = the check
+# (valid_pkg if not given).
 read_pkg_file() {
     out=$(clean_lines "$1") || die "cannot read $1"
     old_ifs=$IFS
     IFS='
 '
     for p in $out; do
-        valid_pkg "$p" || {
+        "${2:-valid_pkg}" "$p" || {
             IFS=$old_ifs
             die "invalid package name in $1: '$p'"
         }
@@ -254,7 +267,8 @@ list_lock() {
 # the history, in one awk run. The history is cut to its last 200 lines by
 # scan (trim_history), so a change costs no extra step for that.
 log_changes() {
-    awk -v now="$(date +%s)" -v src="$1" '
+    awk -v now="$(date +%s)" -v src="$1" -v bom="$BOM" '
+        FNR == 1 { sub("^" bom, "") }
         { sub(/\r$/, ""); sub(/^[ \t]+/, ""); sub(/[ \t]+$/, "") }
         $0 == "" || /^#/ { next }
         FILENAME == ARGV[1] { old[$0] = 1; next }
@@ -769,6 +783,13 @@ user_apps() {
     [ -z "$ua" ]
 }
 
+# Prints the auto-skip list without a byte order mark and the CRs of Windows
+# line ends. Returns 1 when cat or sed fail.
+read_skip() {
+    { rd=$({ { cat "$SKIP_FILE" || echo cat >&3; } | { sed -e "1s/^$BOM//" -e "s/$CR\$//" || echo sed >&3; } >&4; } 3>&1); } 4>&1
+    [ -z "$rd" ]
+}
+
 # Finds user apps that were not there at the last scan. With auto-detach on,
 # new sideloaded apps are detached. "scan_apps snapshot" only remembers the
 # current apps (used when auto-detach is turned on, so nothing old is touched).
@@ -789,7 +810,7 @@ scan_apps() {
         # through: the next scan tries again
         extra=
         [ ! -f "$SKIP_FILE" ] || extra=$(tr '\n' ' ' <"$SKIP_FILE") || return 1
-        skip=" $RESTORERS $extra "
+        skip=" $RESTORERS ${extra#"$BOM"} "
         old_ifs=$IFS
         IFS='
 '
@@ -803,7 +824,7 @@ scan_apps() {
                 IFS=$old_ifs
                 return 1
             }
-            case "$skip" in *" $inst "*) continue ;; esac
+            case "$skip" in *" $inst "* | *" $inst$CR "*) continue ;; esac
             n=$((n + 1))
             # Removed and installed again while still on the list: it stays
             # detached, only reported
@@ -1069,7 +1090,9 @@ $p
         ;;
     remove)
         [ $# -gt 0 ] || die "no package given"
-        check_pkgs "$@"
+        for p in "$@"; do
+            listed_pkg "$p" || die "invalid package name: '$p'"
+        done
         list_lock
         current=$(read_list) || exit 1
         before=$current
@@ -1180,21 +1203,30 @@ $p
         [ $# -le 1 ] || die "use: restore [file]"
         file="${1:-$(backup_dir)/play-detach-backup.txt}"
         if [ ! -f "$file" ]; then
-            # no file given and no default backup: name the automatic one
-            auto="$(backup_dir)/$AUTO_NAME"
-            [ -n "$1" ] || [ ! -f "$auto" ] ||
-                die "backup not found: $file (automatic backup: $auto; restore it with: play-detach restore $auto)"
-            die "backup not found: $file"
+            # no file given and no default backup: name the one in Download
+            # (made while Play-Detach was missing) and the automatic one
+            hint=
+            if [ -z "$1" ]; then
+                other="$STORAGE/Download/play-detach-backup.txt"
+                [ ! -f "$other" ] || hint=" (backup in Download: $other; restore it with: play-detach restore $other)"
+                auto="$(backup_dir)/$AUTO_NAME"
+                [ -f "$auto" ] || auto="$STORAGE/Download/$AUTO_NAME"
+                [ ! -f "$auto" ] || hint="$hint (automatic backup: $auto; restore it with: play-detach restore $auto)"
+            fi
+            die "backup not found: $file$hint"
         fi
         [ -s "$file" ] || die "$file is empty (0 bytes), nothing was restored"
-        pkgs=$(read_pkg_file "$file") || exit 1
+        pkgs=$(read_pkg_file "$file" listed_pkg) || exit 1
         # The first line of a backup says how many packages it holds. A file
         # without that line is a plain list and is never checked.
         mark="# Play Detach backup, "
         said=0
         # read fails when the file has no line end at all: a part of that line
         # alone is a cut off file too, whatever number it said
-        IFS= read -r first <"$file" || case "$first" in
+        IFS= read -r first <"$file"
+        whole=$?
+        first=${first#"$BOM"}
+        [ "$whole" = 0 ] || case "$first" in
             "$mark"*) said=1 ;;
             *) case "$mark" in "$first"*) said=1 ;; esac ;;
         esac
@@ -1296,14 +1328,14 @@ $p
         case "$1" in
             add | remove)
                 [ $# = 2 ] && [ -n "$2" ] || die "use: autoskip [list|add|remove <installer>]"
-                valid_pkg "$2" || die "invalid installer name: '$2'"
+                if [ "$1" = add ]; then valid_pkg "$2"; else listed_pkg "$2"; fi || die "invalid installer name: '$2'"
                 take_lock "$DATA_DIR/skip.lock" 50 30 || die "busy, try again"
                 # a failed stage is reported on fd 3 (the next one cannot see
                 # it); grep's 1 (no line left) is a legal result. The file comes
                 # last: edited by hand, it can lack the line end at its end
                 st=$({ {
                     [ "$1" = add ] && echo "$2"
-                    [ ! -f "$SKIP_FILE" ] || cat "$SKIP_FILE" || echo read >&3
+                    [ ! -f "$SKIP_FILE" ] || read_skip || echo read >&3
                 } | { sed '/^$/d' || echo sed >&3; } | { sort -u || echo sort >&3; } |
                     { if [ "$1" = remove ]; then grep -vxF "$2"; [ $? -lt 2 ] || echo grep >&3; else cat; fi; } |
                     cat >"$SKIP_FILE.tmp.$$" || echo write >&3; } 3>&1)
@@ -1319,7 +1351,7 @@ $p
                 ;;
             '' | list)
                 [ $# -le 1 ] || die "use: autoskip [list|add|remove <installer>]"
-                [ ! -f "$SKIP_FILE" ] || cat "$SKIP_FILE" 2>/dev/null || die "cannot read $SKIP_FILE"
+                [ ! -f "$SKIP_FILE" ] || read_skip 2>/dev/null || die "cannot read $SKIP_FILE"
                 ;;
             *) die "use: autoskip [list|add|remove <installer>]" ;;
         esac

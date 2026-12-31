@@ -156,7 +156,7 @@ if [ -d "$OLD" ]; then
             true >"$old_list.ok"
             while read -r l; do
                 case "$l" in
-                    '' | .* | *..* | *[!A-Za-z0-9._]*) ui_print "  $(m "Left out, not a package name: $l" "Пропущено, это не имя пакета: $l" "已跳过，不是有效的包名：$l")" ;;
+                    '' | .* | *. | *..* | *[!A-Za-z0-9._]*) ui_print "  $(m "Left out, not a package name: $l" "Пропущено, это не имя пакета: $l" "已跳过，不是有效的包名：$l")" ;;
                     *) echo "$l" >>"$old_list.ok" || old_ok= ;;
                 esac
             done <"$old_list"

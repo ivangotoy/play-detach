@@ -28,6 +28,11 @@
 - WebUI: a switch keeps its new state when the app list is drawn again while the change is saved
 - WebUI: a change of the list from the command line shows up also when the number of detached apps stays the same
 - An old release run that is started again after a newer release stops instead of offering older code as an update
+- `restore` without a file names a backup that lies in Download because the folder Play-Detach was missing when it was made
+- List files, backups and the skip list that a PC editor saved with a byte order mark are read as they are meant
+- A package name with a dot at its end is refused; `remove` still takes one off the list, and older backups that hold one can still be restored
+- WebUI: the save window also warns when a backup with the same name in another case would be replaced
+- A release run gets over a forge that does not answer for a moment, and tries update.json again when a fetch fails
 
 ### Fork changes after v1.5.3-ci23
 
