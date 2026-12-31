@@ -194,8 +194,9 @@ esac
 # The faults of the case, one line each in $S/faults: <what> <kind> <amount>, the first line for
 # <what> that is not used up counts. Kinds: a status (the next <amount> tries get it), cut (their
 # answer ends half way), old (they get an update.json of an earlier release),
-# emptylist (a client error whose text is an empty list), refused and reset
-# (from this try on the forge is away for everybody, <amount> seconds or "ever"), ended (the script
+# emptylist (a client error whose text is an empty list), refused, reset and silent
+# (from this try on the forge is away for everybody, <amount> seconds or "ever"; silent: its host
+# is down, each try ends after the 30 s of --connect-timeout), ended (the script
 # under test gets a signal, as when a job is cancelled).
 away() {
     local until how
@@ -203,6 +204,7 @@ away() {
     read -r until how <"$S/away"
     [ "$until" = ever ] || [ "$(clock)" -lt "$until" ] || return 1
     if [ "$how" = reset ]; then broken 56 "Recv failure: Connection reset by peer"
+    elif [ "$how" = silent ]; then sleep 30; broken 28 "Connection timed out after 30000 milliseconds"
     else broken 7 "Failed to connect to ${SERVER_URL##*/} port 443 after 0 ms: Could not connect to server"; fi
 }
 one_try() {
@@ -221,7 +223,7 @@ one_try() {
             kill -TERM "$(cat "$S/pid")" && : >"$S/signalled"
             serve
             return ;;
-        refused | reset)
+        refused | reset | silent)
             sed -i "${n}d" "$S/faults"
             [ "$f_n" = ever ] || f_n=$(($(clock) + f_n * 1000))
             echo "$f_n $kind" >"$S/away"
@@ -1419,6 +1421,7 @@ FAULTS="state:refused:4" later awaystate v1.0 back
 FAULTS="asset:reset:4 back:reset:4" later cutoffbefore v1.0
 FAULTS="tag:reset:4" later cutoffafter v1.0
 FAULTS="tag:refused:2 tag:502:1" later comesback v1.0
+FAULTS="tag:silent:75" later silentafter v1.0
 FAULTS="tag:refused:ever" later goneafter v1.0
 FAULTS="list:refused:ever" later gonebefore v1.0
 if [ -n "$HAVE_KEY" ]; then
@@ -1510,6 +1513,8 @@ seen cutoffafter
 check "connections reset for some seconds after the publish: released, update.json names the release" went_well 5
 seen comesback
 check "forge away, then a server error, then well again after the publish: released" went_well 5
+seen silentafter
+check "host of the forge down for 75 seconds after the publish: released, update.json names the release" went_well 5
 seen goneafter
 check "forge away for good after the publish: asked again with pauses, given up in time with an error" \
     eval 'out_but_unfed && gave_up_in_time tag'
