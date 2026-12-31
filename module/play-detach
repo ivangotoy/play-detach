@@ -829,11 +829,15 @@ scan_store() {
         mv -f "$STORE_FILE.tmp.$$" "$STORE_FILE" || rm -f "$STORE_FILE.tmp.$$"
 }
 
-# Prints "package installer" for every user app. Returns 1 when pm or sed
-# fail: a cut listing would make the missing apps look new at the next scan.
+# Prints "package installer id" for every user app, without the id when pm
+# says none. The id is the last five digits of the uid, the same for every user
+# (Android 13 and later print the uids of all users, with commas). Returns 1
+# when pm or sed fail: a cut listing would make the missing apps look new at
+# the next scan.
 user_apps() {
-    { ua=$({ { pm list packages -3 -i 2>/dev/null || echo pm >&3; } |
-        { sed -n 's/^package:\([^[:space:]]*\)[[:space:]]*installer=\([^[:space:]]*\).*/\1 \2/p' || echo sed >&3; } >&4; } 3>&1); } 4>&1
+    { ua=$({ { pm list packages -3 -i -U 2>/dev/null || echo pm >&3; } |
+        { sed -n -e 's/^package:\([^[:space:]]*\)[[:space:]]*installer=\([^[:space:]]*\)/=\1 \2/' \
+            -e 's/ uid:[0-9]*\([0-9]\{5\}\).*/ \1/' -e 's/^=\([^ ]* [^ ]*\( [0-9]\{5\}\)*\).*/\1/p' || echo sed >&3; } >&4; } 3>&1); } 4>&1
     [ -z "$ua" ]
 }
 
@@ -844,9 +848,23 @@ read_skip() {
     [ -z "$rd" ]
 }
 
+# same_id <package> <id>: false when seen.list ($known) has another id for the
+# app (five digits, or it is cut off): an update keeps the id, an app that was
+# removed and installed again gets a new one.
+same_id() {
+    case "$known" in
+        *"
+$1 $2"*) return 0 ;;
+        *"
+$1 "[0-9][0-9][0-9][0-9][0-9]*) return 1 ;;
+    esac
+}
+
 # Finds user apps that were not there at the last scan. With auto-detach on,
 # new sideloaded apps are detached. "scan_apps snapshot" only remembers the
 # current apps (used when auto-detach is turned on, so nothing old is touched).
+# seen.list has a line with the name of each app and a second one with its id:
+# "<package> <id>", or "<package> <id or -> away" while its SD card is away.
 scan_apps() {
     # pm failed or the package manager is not ready: nothing is done, the
     # next scan tries again
@@ -855,6 +873,9 @@ scan_apps() {
     # cannot be written (full /data) it prints nothing, so every app would
     # look new or removed. Nothing is done then.
     lines_of "$cur" >/dev/null || return 1
+    known=
+    [ ! -f "$SEEN" ] || known="
+$(cat "$SEEN")" || [ "$1" = snapshot ] || return 1
     found=
     kept=
     n=0
@@ -871,9 +892,12 @@ scan_apps() {
         for line in $cur; do
             pkg=${line%% *}
             inst=${line#* }
+            id=
+            case "$inst" in *" "*) id=${inst#* } inst=${inst% *} ;; esac
             valid_pkg "$pkg" || continue
-            grep -qxF "$pkg" "$SEEN" && continue
-            # 1 = not seen; an error must not make every app look new
+            grep -qxF "$pkg" "$SEEN" && same_id "$pkg" "$id" && continue
+            # 1 = not seen, or installed again; an error must not make every
+            # app look new
             [ $? = 1 ] || {
                 IFS=$old_ifs
                 return 1
@@ -893,26 +917,30 @@ scan_apps() {
 
     # A seen app that pm does not list now was removed, or it is on an adopted
     # SD card that is away: the system still knows its volume then. It stays
-    # in seen.list, or it would look new when the card is back. When the dump
-    # is empty or cut off, all of them stay.
+    # in seen.list with its id, or it would look new when the card is back. When
+    # the dump is empty or cut off, all of them stay.
     away=
-    gone=$(while read -r p; do
+    gone=$(while read -r p id _; do
         case "
 $cur" in *"
-$p "*) ;; *) echo "$p" ;; esac
+$p "*) continue ;; esac
+        # a name alone is skipped when its second line comes too
+        [ -n "$id" ] || case "$known" in *"
+$p "[0-9-]*) continue ;; esac
+        echo "$p - ${id:--} away"
     done 2>/dev/null <"$SEEN")
     if [ -n "$gone" ]; then
         # shellcheck disable=SC2086 # one line: not every awk takes a newline in -v
         away=$(dumpsys package packages 2>/dev/null | awk -v gone="$(echo $gone)" '
-            BEGIN { n = split(gone, g, " "); for (i = 1; i <= n; i++) want[g[i]] = 1 }
+            BEGIN { n = split(gone, g, " "); for (i = 1; i <= n; i += 4) want[g[i]] = g[i] " - " g[i + 2] " away" }
             /^ *Package \[/ { p = substr($2, 2, length($2) - 2) }
-            /^ *volumeUuid=/ { if (p in want) print p }
+            /^ *volumeUuid=/ { if (p in want) print want[p] }
             /^\*\*\* SERVICE .* DUMP TIMEOUT/ { cut = 1 }
             END { exit (!NR || cut) }') || away=$gone
     fi
 
-    # Apps that were removed leave the automatic detach log. $cur has one
-    # "<package> <installer>" line per app: matched in the shell, so no
+    # Apps that were removed leave the automatic detach log. $cur and $away
+    # have one "<package> ..." line per app: matched in the shell, so no
     # failed command can make an installed app look removed.
     if [ -s "$AUTO_LOG" ] && [ -f "$SEEN" ]; then
         keep=$(while read -r ts what; do
@@ -922,9 +950,7 @@ $p "*) ;; *) echo "$p" ;; esac
 $cur
 $away
 " in *"
-$what "* | *"
-$what
-"*) echo "$ts $what" ;; esac ;;
+$what "*) echo "$ts $what" ;; esac ;;
             esac
         done <"$AUTO_LOG")
         if [ "$keep" != "$(cat "$AUTO_LOG")" ]; then
@@ -942,13 +968,14 @@ $what
     fi
 
     # Remember the current apps (seen.list), in a temporary file first.
-    # Written only when an app was installed or removed: the WebUI reads its
-    # time to see that the app list changed.
+    # Written only when an app was installed or removed, or its SD card went or
+    # came back: the WebUI reads its time to see that the app list changed.
     # A failed write (full /data) must not replace the list: nothing is
     # done until the current apps can be remembered. Every stage reports a
     # failure (a later here-document can fail too, after the check above).
-    st=$({ { { { lines_of "$cur" && lines_of "$away"; } || echo lines >&3; } | { cut -d' ' -f1 || echo cut >&3; } |
-        { sed '/^$/d' || echo sed >&3; } | sort -u || echo sort >&3; } |
+    st=$({ { for f in 1 1,3-; do
+        { { lines_of "$cur" && lines_of "$away"; } || echo lines >&3; } | { cut -d' ' -f$f || echo cut >&3; }
+    done | { sed '/^$/d' || echo sed >&3; } | sort -u || echo sort >&3; } |
         cat >"$SEEN.tmp.$$" || echo write >&3; } 3>&1)
     [ -z "$st" ] || {
         rm -f "$SEEN.tmp.$$"
