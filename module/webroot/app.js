@@ -969,11 +969,14 @@ let st = null;
 let logCache = { loaded: -1, line: "" };
 // Last status that could be read: a failed read keeps its counters
 let lastStatus = null;
+// Saved changes of the automatic detach switch: a status asked before one is older
+let adSaves = 0;
 
 // One status check: the status file written by the module, the self-check
 // result saved right after the Play Store started, the Play Store version
 // saved by the background watcher, and the last module log line as a fallback.
 async function readState() {
+  const asked = adSaves;
   const res = await exec(`${CLI} status`);
   const kv = {};
   for (const l of lines(res.stdout)) {
@@ -1025,6 +1028,8 @@ async function readState() {
   };
   // status could not be read: the counters of the last read, no self-check
   if (!s.ok && lastStatus) Object.assign(s, lastStatus, { ok: false, hook: "unknown", detached: -1, logActive: false });
+  // no status, or one asked before the switch was saved: the switch stays as it is
+  if (st && (!s.ok || asked !== adSaves)) s.autodetach = st.autodetach;
 
   // state: idle | ok | warn | error, phase: none | fail | log | notloaded | store | ok | pending
   const count = updateCounts();
@@ -1123,7 +1128,8 @@ function renderSettings() {
     })
   );
 
-  $("ad-switch").checked = st.autodetach;
+  // locked while its change is saved: st does not know that change yet
+  if (!$("ad-switch").disabled) $("ad-switch").checked = st.autodetach;
   renderSkip();
   renderHistory();
 
@@ -1276,9 +1282,13 @@ function askClear(kind) {
 // Never detached automatically anyway (same list as RESTORERS in the CLI)
 const BUILTIN_SKIP = new Set(["com.android.vending", "com.miui.backup", "org.swiftapps.swiftbackup", "com.machiav3lli.backup"]);
 let skipSet = null; // null = not read yet
+let skipSaves = 0; // saved changes of skipSet: a list asked before one is older
+const skipSaving = new Map(); // installer -> {on, input} while its change is saved
 
 async function loadSkip() {
+  const asked = skipSaves;
   const r = await exec(`${CLI} autoskip`);
+  if (asked !== skipSaves) return;
   skipSet = r.errno === 0 ? new Set(lines(r.stdout).filter((x) => PKG_RE.test(x))) : null;
 }
 
@@ -1310,7 +1320,12 @@ function renderSkip() {
     const input = document.createElement("input");
     input.type = "checkbox";
     input.setAttribute("role", "switch");
-    input.checked = skipSet.has(inst);
+    const saving = skipSaving.get(inst);
+    input.checked = saving ? saving.on : skipSet.has(inst);
+    if (saving) {
+      input.disabled = true;
+      saving.input = input;
+    }
     input.addEventListener("change", () => setSkip(inst, input));
     const track = document.createElement("span");
     track.className = "track";
@@ -1330,13 +1345,18 @@ function renderSkip() {
 async function setSkip(inst, input) {
   const on = input.checked;
   input.disabled = true;
-  const res = await exec(`${CLI} autoskip ${on ? "add" : "remove"} ${sq(inst)}`);
+  // The rows can be drawn again before the answer: renderSkip puts the new switch here
+  skipSaving.set(inst, { on, input });
+  const res = await change(`${CLI} autoskip ${on ? "add" : "remove"} ${sq(inst)}`);
+  ({ input } = skipSaving.get(inst));
+  skipSaving.delete(inst);
   input.disabled = false;
   if (res.errno !== 0) {
     input.checked = !on;
     toast(res.stderr.trim() || t("e_skip"), true);
     return;
   }
+  skipSaves++;
   skipSet = new Set(lines(res.stdout).filter((x) => PKG_RE.test(x)));
   input.checked = skipSet.has(inst);
   toast(on ? t("t_skip_on", installerName(inst)) : t("t_skip_off", installerName(inst)));
@@ -1386,6 +1406,7 @@ async function setAutoDetach(on) {
     toast(res.stderr.trim() || t("e_ad"), true);
     return;
   }
+  adSaves++;
   if (st) st.autodetach = on;
   $("status-auto").hidden = !on;
   renderSkip();
