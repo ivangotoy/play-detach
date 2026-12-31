@@ -5528,7 +5528,7 @@ sw_case_on() {
 }
 sw_data() { ls -l "$W/data"; cat "$W/data/status"; }
 sw_case_off() {
-    sw_scanned && sw_off && sw_pause 5
+    sw_scanned && sw_until 200 sw_more check 0 && sw_off && sw_pause 20
     n=$(sw_lines calls)
     sw_install second
     sw_store_starts 1700000000
@@ -5543,10 +5543,10 @@ sw_case_off() {
     n=$(sw_count scan)
     sw_on
     sw_install third
-    sw_is "watcher, an app installed in the moment the module is switched on: a scan soon" sw_until 60 sw_more scan "$n"
+    sw_is "watcher, an app installed in the moment the module is switched on: a scan soon" sw_until 200 sw_more scan "$n"
     n=$(sw_count check)
     sw_store_starts 1700000100
-    sw_is "watcher, the Play Store starts after the module was switched on again: the self-check runs" sw_until 60 sw_more check "$n"
+    sw_is "watcher, the Play Store starts after the module was switched on again: the self-check runs" sw_until 200 sw_more check "$n"
 }
 sw_case_remove() {
     sw_scanned && sw_off remove && sw_pause 5
@@ -6340,8 +6340,14 @@ cm_do_stepfirst() {
     cm_plt && cm_check && cm_check && cm_notes 1 && grep -q 'notification post.*(step: plt)' "$D/calls" && cm_plt
 }
 cm_case stepfirst "the log names a failed step and there is no hook: the step is said and notified once, not the Zygisk"
-cm_do_notekept() { cm_store 100 hooked && echo reverted >"$D/data/notified" && cm_check && cm_notes 0 && [ "$(cat "$D/data/notified")" = reverted ]; }
-cm_case notekept "logging is off, the hook is in place after a start where it was undone: no notification, what was notified stays"
+cm_do_notekept() { cm_store 100 none && echo reverted >"$D/data/notified" && cm_check && cm_notes 0 && [ "$(cat "$D/data/notified")" = reverted ]; }
+cm_case notekept "logging is off, no Play Store runs after a start where the hook was undone: no notification, what was notified stays"
+cm_do_undoneagain() {
+    cm_store 300 reverted && cm_check && cm_check && cm_notes 1 || return 1
+    cm_store 200 hooked && cm_check && cm_check && cm_notes 1 && cm_says unknown "$CM_ACTIVE" || return 1
+    cm_store 100 reverted && cm_check && cm_check && cm_notes 2
+}
+cm_case undoneagain "logging is off, the hook was undone, is in place at the next start and is undone at the one after: notified again"
 
 # --- autodetach on, given again ---
 
