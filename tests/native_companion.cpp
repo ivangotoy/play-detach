@@ -16,6 +16,7 @@
 #include <string.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
+#include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -70,6 +71,52 @@ static bool statusThere() {
     return stat(kStatusPath, &st) == 0;
 }
 
+static bool saveList(const char* path, const std::string& text, time_t when) {
+    FILE* f = fopen(path, "w");
+    if (!f) return false;
+    bool good = fputs(text.c_str(), f) >= 0;
+    good = fclose(f) == 0 && good;
+    struct timespec t[2] = {{when, 0}, {when, 0}};
+    return utimensat(AT_FDCWD, path, t, 0) == 0 && good;
+}
+
+// The list is changed after the process got its size and before it takes the
+// rest: more than the socket holds, so the companion is still sending then.
+// True when the process got the old list and the report names that one
+static bool changedWhileSent(uint32_t uid) {
+    std::string old;
+    while (old.size() < 60000) old += "com.example.app" + std::to_string(old.size()) + "\n";
+    struct stat st;
+    int sv[2], small = 4096;
+    if (!saveList(kListPath, old, 1700000000) || stat(kListPath, &st) != 0) return false;
+    if (!saveList("new", "com.example.b\n", 1700000100) || socketpair(AF_UNIX, SOCK_STREAM, 0, sv) != 0) return false;
+    setsockopt(sv[1], SOL_SOCKET, SO_SNDBUF, &small, sizeof(small));
+    fflush(stdout);
+    pid_t pid = fork();
+    if (pid == 0) {
+        close(sv[0]);
+        companionHandler(sv[1]);
+        _exit(0);
+    }
+    close(sv[1]);
+    uint32_t size = 0;
+    bool good = pid > 0 && writeAll(sv[0], &uid, sizeof(uid)) && readAll(sv[0], &size, sizeof(size)) && size == old.size();
+    good = rename("new", kListPath) == 0 && good;
+    std::string got(old.size(), '\0');
+    good = good && readAll(sv[0], &got[0], got.size()) && got == old;
+    close(sv[0]);
+    if (pid > 0) waitpid(pid, nullptr, 0);
+
+    char line[512] = {0};
+    FILE* f = fopen(kStatusPath, "r");
+    if (!f) return false;
+    good = fgets(line, sizeof(line), f) && good;
+    fclose(f);
+    line[strcspn(line, "\n")] = ' ';
+    const std::string want = " list=" + std::to_string(st.st_ino) + "." + std::to_string(st.st_mtime) + " ";
+    return good && strstr(line, want.c_str());
+}
+
 int main(int argc, char** argv) {
     if (argc < 2 || chdir(argv[1]) != 0) return 2;
     alarm(20);  // a protocol slip fails the test instead of hanging it
@@ -93,6 +140,10 @@ int main(int argc, char** argv) {
     unlink(kStatusPath);
     got = ask(me + 100000);
     check("the Play Store of another user gets the list", got == list);
+
+    unlink(kStatusPath);
+    check("the list is changed while it is sent: the report names the one that was sent", changedWhileSent(me));
+    saveList(kListPath, list, 1700000000);
 
     rmdir(kStoreData);
     unlink(kStatusPath);

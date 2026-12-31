@@ -175,8 +175,12 @@ async function main() {
     return { s, logRead: calls.some((c) => c.startsWith("logcat")) };
   };
   const now = Math.floor(Date.now() / 1000);
-  const st = (kv) => Object.entries({ loaded: now - 100, list_changed: now - 200, store_changed: 0, hook: "ok", not_loaded: 0, ...kv })
-    .map(([k, v]) => `${k}=${v}`).join("\n") + "\nzygisk=Zygisk Next 1.0\nActive: the Play Store uses the current list.\n";
+  const st = (kv) => {
+    const all = { loaded: now - 100, list_changed: now - 200, store_changed: 0, hook: "ok", not_loaded: 0, ...kv };
+    // the last start has the current list, and the Play Store was not updated since
+    const has = all.loaded > 0 && all.loaded >= all.list_changed && all.loaded >= all.store_changed;
+    return Object.entries({ list_loaded: has ? 1 : 0, ...all }).map(([k, v]) => `${k}=${v}`).join("\n") + "\nzygisk=Zygisk Next 1.0\nActive: the Play Store uses the current list.\n";
+  };
   const is = (r, stateName, phase) => r.s.state === stateName && r.s.phase === phase;
   let r = await state(st({}), 0);
   check("readState: no detached app = idle", is(r, "idle", "none"));
@@ -2078,7 +2082,7 @@ async function pageRows() {
     let works = p.answer(/play-detach status/, answerOf(1, "", ""));
     await p.wait(7000);
     works();
-    works = p.answer(/play-detach status/, answerOf(1, "loaded=0\nloaded_packages=0\nlist_changed=0\ndetached=0\nhook=unknown\nnot_loaded=0\n", "Error: cannot read /data/adb/play-detach/detach.list\n"));
+    works = p.answer(/play-detach status/, answerOf(1, "loaded=0\nloaded_packages=0\nlist_changed=0\ndetached=0\nhook=unknown\nnot_loaded=0\nlist_loaded=0\n", "Error: cannot read /data/adb/play-detach/detach.list\n"));
     await p.wait(7000);
     const line = p.$("status").dataset.state;
     works();
@@ -3958,6 +3962,176 @@ async function pageRows() {
     const status = (sent) => sent.filter((c) => /^play-detach status\b/.test(c)).length;
     return alike(["looks", status(quiet), 4], ["other commands", quiet.length - status(quiet), 0], ["looks at the cleared list", status(cleared), 4], ["readings of the list", reads(cleared), 1],
       ["for the storage", [...quiet, ...cleared].filter((c) => /\/data\/media|play-detach backup/.test(c)).length, 0]);
+  });
+
+  // --- the status when the clock is wrong or set, and after a start without a list ---
+  // The report of the library has the time since the boot, the id of the boot and the
+  // list it read (inode and time of its file) after the first two values: they stay the
+  // same when the clock is set. The status comes from the real play-detach at each look,
+  // in the folder of the rows about an update of the Play Store. The page and the command
+  // go together: no row looks at a value between the two.
+  const BOOT_ID = "/proc/sys/kernel/random/boot_id";
+  const [thisBoot, otherBoot] = [fs.readFileSync(BOOT_ID, "utf8").trim(), "6fd5a44b-35f4-4ad4-a9b9-6b9be13e1fe9"];
+  fs.mkdirSync(path.join(up, "noproc/sys/kernel/random"), { recursive: true });
+  for (const f of [BOOT_ID, "/proc/uptime"]) fs.symlinkSync(f, path.join(up, "noproc", f.replace("/proc/", "")));
+  const clockNow = () => Math.floor(Date.now() / 1000);
+  const setBin = (name, text) => fs.writeFileSync(path.join(up, "bin", name), `#!/bin/sh\n${text}\n`, { mode: 0o755 });
+  const listSaved = (sec) => fs.utimesSync(upFile("detach.list"), clockNow() + sec, clockNow() + sec);
+  // one app is detached; the Play Store is closed and was never updated
+  const repPhone = () => {
+    for (const f of fs.readdirSync(path.join(up, "data"))) fs.rmSync(upFile(f), { recursive: true });
+    fs.writeFileSync(upFile("detach.list"), `${ALPHA}\n`);
+    listSaved(-10800);
+    upDump(84100, upNow - 90000);
+    fs.writeFileSync(upFile("store"), `code=84100 name=84100.0-21 changed=0 uid=${process.getuid()}\n`); // the processes of the test are its own
+    setBin("pidof", "exit 1");
+    setBin("logcat", "exit 0");
+  };
+  const listId = () => { const s = fs.statSync(upFile("detach.list")); return `${s.ino}.${Math.floor(s.mtimeMs / 1000)}`; };
+  // the list is changed: another file is put in its place
+  const listChanged = (sec) => {
+    fs.writeFileSync(upFile("new"), `${ALPHA}\n`);
+    fs.renameSync(upFile("new"), upFile("detach.list"));
+    listSaved(sec);
+  };
+  // clock: seconds from now, ago: seconds since that start
+  const repReport = ({ clock = 0, ago = 0, boot = thisBoot } = {}) => {
+    const at = clockNow() + clock;
+    const uptime = Math.floor(Number(fs.readFileSync("/proc/uptime", "utf8").split(" ")[0])) - ago;
+    fs.writeFileSync(upFile("status"), `loaded=${at} packages=1 uptime=${uptime} boot_id=${boot} list=${listId()}\n`);
+    fs.writeFileSync(upFile("hook"), `hook=ok api=36 at=${at}\n`);
+  };
+  // a page whose looks go to that phone. look(runs, before): what it shows at its next
+  // look and at a later one: the line, its colour, and that of Status and settings. runs:
+  // a process that stands for the Play Store starts first
+  const repPage = async () => {
+    const p = await openPage({ list: [ALPHA] });
+    p.answer(LOOK, () => answerOf(0, upRun("status"), "")());
+    await openSheet(p);
+    const shown = () => [p.$("status-text").textContent, p.$("status").dataset.state, p.$("check").dataset.state].join();
+    return async (runs, before = () => {}) => {
+      const store = runs ? cp.spawn("sleep", ["60"], { stdio: "ignore" }) : null;
+      try {
+        if (store) setBin("pidof", `echo ${store.pid}`);
+        before();
+        await p.wait(3000);
+        const first = shown();
+        await p.wait(3000);
+        return first === shown() ? first : `${first}, then ${shown()}`;
+      } finally {
+        if (store) store.kill();
+        setBin("pidof", "exit 1");
+      }
+    };
+  };
+  const REP_OK = `${UP_ACTIVE},ok,ok`;
+  const REP_WAITS = "1 app detached - applies when the Play Store opens,warn,warn";
+  const REP_LOST = "Not working: Zygisk did not load the module in the Play Store,error,error";
+  await pageRow("page: the list was saved with the clock ahead, the Play Store started since: active, also at the next looks and in Status and settings", async () => {
+    const look = await repPage();
+    const seen = [];
+    for (const ahead of [3600, AHEAD]) {
+      repPhone();
+      listSaved(ahead);
+      repReport();
+      seen.push(await look(false));
+    }
+    return alike(["an hour ahead", seen[0], REP_OK], ["30 days ahead", seen[1], REP_OK]);
+  });
+  await pageRow("page: the clock comes to the time the list was saved at, the Play Store started before: still active", async () => {
+    const look = await repPage();
+    repPhone();
+    listSaved(-30);
+    repReport({ clock: -60, ago: 60 });
+    return alike(["the page", await look(false), REP_OK]);
+  });
+  await pageRow("page: a list saved with the clock ahead was in use, the Play Store runs now without the module: not working", async () => {
+    const look = await repPage();
+    repPhone();
+    listSaved(AHEAD);
+    repReport({ clock: -60, ago: 60 });
+    return alike(["the page", await look(true), REP_LOST]);
+  });
+  await pageRow("page: the list was changed in the second it was read: it applies when the Play Store opens", async () => {
+    const look = await repPage();
+    repPhone();
+    listSaved(-60);
+    const id = listId();
+    repReport({ clock: -60, ago: 60 });
+    listChanged(-60);
+    fs.utimesSync(upFile("detach.list"), Number(id.split(".")[1]), Number(id.split(".")[1]));
+    return alike(["the page", await look(false), REP_WAITS]);
+  });
+  await pageRow("page: the clock is put forward after the Play Store started: active, also when the Play Store was updated at a time between the two", async () => {
+    const look = await repPage();
+    const seen = [];
+    for (const [by, updated] of [[600, false], [1577880000, true]]) {
+      repPhone();
+      if (updated) fs.writeFileSync(upFile("store"), `code=84100 name=84100.0-21 changed=${clockNow() - by / 2}\n`);
+      seen.push(await look(true, () => repReport({ clock: -by })));
+    }
+    return alike(["the page", seen.join(" | "), [REP_OK, REP_OK].join(" | ")]);
+  });
+  await pageRow("page: a report from before a restart of the phone, its time later than the boot: not active, not working when the Play Store runs without the module", async () => {
+    const look = await repPage();
+    repPhone();
+    repReport({ clock: 3600, boot: otherBoot });
+    return alike(["closed", await look(false), REP_WAITS], ["runs", await look(true), REP_LOST]);
+  });
+  await pageRow("page: the root companion was gone at the last start of the Play Store, then a scan: not working, with the reason", async () => {
+    const look = await repPage();
+    repPhone();
+    repReport({ clock: -60, ago: 60 });
+    const good = await look(false);
+    setBin("logcat", `printf '%19s.467  root  1234  1234 %s\\n' ${clockNow() - 60} 'I PlayDetach: active in Play Store, 1 package(s) detached, API 36' ${clockNow()} 'E PlayDetach: could not read the detach list from the companion'`);
+    upRun("scan");
+    const [line, ...states] = (await look(false)).split(",");
+    return alike(["before", good, REP_OK], ["after", line.replace(/^(Not working: ).+/, "$1..."), "Not working: ..."], ["its state", states.join(), "error,error"]);
+  });
+
+  // what stays
+  await pageRow("page: the list was changed with the clock ahead, the Play Store did not start since, runs on with the old list, or runs since it was empty: it applies when it opens", async () => {
+    const look = await repPage();
+    const seen = [];
+    for (const [runs, ago] of [[false, 60], [true, 0], [true, 60]]) {
+      repPhone();
+      seen.push(await look(runs, () => {
+        repReport({ clock: -ago, ago });
+        listChanged(3600);
+      }));
+    }
+    return alike(["the page", seen.join(" | "), [REP_WAITS, REP_WAITS, REP_WAITS].join(" | ")]);
+  });
+  await pageRow("page: a minute after its last report the Play Store runs without the module, the clock right or put forward: not working", async () => {
+    const look = await repPage();
+    const seen = [];
+    for (const clock of [-60, -3660]) {
+      repPhone();
+      repReport({ clock, ago: 60 });
+      seen.push(await look(true));
+    }
+    return alike(["the page", seen.join(" | "), [REP_LOST, REP_LOST].join(" | ")]);
+  });
+  await pageRow("page: a report from before a restart of the phone, its time before the boot: it applies when the Play Store opens", async () => {
+    const look = await repPage();
+    repPhone();
+    const upSince = Number(fs.readFileSync("/proc/uptime", "utf8").split(" ")[0]);
+    repReport({ clock: -Math.ceil(upSince) - 3600, boot: otherBoot });
+    fs.utimesSync(upFile("detach.list"), 1700000000, 1700000000);
+    return alike(["the page", await look(false), REP_WAITS]);
+  });
+  await pageRow("page: the Play Store was updated after its last report, the clock right or put forward: updated, active after the next start", async () => {
+    const look = await repPage();
+    const seen = [];
+    for (const clock of [-60, -3660]) {
+      repPhone();
+      repReport({ clock, ago: 60 });
+      fs.writeFileSync(upFile("store"), `code=84100 name=84100.0-21 changed=${clockNow() - 20}\n`);
+      seen.push(await look(false));
+      repReport();
+      seen.push(await look(false));
+    }
+    return alike(["the page", seen.join(" | "), [`${UP_WAITS},warn,warn`, REP_OK, `${UP_WAITS},warn,warn`, REP_OK].join(" | ")]);
   });
 }
 

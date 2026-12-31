@@ -243,7 +243,14 @@ check "help: autoskip list is named" grep -qF 'autoskip [list|add|remove <instal
 # (cat is built into mksh: a cat on PATH cannot fail there)
 # ---------------------------------------------------------------------------
 
-status_keys() { [ "$(grep -c '^[a-z_]*=' "$C/out")" = 16 ] && grep -qx detached=0 "$C/out"; }
+status_keys() {
+    for k in loaded loaded_packages list_changed detached hook api store_version store_changed store_uid \
+        autodetach apps_changed history_changed boot store_started not_loaded zygisk; do
+        [ "$(grep -c "^$k=" "$C/out")" = 1 ] || return 1
+    done
+    # list_loaded came later
+    [ "$(grep '^[a-z_]*=' "$C/out" | grep -vc '^list_loaded=')" = 16 ] && grep -qx detached=0 "$C/out"
+}
 fresh
 rm -f "$LOGSTUB"
 pd add com.example.app
@@ -6833,3 +6840,536 @@ for bk_to in "$bk_f" "$PD_STORAGE/Download/new.txt"; do
         all 'rc_is 1' '[ ! -s "$C/out" ]' 'err_has "Error: cannot read $PD_DATA_DIR/detach.list"' \
         '[ "$(cat "$bk_f")" = "$bk_old" ]' '[ "$(ls -A "$PD_STORAGE/Download")" = b.txt ]'
 done
+
+# ---------------------------------------------------------------------------
+# What the module reports when the clock of the phone is wrong or set, and a
+# start of the Play Store in which the library got no list.
+#
+# The library writes one line at each start that has a list: loaded=<clock>
+# packages=<n> uptime=<seconds since the boot> boot_id=<of the running system>
+# list=<inode>.<time> of the list it read. An older library writes the first two
+# only. The clock can be put right after that: by the network some seconds after
+# a boot, or by years when it was lost. The time since the boot, the id of the
+# boot and the file of the list do not change with it.
+#
+# A start without a list (the root companion is gone) writes no report, only a
+# line in the log. Lines are in the log in the order they came, whatever their
+# times say, and none of them is left after a restart of the phone.
+#
+# Each case has its own folder, and all of them run at the same time. The real
+# command runs with the stand-ins of the rows above ("same moment").
+# ---------------------------------------------------------------------------
+
+RP=$WORK/reports
+mkdir -p "$RP/bin" "$RP/quiet"
+RP_CLOCK=$(command -v date)
+# (cat is built into mksh: the program is looked for in the folders of PATH)
+RP_CAT=$(IFS=:; for d in $PATH; do [ ! -x "$d/cat" ] || { echo "$d/cat"; break; }; done)
+RP_UID=$(sed -n 's/^Uid:[[:space:]]*\([0-9]*\).*/\1/p' /proc/$$/status)
+read -r RP_BOOT </proc/sys/kernel/random/boot_id
+RP_OTHER=6fd5a44b-35f4-4ad4-a9b9-6b9be13e1fe9 # the id of an earlier boot
+# the Play Store that runs is the process in the file pid; its uid is that of the test
+cat >"$RP/bin/pidof" <<'EOF2'
+#!/bin/sh
+[ -s "$CM_CASE/pid" ] || exit 1
+cat "$CM_CASE/pid"
+EOF2
+printf '#!/bin/sh\necho "    versionCode=84021 minSdk=29 targetSdk=35"\necho "    versionName=44.1.20-31"\necho "    appId=%s"\n' "$RP_UID" >"$RP/bin/dumpsys"
+# the clock is that many seconds ahead of the one of the test (file ahead)
+cat >"$RP/bin/date" <<EOF2
+#!/bin/sh
+[ "\$*" = +%s ] && [ -s "\$CM_CASE/ahead" ] || exec $RP_CLOCK "\$@"
+read -r a <"\$CM_CASE/ahead"
+echo \$((\$($RP_CLOCK +%s) + a))
+EOF2
+# with the file sets-clock the clock is put forward while the log is read
+cat >"$RP/bin/logcat" <<EOF2
+#!/bin/sh
+"$CM/bin/logcat" "\$@"
+r=\$?
+[ ! -s "\$CM_CASE/sets-clock" ] || cat "\$CM_CASE/sets-clock" >"\$CM_CASE/ahead"
+exit \$r
+EOF2
+# no notification can be posted
+for c in su cmd; do printf '#!/bin/sh\necho "%s: inaccessible or not found" >&2\nexit 127\n' "$c" >"$RP/quiet/$c"; done
+"$REAL_CHMOD" 755 "$RP/bin"/* "$RP/quiet"/*
+
+RP_CHANGED="The list changed, it applies when the Play Store opens."
+RP_NEVER="The Play Store has not loaded the list yet."
+RP_UPDATED="The Play Store was updated, the module is checked when it opens."
+RP_NOLIST="Problem: the module could not start in the Play Store (step: list)."
+RP_GOOD="active in Play Store, 1 package(s) detached, API 36"
+RP_REFUSED="connectCompanion failed"
+RP_CLOSED="could not read the detach list from the companion"
+
+# rp_case <case> <name of the row>: runs rp_do_<case> with one detached app
+rp_case() {
+    (
+        D=$RP/case-$1
+        mkdir -p "$D/data" "$D/storage/Download" "$D/storage/Play-Detach" "$D/root" "$D/store" "$D/memory/none/sys/kernel/random"
+        ln -s /proc/sys/kernel/random/boot_id "$D/memory/none/sys/kernel/random/boot_id"
+        ln -s /proc/uptime "$D/memory/none/uptime"
+        CM_PATH=$RP/bin
+        CM_PROC=
+        step=
+        : >"$D/calls"
+        cm_apps old
+        echo com.example.app >"$D/data/detach.list"
+        cm_time -7200 "$D/data/detach.list"
+        "rp_do_$1"
+        r=$?
+        rp_closed
+        exit $r
+    ) </dev/null >"$RP/$1.log" 2>&1 &
+    echo "$! $2" >>"$RP/cases"
+}
+rp_list() { cm_id "$D/data/detach.list"; }
+rp_listed() { cm_time "$1" "$D/data/detach.list"; } # rp_listed <seconds from now>: when the list was saved
+# rp_up: $up is the time since the boot, in whole seconds
+rp_up() {
+    read -r up _ </proc/uptime
+    up=${up%.*}
+}
+# rp_line <fields>: the report, and the self-check of that start (step $step,
+# ok without it, none: not made yet)
+rp_line() {
+    echo "loaded=$at packages=1${1:+ $1}" >"$D/data/status"
+    [ "$step" = none ] || echo "hook=${step:-ok} api=36 at=$at" >"$D/data/hook"
+}
+# rp_report <clock, seconds from now> [<seconds since that start> [<id of the
+# boot> [<list it read>]]]: the last start with a list
+rp_report() {
+    rp_up
+    at=$(($(date +%s) + $1))
+    rp_line "uptime=$((up - ${2:-0})) boot_id=${3:-$RP_BOOT} list=${4:-$(rp_list)}"
+}
+rp_old() { at=$(($(date +%s) + $1)) && rp_line; } # the same by an older library
+# rp_log <I|E> <time> <text> [<uid>]: a line as logcat -v epoch -v uid prints it
+rp_log() { printf '%19s.467 %5s  1234  1234 %s PlayDetach: %s\n' "$2" "${4:-root}" "$1" "$3" >>"$D/log"; }
+# the Play Store starts and runs on (a sleep stands for it); $began: when, since the boot
+rp_runs() {
+    sleep 60 &
+    echo $! >"$D/pid"
+    read -r l <"/proc/$!/stat"
+    # shellcheck disable=SC2086 # the fields of the line
+    set -- $l
+    began=$((${22} / 100))
+}
+rp_closed() {
+    [ ! -s "$D/pid" ] || kill "$(cat "$D/pid")"
+    : >"$D/pid"
+}
+rp_store() { echo "code=84021 name=44.1.20-31 changed=$(($(date +%s) + $1)) uid=$RP_UID" >"$D/data/store"; } # updated then
+# rp_says <text>: that is the last line of status, and nothing went wrong
+rp_says() {
+    cm_pd status && [ ! -s "$D/err" ] && [ "$(tail -n 1 "$D/out")" = "$1" ] || {
+        cat "$D/out" "$D/err" "$D/data/status"
+        return 1
+    }
+}
+rp_active() { rp_says "$CM_ACTIVE" && cm_out not_loaded=0 && cm_out hook=ok; }
+rp_changed() { rp_says "$RP_CHANGED" && cm_out not_loaded=0; }
+rp_unloaded() { rp_says "$BO_NOTLOADED" && cm_out not_loaded=1; }
+# neither active nor an alarm: a start of the Play Store is waited for
+rp_waits() { { rp_says "$RP_NEVER" || rp_says "$RP_CHANGED"; } && cm_out not_loaded=0; }
+
+# --- the list was saved while the clock was ahead, then the clock was put right ---
+
+rp_ahead() { rp_listed "$1" && rp_report 0 && rp_active && rp_active; }
+rp_do_aheadhour() { rp_ahead 3600; }
+rp_case aheadhour "status, the list was saved with the clock an hour ahead, the Play Store started since: active, on every call"
+rp_do_aheadmonth() { rp_ahead 2592000; }
+rp_case aheadmonth "status, the list was saved with the clock 30 days ahead, the Play Store started since: active, on every call"
+rp_do_aheadruns() { rp_listed 2592000 && rp_runs && rp_report 0 && rp_active && rp_closed && rp_active; }
+rp_case aheadruns "status, the list was saved with the clock ahead, the Play Store started since and runs, then it is closed: active"
+rp_do_aheadlater() { rp_listed -30 && rp_report -60 60 && rp_active; }
+rp_case aheadlater "status, the clock comes to the time the list was saved at, the Play Store started before: still active"
+rp_do_aheadpast() {
+    rp_listed 3600 && rp_runs && rp_report 0 || return 1
+    echo 3700 >"$D/ahead"
+    rp_active
+}
+rp_case aheadpast "status, the clock is put forward past the time the list was saved at, the Play Store runs: still active"
+rp_do_aheadlost() { rp_listed 2592000 && rp_report -60 60 && rp_runs && rp_unloaded; }
+rp_case aheadlost "status, a list saved with the clock ahead was in use, the Play Store runs now without the module: not loaded"
+rp_do_aheadlostboot() { rp_listed 2592000 && rp_report -86400 0 "$RP_OTHER" && rp_runs && rp_unloaded; }
+rp_case aheadlostboot "status, the same after a restart of the phone: not loaded"
+
+# --- the list is another one than the one that was read, whatever its time says ---
+
+# rp_samesecond <command...>: the list is saved, the Play Store starts and the
+# list is changed, all of it in one second
+rp_samesecond() {
+    echo com.example.other >"$D/in.txt"
+    rp_up
+    at=$(($(date +%s) - 60))
+    touch -d "@$at" "$D/data/detach.list"
+    rp_line "uptime=$((up - 60)) boot_id=$RP_BOOT list=$(rp_list)"
+    rp_active || return 1
+    cm_pd "$@" && touch -d "@$at" "$D/data/detach.list" && rp_changed && rp_report 0 && rp_active
+}
+rp_do_sameadd() { rp_samesecond add com.example.other; }
+rp_case sameadd "status, the list was changed, read and changed again in one second: it applies when the Play Store opens"
+rp_do_samerestore() { rp_samesecond restore "$D/in.txt"; }
+rp_case samerestore "status, a backup was restored in the second the list was read: it applies when the Play Store opens"
+rp_do_olderfile() {
+    rp_report -60 60
+    echo com.example.other >"$D/data/new"
+    cm_time -86400 "$D/data/new"
+    "$REAL_MV" -f "$D/data/new" "$D/data/detach.list"
+    rp_changed && rp_report 0 && rp_active
+}
+rp_case olderfile "status, a list with an older time was put in place: it applies when the Play Store opens, active after its start"
+
+# --- what stays: a list that was not read yet ---
+
+# rp_unread <time of the changed list>: the Play Store read the list before that
+rp_unread() { rp_report -60 60 && cm_pd add com.example.other && rp_listed "$1"; }
+rp_do_unreadclosed() { rp_unread 3600 && rp_changed && rp_unread 2592000 && rp_changed; }
+rp_case unreadclosed "status, the list was changed with the clock ahead, the Play Store did not start since: it applies when it opens"
+rp_do_unreadruns() { rp_runs && rp_report 0 && cm_pd add com.example.other && rp_listed 3600 && rp_changed; }
+rp_case unreadruns "status, the list was changed with the clock ahead, the Play Store runs on with the old one: it applies when it opens"
+rp_do_unreadempty() { rp_unread 3600 && rp_runs && rp_changed; }
+rp_case unreadempty "status, the list was changed with the clock ahead, the Play Store runs since it was empty: no alarm, it applies when it opens"
+rp_do_unreadboot() { rp_report -86400 0 "$RP_OTHER" && cm_pd add com.example.other && rp_listed 3600 && rp_waits; }
+rp_case unreadboot "status, the list was changed with the clock ahead, then the phone was restarted: the list is not in force yet"
+rp_do_unreadnever() { rp_listed 3600 && rp_says "$RP_NEVER" && cm_out not_loaded=0; }
+rp_case unreadnever "status, the list was saved with the clock ahead and no start was ever reported: not loaded yet"
+for s in -1 0 1 2; do
+    eval "rp_do_unread$((s + 1))() { rp_unread $s && rp_changed; }"
+    rp_case unread$((s + 1)) "status, the list was changed a minute after it was read, its time $s s from now: it applies when the Play Store opens"
+done
+
+# rp_waitsthen <command...>: after it the list waits for a start, then it is in use
+rp_waitsthen() {
+    rp_listed -300
+    rp_report -60 60
+    rp_active && "$@" && rp_changed && rp_report 0 && rp_active
+}
+printf 'com.example.app\ncom.example.other\n' >"$RP/other.txt"
+printf 'com.example.app\n' >"$RP/same.txt"
+rp_do_restoreother() { rp_waitsthen cm_pd restore "$RP/other.txt"; }
+rp_case restoreother "status after restore of another list: it applies when the Play Store opens, active after its start"
+rp_do_importother() { rp_waitsthen cm_pd import "$RP/other.txt"; }
+rp_case importother "status after import of one more app: it applies when the Play Store opens, active after its start"
+rp_do_byhand() { rp_waitsthen eval 'echo com.example.other >>"$D/data/detach.list"'; }
+rp_case byhand "status, the list was edited by hand: it applies when the Play Store opens, active after its start"
+rp_do_touched() { rp_waitsthen touch "$D/data/detach.list"; }
+rp_case touched "status, the file of the list was touched: it applies when the Play Store opens, active after its start"
+rp_do_rewritten() { rp_waitsthen eval 'cat "$RP/same.txt" >"$D/data/detach.list"'; }
+rp_case rewritten "status, the list was written over with the same apps: it applies when the Play Store opens, active after its start"
+rp_do_unchanged() {
+    rp_listed 3600
+    rp_old 7200 && rp_active || return 1
+    rp_listed -300
+    rp_report -60 60
+    before=$(rp_list)
+    for c in "backup $D/storage/Download/b.txt" "restore $RP/same.txt" "import $RP/same.txt" "add com.example.app" "remove com.example.none"; do
+        # shellcheck disable=SC2086 # a command and its argument
+        cm_pd $c && rp_active || { echo "after $c"; return 1; }
+    done
+    [ "$(rp_list)" = "$before" ]
+}
+rp_case unchanged "status after backup, and after restore, import, add and remove that change nothing: active, the file of the list stays"
+
+# --- the clock is put forward after the Play Store started ---
+
+# rp_forward <seconds> [<how long after the start the update of the Play Store seems to be>]
+rp_forward() {
+    rp_listed -172800
+    rp_runs
+    rp_up
+    at=$(($(date +%s) - up + began - $1))
+    [ -z "$2" ] || rp_store $((at + $2 - $(date +%s)))
+    rp_line "uptime=$began boot_id=$RP_BOOT list=$(rp_list)"
+    rp_active && rp_active
+}
+rp_do_forward7() { rp_forward 7; }
+rp_case forward7 "status, the clock is put forward by some seconds after the Play Store started: active, on every call"
+rp_do_forward600() { rp_forward 600; }
+rp_case forward600 "status, the clock is put forward by 10 minutes after the Play Store started: active, on every call"
+rp_do_forwardyears() { rp_forward 1577880000; }
+rp_case forwardyears "status, the clock is put forward by 50 years after the Play Store started: active, on every call"
+rp_do_forwardupdate() { rp_forward 600 300; }
+rp_case forwardupdate "status, the clock is put forward by 10 minutes, the Play Store was updated at a time between the two: active"
+rp_do_forwardupdateyears() { rp_forward 1577880000 1500000000; }
+rp_case forwardupdateyears "status, the clock is put forward by 50 years, the Play Store was updated at a time between the two: active"
+rp_do_forwardended() { rp_up && rp_listed -$((up + 90000)) && rp_report -$((up + 3600)) 5 && rp_active && rp_active; }
+rp_case forwardended "status, the Play Store reported and was closed, then the clock is put forward past the length of this boot: active"
+# the self-check reads the log at the first look, which can take seconds
+rp_do_forwardlog() {
+    rp_runs
+    step=none
+    rp_report 0
+    rp_log I "$at" "$RP_GOOD"
+    echo 600 >"$D/sets-clock"
+    rp_active
+}
+rp_case forwardlog "status, the clock is put forward while the log is read: active"
+
+# --- a report from before a restart of the phone, its time later than the boot ---
+
+rp_otherboot() { for u in 0 "$up" 99999999; do rp_line "uptime=$u boot_id=$RP_OTHER list=$(rp_list)" && "$@" || return 1; done; }
+rp_do_bootafter() { rp_up && at=$(($(date +%s) - 5)) && rp_otherboot rp_waits; }
+rp_case bootafter "status, a report from before the restart with a time after it: the list is not in force yet"
+rp_do_bootahead() { rp_up && at=$(($(date +%s) + 3600)) && rp_otherboot rp_waits; }
+rp_case bootahead "status, a report from before the restart, made with the clock ahead: the list is not in force yet"
+rp_do_bootaheadruns() { rp_runs && rp_up && at=$(($(date +%s) + 3600)) && rp_otherboot rp_unloaded; }
+rp_case bootaheadruns "status, a report from before the restart, made with the clock ahead, the Play Store runs without the module: not loaded"
+
+# --- what stays: the time of the report ---
+
+rp_do_bootbefore() { rp_up && at=$(($(date +%s) - up - 3600)) && rp_otherboot rp_waits && rp_runs && rp_otherboot rp_unloaded; }
+rp_case bootbefore "status, a report from before the restart with a time before it: not in force yet, not loaded when the Play Store runs"
+rp_do_lost() { rp_report -60 60 && rp_runs && rp_unloaded; }
+rp_case lost "status, the Play Store runs without the module, it reported a minute before: not loaded"
+rp_do_lostforward() { rp_report -3660 60 && rp_runs && rp_unloaded; }
+rp_case lostforward "status, the clock was put forward, then the Play Store started without the module: not loaded"
+# the report is that many seconds older than the process that runs
+rp_before() {
+    rp_runs
+    rp_up
+    at=$(($(date +%s) - up + began - $1))
+    rp_line "uptime=$((began - $1)) boot_id=$RP_BOOT list=$(rp_list)"
+}
+rp_do_before3() { rp_before 3 && rp_active; }
+rp_case before3 "status, the report is 3 s older than the start of the process that runs: active"
+rp_do_before8() { rp_before 8 && rp_unloaded; }
+rp_case before8 "status, the report is 8 s older than the start of the process that runs: not loaded"
+rp_do_back() { rp_runs && rp_report 3600 && rp_active && rp_closed && rp_active; }
+rp_case back "status, the clock is put back by an hour after the Play Store started: active, also once it is closed"
+rp_do_backupdate() { rp_runs && rp_report 3600 && rp_store 1800 && rp_active && rp_closed && rp_active; }
+rp_case backupdate "status, the Play Store was updated and then started with the clock ahead, the clock is put back: active, also once it is closed"
+rp_do_updated() { rp_report -60 60 && rp_store -20 && rp_says "$RP_UPDATED" && rp_report -3660 60 && rp_says "$RP_UPDATED" && rp_report 0 && rp_active; }
+rp_case updated "status, the Play Store was updated after its last start, the clock right or put forward: that is said, active after the next start"
+
+# --- what stays: a report with fields missing, or more than are known ---
+
+rp_do_noboot() {
+    rp_up
+    for f in "uptime=$up list=$(rp_list)" "boot_id=$RP_BOOT list=$(rp_list)" "list=$(rp_list)" "next=1 more=a.b/c"; do
+        rp_closed
+        at=$(date +%s)
+        rp_line "$f" && rp_active || return 1
+        at=$((at - up - 3600))
+        rp_line "$f" && rp_waits && rp_runs && rp_unloaded || return 1
+    done
+}
+rp_case noboot "status, a report without the time since the boot or the id of the boot: its time of the clock counts, as before"
+rp_do_noid() {
+    mkdir "$D/module"
+    sed 's|[^ "<]*/sys/kernel/random/boot_id|/nonexistent/boot_id|g' "$ROOT/module/play-detach" >"$D/module/play-detach"
+    cm_pd() { (ROOT=$D && cm_exec "$@"); }
+    rp_report 0 && rp_active || return 1
+    rp_up
+    rp_report -$((up + 3600)) && rp_waits && rp_runs && rp_unloaded
+}
+rp_case noid "status, the id of the running boot cannot be read: the report's time of the clock counts, as before"
+rp_do_older() {
+    rp_old -60 && rp_active && cm_out loaded_packages=1 && cm_out "loaded=$at" || return 1
+    touch -d "@$((at + 1))" "$D/data/detach.list" && rp_changed && touch -d "@$at" "$D/data/detach.list" && rp_active || return 1
+    rp_runs && rp_old 0 && rp_active
+}
+rp_case older "status, a report of an older library: read as before"
+
+# --- a start of the Play Store that got no list: only the log knows ---
+
+# a start that works, that many seconds from now, and its self-check
+rp_good() {
+    step=none
+    rp_report "${1:-0}"
+    step=
+    rp_log I "$at" "$RP_GOOD"
+    cm_pd check && grep -q '^hook=ok ' "$D/data/hook"
+}
+rp_failed() { rp_log E "$(($(date +%s) + ${2:-0}))" "$1"; } # rp_failed <text> [<seconds from now>]
+rp_step_notes() { cm_notes "$1" && [ "$(grep -c '^su 2000 -c cmd notification post.*(step: list)' "$D/calls")" = "$1" ]; }
+# rp_told <n>: the status names the failed step, that many notifications were posted
+rp_told() { rp_says "$RP_NOLIST" && cm_out hook=list && rp_step_notes "$1"; }
+rp_scan() { cm_pd scan && [ ! -s "$D/err" ] && cm_out "Scan done, auto-detach is off" || { cat "$D/out" "$D/err"; return 1; }; }
+for c in check scan; do
+    for t in refused closed; do
+        [ "$t" = refused ] && l=$RP_REFUSED n="refuses the connection" || l=$RP_CLOSED n="ends without an answer"
+        eval "rp_do_$t$c() { rp_good -60 && rp_active && cm_notes 0 && rp_failed '$l' && cm_pd $c && rp_told 1; }"
+        rp_case $t$c "$c, the Play Store started again and the root companion $n: the failed step, one notification"
+    done
+done
+rp_do_failedruns() { rp_good -60 && rp_runs && rp_failed "$RP_CLOSED" && cm_pd scan && rp_told 1 && rp_closed && rp_told 1; }
+rp_case failedruns "scan, the Play Store runs since a start without a list: the failed step, also once it is closed"
+rp_do_failedagain() {
+    rp_good -60 && rp_failed "$RP_CLOSED" && cm_pd check && rp_told 1 || return 1
+    sleep 1 # the next report has another time
+    rp_good && rp_active && [ ! -e "$D/data/notified" ] && rp_step_notes 1 || return 1
+    rp_failed "$RP_CLOSED" && cm_pd check && rp_told 2
+}
+rp_case failedagain "check, a start without a list, a good one, and one without a list again: active in between, notified for each"
+rp_do_tenscans() { rp_good -60 && rp_failed "$RP_REFUSED" && for i in 1 2 3 4 5 6 7 8 9 10; do rp_scan || return 1; done && rp_told 1; }
+rp_case tenscans "ten scans after a start without a list: one notification"
+rp_do_failedahead() { rp_good 3600 && rp_failed "$RP_CLOSED" && rp_scan && rp_told 1; }
+rp_case failedahead "scan, a good start with the clock ahead, the clock is put right, then a start without a list: the failed step, one notification"
+rp_do_failedback() { rp_good -60 && rp_failed "$RP_CLOSED" -86400 && rp_scan && rp_told 1; }
+rp_case failedback "scan, a good start, a start without a list with the clock put back for it: the failed step, one notification"
+rp_do_failedboot() { rp_good -60 && : >"$D/log" && rp_report -86400 0 "$RP_OTHER" && rp_failed "$RP_REFUSED" && rp_scan && rp_told 1; }
+rp_case failedboot "scan, a good start, a restart of the phone, then a start without a list: the failed step, one notification"
+rp_do_failednew() {
+    cm_pd autodetach on && rp_good -60 && rp_failed "$RP_CLOSED" && cm_apps old new || return 1
+    cm_pd scan && cm_out "Detached automatically: com.example.new" && cm_out "Scan done, auto-detach is on" && cm_has new || return 1
+    cm_pd status && cm_out hook=list && cm_notes 2 && grep -q 'notification post.*(step: list)' "$D/calls"
+}
+rp_case failednew "a scan that detaches a new app after a start without a list: the app is detached and the failed step is said"
+
+# --- what stays: the scan and the self-check ---
+
+rp_do_newsold() {
+    rp_failed "$RP_CLOSED" -600 && rp_good -60 && rp_scan && cm_pd check && rp_active && cm_notes 0
+}
+rp_case newsold "scan and check, a start without a list and then a good one: active, no notification"
+rp_do_newsoldahead() { rp_failed "$RP_CLOSED" 3600 && rp_good -60 && rp_scan && cm_pd check && rp_active && cm_notes 0; }
+rp_case newsoldahead "scan and check, a start without a list with the clock ahead and then a good one: active, no notification"
+rp_do_newsother() {
+    rp_scan && rp_good -60 && rp_log E "$(date +%s)" "$RP_CLOSED" 10999 && rp_scan && cm_pd check && rp_active && cm_notes 0
+}
+rp_case newsother "scan and check, another app wrote such a line in the log: active, no notification"
+rp_do_newslost() {
+    rp_good -60 || return 1
+    : >"$D/log"
+    rp_scan && cm_pd check && rp_active && cm_notes 0 || return 1
+    : >"$D/no-logd"
+    rp_scan && cm_pd check && rp_active && cm_notes 0
+}
+rp_case newslost "scan and check, the log lost its lines, then it cannot be read: active, no notification"
+rp_do_keptundone() {
+    step=reverted
+    rp_report -60 60
+    echo reverted >"$D/data/notified"
+    rp_log I "$at" "$RP_GOOD"
+    rp_scan && cm_pd check && rp_says "$CM_UNDONE" && cm_out hook=reverted && cm_notes 0
+}
+rp_case keptundone "scan and check, the hook was undone in the last start, the Play Store is closed: that is still said, no second notification"
+rp_do_keptstep() {
+    step=plt
+    rp_old -60
+    echo plt >"$D/data/notified"
+    rp_scan && cm_pd check && rp_says "Problem: the module could not start in the Play Store (step: plt)." && cm_notes 0
+}
+rp_case keptstep "scan and check, a failed step that an older version saved and told: still said, no second notification"
+rp_do_cleared() { rp_good -60 && cm_pd clear && rp_failed "$RP_REFUSED" && rp_scan && cm_pd check && cm_notes 0 && rp_says "No app is detached."; }
+rp_case cleared "scan and check, no app is detached and a start got no list: no notification, no app is detached"
+rp_do_comment() {
+    rp_good -60 && printf '# com.example.app\n\n' >"$D/data/detach.list" || return 1
+    rp_failed "$RP_CLOSED" && rp_scan && cm_pd check && cm_notes 0 && rp_says "No app is detached."
+}
+rp_case comment "scan and check, the list has only a comment and a start got no list: no notification, no app is detached"
+rp_do_young() { step=none && rp_report 0 && rp_scan && [ ! -e "$D/data/hook" ] && cm_notes 0; }
+rp_case young "scan right after a start, its line is not in the log yet: nothing is saved, no notification"
+rp_do_none() { rp_scan && cm_notes 0 && [ ! -e "$D/data/hook" ] && rp_says "$RP_NEVER"; }
+rp_case none "scan, no start was ever reported: done, no notification"
+rp_do_scanfails() {
+    cm_apps && rp_good -60 && rp_failed "$RP_CLOSED"
+    before=$(cat "$D/data/detach.list")
+    for i in 1 2; do
+        ! cm_pd scan && [ ! -s "$D/out" ] && grep -qxF "Error: the scan could not finish, try again" "$D/err" || return 1
+    done
+    [ "$(cat "$D/data/detach.list")" = "$before" ] && cm_clean
+}
+rp_case scanfails "a scan that cannot read the apps, after a start without a list: exit 1 with its error, the list stays"
+rp_do_scanfailsgood() { cm_apps && rp_good -60 && ! cm_pd scan && [ ! -s "$D/out" ] && grep -qxF "Error: the scan could not finish, try again" "$D/err" && rp_active; }
+rp_case scanfailsgood "a scan that cannot read the apps, after a good start: exit 1 with its error, active"
+rp_do_scanmute() { rp_good -60 && rp_failed "$RP_CLOSED" && CM_PATH=$RP/quiet:$RP/bin && rp_scan && rp_scan; }
+rp_case scanmute "a scan after a start without a list, no notification can be posted: done, exit 0, no error"
+rp_do_scanbusy() { rp_good -60 && rp_failed "$RP_CLOSED" && cm_lock scan 0 && id=$(cm_id "$L") && cm_refused; }
+rp_case scanbusy "a scan while another one runs, after a start without a list: refused, exit 1, the lock stays"
+rp_do_looks() {
+    rp_good -60 || return 1
+    n=$(cm_log_reads)
+    for i in 1 2 3 4 5; do rp_active || return 1; done
+    [ "$(cm_log_reads)" = "$n" ]
+}
+rp_case looks "status once the self-check of a start is saved: the slow log is not read again"
+# the status file cannot be read, not by a cat that fails nor by its rights
+case "$(id -u) $("$SH" -c 'command -v cat')" in
+    "0 /"* | [!0]*)
+        rp_do_unreadable() {
+            cm_pd autodetach on && rp_good -60 && cm_apps old new || return 1
+            mkdir "$D/bin"
+            printf '#!/bin/sh\nfor a; do [ "$a" != "%s" ] || { echo "cat: $a: Input/output error" >&2; exit 1; }; done\nexec %s "$@"\n' \
+                "$D/data/status" "$RP_CAT" >"$D/bin/cat"
+            "$REAL_CHMOD" 755 "$D/bin/cat"
+            "$REAL_CHMOD" 000 "$D/data/status"
+            CM_PATH=$D/bin:$RP/bin
+            cm_pd scan && cm_out "Scan done, auto-detach is on" && cm_has new && grep -qx com.example.new "$D/data/seen.list" && cm_clean &&
+                ! grep -q '(step: ' "$D/calls"
+        }
+        rp_case unreadable "scan, the status file cannot be read: the new app is detached, done, exit 0" ;;
+    *) skipped "scan, the status file cannot be read (root may read everything)" ;;
+esac
+
+# --- the same with the real library ---
+# main.cpp as the module has it, with the start of a process from the rows above
+# ("native start"). Its files are looked for in the folder it is started in, so
+# each case has its own; there, boot_id is that of the phone.
+
+if have c++ && [ -x "$NH/native_hook" ]; then
+    sed -e 's|"/data/adb/play-detach/|"data/|g' -e 's|"/data/user_de/0/com.android.vending"|"store"|g' \
+        -e 's|"/proc/sys/kernel/random/boot_id"|"boot_id"|g' "$ROOT/src/zygisk/main.cpp" >"$RP/main.cpp"
+    cp "$ROOT/src/zygisk/zygisk.hpp" "$RP/zygisk.hpp"
+    if c++ $nh_unique -std=c++20 -fno-exceptions -fno-rtti -fno-threadsafe-statics -nostdinc++ -D_FILE_OFFSET_BITS=64 \
+        -fPIC -shared -I "$NH/inc" -o "$RP/library.so" "$RP/main.cpp" >"$RP/build.log" 2>&1; then
+        # rl_start <kind of start> <works|unloaded> [<seconds the clock is ahead>
+        # [<id of the boot>]]: the phone slept for an hour since its boot
+        rl_start() {
+            [ "$4" = none ] || echo "${4:-$RP_BOOT}" >"$D/boot_id"
+            (cd "$D" && PD_TEST_CLOCK=${3:-0} PD_TEST_SLEPT=3600 "$NH/native_hook" start "$NH/libbinder.so" "$RP/library.so" "$D/data" "$D/log" "$1") >"$D/start"
+            [ "$(tail -n 1 "$D/start")" = "$2" ] || { cat "$D/start"; return 1; }
+        }
+        rl_list() { printf 'com.example.app\ncom.example.other\ncom.example.two\n' >"$D/data/detach.list" && rp_listed "$1"; }
+        rl_good() { rl_list "${1:--7200}" && rl_start clean works "$2" "$3"; }
+
+        rl_forward() { rp_runs && rl_good -172800 "-$1" && cm_pd check && rp_active && rp_active; }
+        rp_do_libforward() { rl_forward 600; }
+        rp_case libforward "a start of the library, then the clock is put forward by 10 minutes: active"
+        rp_do_libforwardyears() { rl_forward 1577880000; }
+        rp_case libforwardyears "a start of the library, then the clock is put forward by 50 years: active"
+        rp_do_libahead() { rl_good 2592000 && cm_pd check && rp_active && rp_runs && rl_start clean works && rp_active; }
+        rp_case libahead "a start of the library with a list saved 30 days ahead of the clock: active"
+        rp_do_libsame() {
+            rl_good 0 && cm_pd check && at=$(stat -c %Y "$D/data/detach.list") || return 1
+            cm_pd remove com.example.two && touch -d "@$at" "$D/data/detach.list" && rp_changed
+        }
+        rp_case libsame "the list is saved, read by a start of the library and changed in the same second: it applies when the Play Store opens"
+        rp_do_libboot() { rp_runs && rl_good -172800 3600 "$RP_OTHER" && cm_pd check && rp_unloaded && rp_closed && rp_waits; }
+        rp_case libboot "a start of the library with the clock ahead, then a restart of the phone: not in force yet, not loaded when the Play Store runs"
+        for t in refused closed; do
+            [ "$t" = refused ] && n="refuses the connection" || n="ends without an answer"
+            eval "rp_do_lib$t() { rl_good && cm_pd check && rp_active && rl_start $t unloaded && cm_pd scan && rp_told 1; }"
+            rp_case lib$t "a good start of the library, then one where the root companion $n, and a scan: the failed step, one notification"
+        done
+
+        # what stays
+        rp_do_libgood() {
+            rl_good -60 && read -r l _ <"$D/data/status" && cm_pd check && rp_active && rp_scan && rp_active && cm_notes 0 || return 1
+            cm_out "$l" && cm_out loaded_packages=3 && [ "$(wc -l <"$D/data/status")" = 1 ] && [ "$(stat -c %a "$D/data/status")" = 600 ] &&
+                grep -q '^loaded=[0-9]* packages=3\( \|$\)' "$D/data/status" && grep -q "^hook=ok api=36 at=${l#loaded=}\$" "$D/data/hook"
+        }
+        rp_case libgood "a start of the library: one line with the time and the number of apps, active, no notification"
+        rp_do_libnoid() { rl_good "" "" none && cm_pd check && rp_active && rp_runs && rl_start clean works "" none && rp_active; }
+        rp_case libnoid "a start of the library that cannot read the id of the boot: active"
+        rp_do_libbig() {
+            awk 'BEGIN { for (i = 0; i < 1200; i++) printf "com.example.%060d\n", i }' >"$D/data/detach.list"
+            rl_start clean unloaded && cm_pd check && rp_told 1
+        }
+        rp_case libbig "a start of the library with a list that is too big: the failed step, one notification"
+        rp_do_libempty() { : >"$D/data/detach.list" && rl_start clean unloaded && [ ! -e "$D/data/status" ] && rp_says "No app is detached."; }
+        rp_case libempty "a start of the library with an empty list: no report, no app is detached"
+    else
+        sed 's/^/    /' "$RP/build.log"
+        no "reports: the library built from main.cpp with the host compiler"
+    fi
+else
+    skipped "reports of the real library (no c++)"
+fi
+
+while read -r p n; do
+    if wait "$p"; then ok "$n"; else no "$n"; fi
+done <"$RP/cases"
+"$REAL_CHMOD" -R u+rwX "$RP"

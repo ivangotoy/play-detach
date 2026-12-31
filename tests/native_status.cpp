@@ -4,6 +4,7 @@
 // with the host compiler: native_status <scratch folder>
 // The status file is "status" in that folder. Prints "ok <name>" / "FAIL <name>".
 
+#include <ctype.h>
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -15,6 +16,9 @@
 #include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
+
+#include <limits>
+#include <type_traits>
 
 namespace {
 constexpr char kStatusPath[] = "status";
@@ -40,28 +44,62 @@ static bool noTmp() {
     return clean;
 }
 
-static bool statusEndsWith(const char* tail) {
-    char buf[128] = {0};
+// "status" is one whole line: "loaded=<digits> packages=<count>", and after a
+// space the fields that may follow
+static bool statusIs(int count) {
+    char buf[512] = {0}, want[32];
     int fd = open("status", O_RDONLY);
     if (fd < 0) return false;
     ssize_t n = read(fd, buf, sizeof(buf) - 1);
     close(fd);
-    size_t t = strlen(tail);
-    return n > 0 && static_cast<size_t>(n) >= t && strcmp(buf + n - t, tail) == 0 && strncmp(buf, "loaded=", 7) == 0;
+    if (n <= 0 || strlen(buf) != static_cast<size_t>(n) || strchr(buf, '\n') != buf + n - 1) return false;
+    if (strncmp(buf, "loaded=", 7) != 0) return false;
+    const char* p = buf + 7;
+    while (isdigit(static_cast<unsigned char>(*p))) p++;
+    size_t w = static_cast<size_t>(snprintf(want, sizeof(want), " packages=%d", count));
+    return p > buf + 7 && strncmp(p, want, w) == 0 && (p[w] == ' ' || p[w] == '\n');
+}
+
+// Calls writeStatus with the number of packages (its first size_t) and, for
+// all it may take besides about the list, the longest values there are
+template <class T>
+static T longest(bool* counted, size_t count) {
+    using V = std::remove_cv_t<std::remove_pointer_t<std::remove_reference_t<T>>>;
+    static V v{};
+    if constexpr (std::is_same_v<V, struct stat>) {
+        v.st_ino = std::numeric_limits<decltype(v.st_ino)>::max();
+        v.st_mtime = 253402300799;  // the year 9999
+        v.st_size = 65536;
+    } else if constexpr (std::is_integral_v<V>) {
+        bool first = std::is_same_v<V, size_t> && !*counted;
+        v = first ? static_cast<V>(count) : std::numeric_limits<V>::max();
+        if (first) *counted = true;
+    }
+    if constexpr (std::is_same_v<T, const char*>) return "18446744073709551615.253402300799";
+    else if constexpr (std::is_pointer_v<T>) return &v;
+    else return static_cast<T>(v);
+}
+template <class R, class... A>
+static void report(R (*write)(A...), size_t count) {
+    bool counted = false;
+    struct Call {
+        Call(R (*f)(A...), A... a) { f(a...); }
+    };
+    Call{write, longest<A>(&counted, count)...};  // in this order
 }
 
 int main(int argc, char** argv) {
     if (argc != 2 || chdir(argv[1]) != 0) return 2;
 
-    writeStatus(3);
-    check("status written", statusEndsWith(" packages=3\n"));
+    report(writeStatus, 3);
+    check("status written", statusIs(3));
     check("status written: no temporary file left", noTmp());
 
     // The rename fails: "status" is a folder with a file in it
     unlink("status");
     mkdir("status", 0700);
     close(open("status/x", O_WRONLY | O_CREAT, 0600));
-    writeStatus(4);
+    report(writeStatus, 4);
     struct stat st;
     check("rename failed: no temporary file left", noTmp());
     check("rename failed: folder untouched", stat("status/x", &st) == 0);
@@ -69,17 +107,17 @@ int main(int argc, char** argv) {
     rmdir("status");
 
     // The write fails: a file size limit of 0 (SIGXFSZ ignored) fails every write
-    writeStatus(5);
+    report(writeStatus, 5);
     signal(SIGXFSZ, SIG_IGN);
     struct rlimit old, zero;
     getrlimit(RLIMIT_FSIZE, &old);
     zero = old;
     zero.rlim_cur = 0;
     setrlimit(RLIMIT_FSIZE, &zero);
-    writeStatus(6);
+    report(writeStatus, 6);
     setrlimit(RLIMIT_FSIZE, &old);
     check("write failed: no temporary file left", noTmp());
-    check("write failed: old status kept", statusEndsWith(" packages=5\n"));
+    check("write failed: old status kept", statusIs(5));
     unlink("status");
     return fails ? 1 : 0;
 }
