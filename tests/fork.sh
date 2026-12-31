@@ -4286,6 +4286,20 @@ check "scan, dumpsys prints nothing: the version and the status stay" su_kept
 printf "Packages:\n\n*** SERVICE 'package' DUMP TIMEOUT (10000ms) EXPIRED ***\n\n" >"$PD_TEST_DUMP"
 pd scan
 check "scan, dumpsys ran out of time before the version: the version and the status stay" su_kept
+# date of GNU takes an empty time for the last midnight: here an hour ago
+mkdir -p "$STUBS/midnight"
+cat >"$STUBS/midnight/date" <<EOF
+#!/bin/sh
+[ "\$1" = -d ] && [ -z "\$2" ] && exec $(command -v date) -d "@\$((\$($(command -v date) +%s) - 3600))" "\$3"
+exec $(command -v date) "\$@"
+EOF
+"$REAL_CHMOD" 755 "$STUBS/midnight/date"
+su_phone
+su_dump 84200 $((su_now - 20))
+sed "/Time=/d;/timeStamp=/d" "$PD_TEST_DUMP" >"$C/dump2"
+cat "$C/dump2" >"$PD_TEST_DUMP"
+PATH="$STUBS/midnight:$PATH" pd scan
+check "status, updated an hour after midnight, the dump has no time: updated, with the time of the scan" all 'bo_says "$SU_WAITS"' 'su_named "$su_now"'
 for f in "no time=/Time=/d;/timeStamp=/d" "times that are no times=s/\\(Time\\|timeStamp\\)=.*/\\1=null/" "empty times=s/\\(Time\\|timeStamp\\)=.*/\\1=/"; do
     su_phone
     su_dump 84200 $((su_now - 20))
