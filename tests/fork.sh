@@ -7114,6 +7114,16 @@ rp_do_forwardupdate() { rp_forward 600 300; }
 rp_case forwardupdate "status, the clock is put forward by 10 minutes, the Play Store was updated at a time between the two: active"
 rp_do_forwardupdateyears() { rp_forward 1577880000 1500000000; }
 rp_case forwardupdateyears "status, the clock is put forward by 50 years, the Play Store was updated at a time between the two: active"
+# the time of the boot is worked out in whole seconds and can differ by one from look to look
+rp_do_nextsecond() {
+    rp_report -60 60
+    echo "code=84021 name=44.1.20-31 changed=$((at + 1)) uid=$RP_UID" >"$D/data/store"
+    for i in 1 2 3 4 5 6 7 8 9 10 11 12; do
+        rp_says "$RP_UPDATED" && cm_out list_loaded=0 || return 1
+        sleep 0.1
+    done
+}
+rp_case nextsecond "status, the Play Store was updated in the second after its last start: it was updated, on every call"
 rp_do_forwardended() { rp_up && rp_listed -$((up + 90000)) && rp_report -$((up + 3600)) 5 && rp_active && rp_active; }
 rp_case forwardended "status, the Play Store reported and was closed, then the clock is put forward past the length of this boot: active"
 # the self-check reads the log at the first look, which can take seconds
@@ -7275,6 +7285,11 @@ rp_do_keptstep() {
 rp_case keptstep "scan and check, a failed step that an older version saved and told: still said, no second notification"
 rp_do_cleared() { rp_good -60 && cm_pd clear && rp_failed "$RP_REFUSED" && rp_scan && cm_pd check && cm_notes 0 && rp_says "No app is detached."; }
 rp_case cleared "scan and check, no app is detached and a start got no list: no notification, no app is detached"
+rp_do_clearedlater() {
+    rp_good -60 && rp_failed "$RP_REFUSED" && rp_scan && cm_notes 1 && rp_says "$RP_NOLIST" || return 1
+    cm_pd clear && rp_says "No app is detached." && rp_scan && cm_pd check && cm_notes 1 && rp_says "No app is detached."
+}
+rp_case clearedlater "a start got no list and that was told, then every app is re-attached: no app is detached"
 rp_do_comment() {
     rp_good -60 && printf '# com.example.app\n\n' >"$D/data/detach.list" || return 1
     rp_failed "$RP_CLOSED" && rp_scan && cm_pd check && cm_notes 0 && rp_says "No app is detached."
@@ -7692,6 +7707,19 @@ com.example.one
 com.example.two" ] && sd_install inside new && sd_scan && sd_is new
 }
 sd_case noids "pm says no ids: the seen apps are names only, a new app is detached, the others are not"
+# cut of busybox up to 1.37 ends a line with a space when its last field is missing
+sd_do_oldcut() {
+    mkdir "$D/oldcut" && cat >"$D/oldcut/cut" <<EOF || return 1
+#!/bin/sh
+case " \$* " in *" -f1,3- "*) exec sed 's/^\([^ ]*\) [^ ]*\$/\1 /;s/^\([^ ]*\) [^ ]* /\1 /' ;; esac
+exec $(command -v cut) "\$@"
+EOF
+    chmod 755 "$D/oldcut/cut"
+    [ "$(echo "a b" | "$D/oldcut/cut" -d' ' -f1,3-)$(echo "a b 1 c" | "$D/oldcut/cut" -d' ' -f1,3-)" = "a a 1 c" ] || return 1
+    PATH=$D/oldcut:$PATH
+    sd_do_noids
+}
+sd_case oldcut "the same with the cut of an older busybox"
 sd_do_idslost() {
     sd_on || return 1
     PD_TEST_PM_UID=none
