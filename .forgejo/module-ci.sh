@@ -218,13 +218,39 @@ trap 'rm -rf "$AUTH_DIR"' EXIT
 AUTH_H="$AUTH_DIR/header"
 (umask 077; printf 'Authorization: token %s\n' "$RELEASE_TOKEN" > "$AUTH_H")
 auth() { printf 'Authorization: token %s' "$RELEASE_TOKEN"; }
+# ask <file> <curl arguments>: a read, its answer in <file>, its HTTP status on stdout. No answer, a
+# broken one or a 5xx (the forge restarts) is asked again with growing pauses, no more once a minute
+# has passed. Not curl's --retry: it leaves the bad answer on stdout in front of the good one, does
+# not repeat a reset connection or every 5xx, and repeats 408 and 429
+ask() {
+    local f="$1" code rc pause=1 end=$((SECONDS + 60)); shift
+    while :; do
+        rc=0
+        : > "$f" || return
+        code="$(curl -sS --connect-timeout 30 --max-time 600 -o "$f" -w '%{http_code}' -H "@$AUTH_H" "$@")" || rc=$?
+        case "$rc:$code" in 0:5*) ;; 0:*) break ;; esac
+        [ "$SECONDS" -lt "$end" ] || break
+        log "no good answer (HTTP $code, curl exit $rc): asking again in $pause s"
+        sleep "$pause"; pause=$((pause * 2))
+    done
+    printf '%s' "$code"
+    return "$rc"
+}
+# get <file> <curl arguments>: ask, with a 4xx or 5xx as an error and its text in the log
+get() {
+    local code
+    code="$(ask "$@")" || return
+    [ "$code" -lt 400 ] || { log "HTTP $code: $(cat "$1")"; return 22; }
+}
 # Only reads are retried: a retried POST/PATCH/DELETE can repeat a change the forge made
 api() {
-    local m="$1" p="$2" r=""; shift 2
-    case "$m" in GET|HEAD) r="--retry 3" ;; esac
-    curl -sS --connect-timeout 30 --max-time 600 --fail-with-body $r -X "$m" -H "@$AUTH_H" "$@" "$API$p"
+    local m="$1" p="$2" f; shift 2
+    case "$m" in
+        GET|HEAD) f="$(mktemp -p "$AUTH_DIR")" && get "$f" -X "$m" "$@" "$API$p" && cat "$f" ;;
+        *) curl -sS --connect-timeout 30 --max-time 600 --fail-with-body -X "$m" -H "@$AUTH_H" "$@" "$API$p" ;;
+    esac
 }
-http_code() { curl -sS --connect-timeout 30 --max-time 600 -o /dev/null -w '%{http_code}' -H "@$AUTH_H" "$API$1"; }
+http_code() { ask /dev/null "$API$1"; }
 git_auth() {
     (n="${GIT_CONFIG_COUNT:-0}"
      export GIT_CONFIG_COUNT=$((n + 1)) "GIT_CONFIG_KEY_$n=http.extraHeader" "GIT_CONFIG_VALUE_$n=$(auth)"
@@ -435,13 +461,13 @@ log "draft release $RELEASE_ID, uploading $ZIP_NAME"
 ASSET_ID="$(api POST "/releases/$RELEASE_ID/assets?name=$ZIP_NAME" -F "attachment=@$ZIP" | jget id)"
 ASSET_URL="$(api GET "/releases/$RELEASE_ID/assets/$ASSET_ID" | jget browser_download_url)"
 log "downloading back $ASSET_URL"
-curl -sSL --connect-timeout 30 --max-time 600 --fail-with-body -H "@$AUTH_H" -o "$REL/back.zip" "$ASSET_URL"
+get "$REL/back.zip" -L "$ASSET_URL"
 [ "$(sha "$REL/back.zip")" = "$ZIP_SHA" ] || die "downloaded asset sha256 differs"
 unzip -tq "$REL/back.zip" >/dev/null || die "downloaded asset fails zip test"
 if [ -n "$SIG" ]; then
     SIG_ID="$(api POST "/releases/$RELEASE_ID/assets?name=$ZIP_NAME.sig" -F "attachment=@$SIG" | jget id)"
     SIG_URL="$(api GET "/releases/$RELEASE_ID/assets/$SIG_ID" | jget browser_download_url)"
-    curl -sSL --connect-timeout 30 --max-time 600 --fail-with-body -H "@$AUTH_H" -o "$REL/back.sig" "$SIG_URL"
+    get "$REL/back.sig" -L "$SIG_URL"
     cmp -s "$REL/back.sig" "$SIG" || die "downloaded signature differs"
 fi
 
@@ -460,11 +486,13 @@ fi
 log "published $TAG"
 
 # update.json (and the fork-owned module.prop) in main. A push to main while the release ran makes
-# this push a non-fast-forward: fetch main again and redo the commit on its new tip, at most 5 times.
+# this push a non-fast-forward: fetch main again and redo the commit on its new tip, at most 5 times
+# (a fetch that fails is a failed try too), with a pause between two tries for a forge that restarts.
 # Main that already holds these files (a push whose reply was lost) ends the loop as pushed.
 pushed=0
 for attempt in 1 2 3 4 5; do
-    git_auth fetch -q origin main
+    [ "$attempt" = 1 ] || sleep 5
+    git_auth fetch -q origin main || { log "fetch of main for update.json failed (attempt $attempt of 5)"; continue; }
     git checkout -q -B main FETCH_HEAD
     mkdir -p "$(dirname "$UPDATE_JSON_PATH")"
     python3 -I - "$UPDATE_JSON_PATH" "$VERSION" "$VC" "$ZIP_URL" "$CHANGELOG_URL" <<'PY'
