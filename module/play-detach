@@ -681,8 +681,15 @@ EOF
 
 # Reads the one-line status file the module writes each time the Play Store
 # starts, and the self-check result for that start. Sets loaded, packages,
-# hook (ok | api | field | binder | plt | list | reverted | unknown) and api.
+# hook (ok | api | field | binder | plt | list | reverted | unknown) and api,
+# boot (the time of the boot), rep (the time of the report, both in the clock
+# of now) and rep_list (the list it read). "read_status log" also looks in the
+# log for a later start that got no list.
 read_status() {
+    read -r up _ </proc/uptime
+    boot=$(($(date +%s) - ${up%.*}))
+    rep=0
+    rep_list=
     loaded=0
     packages=0
     hook=unknown
@@ -694,14 +701,29 @@ read_status() {
         read_failed=1
         return 0
     }
+    rep_up=
+    rep_id=
     for kv in $sf; do
         case "$kv" in
             loaded=*) loaded=${kv#loaded=} ;;
             packages=*) packages=${kv#packages=} ;;
+            uptime=*) rep_up=${kv#uptime=} ;;
+            boot_id=*) rep_id=${kv#boot_id=} ;;
+            list=*) rep_list=${kv#list=} ;;
         esac
     done
     case "$loaded" in '' | *[!0-9]*) loaded=0 ;; esac
     [ "$loaded" -gt 0 ] || return 0
+    # The clock can have been set since the report: its time since the boot
+    # counts. 0 = from before a restart. An older library, or no id of the
+    # boot: the clock of then.
+    rep=$loaded
+    id=
+    read -r id 2>/dev/null </proc/sys/kernel/random/boot_id
+    case "$rep_up" in '' | *[!0-9]*) id= ;; esac
+    if [ -n "$id" ] && [ -n "$rep_id" ]; then
+        if [ "$rep_id" = "$id" ]; then rep=$((boot + rep_up)); else rep=0; fi
+    fi
 
     at=0
     h=
@@ -736,6 +758,14 @@ read_status() {
         # "active" in the log, or no line (logging can be switched off in the
         # developer options): check the hook is still in place
         case "$h" in ok | unknown) [ "$(hook_reverted)" != reverted ] || h=reverted ;; esac
+        echo "hook=$h api=$a at=$loaded" >"$HOOK_FILE.tmp.$$" && mv -f "$HOOK_FILE.tmp.$$" "$HOOK_FILE" ||
+            rm -f "$HOOK_FILE.tmp.$$"
+    elif [ "$1" = log ] && [ "$h" = ok ] && [ -n "$(read_list 2>/dev/null)" ] &&
+        res=$(hook_from_log 0) && [ "${res% *}" != ok ]; then
+        # A start that got no list writes no report, only its line in the log.
+        # The whole log is read: its newest line counts, whatever the clock was
+        h=${res% *}
+        a=${res#* }
         echo "hook=$h api=$a at=$loaded" >"$HOOK_FILE.tmp.$$" && mv -f "$HOOK_FILE.tmp.$$" "$HOOK_FILE" ||
             rm -f "$HOOK_FILE.tmp.$$"
     elif { [ "$h" = ok ] || [ "$h" = unknown ]; } && [ "$(hook_reverted)" = reverted ]; then
@@ -1060,7 +1090,7 @@ zygisk_name() {
 # Notifies once when the module stops working in the Play Store (for example
 # after a Play Store or Android update), and again only after it worked.
 check_hook() {
-    read_status
+    read_status log
     case "$hook" in
         ok)
             rm -f "$NOTIFIED"
@@ -1169,20 +1199,37 @@ $p
         # status is written by the module each time the Play Store starts
         read_status
         read_store
-        list_time=$(stat -c %Y "$LIST" 2>/dev/null || echo 0)
+        list_id=$(stat -L -c %i.%Y "$LIST" 2>/dev/null || echo 0)
+        list_time=${list_id#*.}
         pkgs=$(read_list) || read_failed=1
         count=0
         [ -z "$pkgs" ] || count=$(lines_of "$pkgs" | wc -l)
-        read -r up _ </proc/uptime
-        boot=$(($(date +%s) - ${up%.*}))
         started=$(store_started)
+        # The report is of the list that is there now. No clock is compared:
+        # the list can have been saved while it was ahead. (An older library
+        # does not say which list it read.)
+        current=0
+        if [ -n "$rep_list" ]; then
+            [ "$rep_list" != "$list_id" ] || current=1
+        elif [ "$loaded" -ge "$list_time" ]; then
+            current=1
+        fi
         # The running Play Store started after the list was saved, but the
         # module did not report from it: Zygisk did not load the module.
         notloaded=0
-        if [ "$count" -gt 0 ] && [ "$started" -gt 0 ] && [ "$list_time" -lt "$started" ] &&
-            [ "$loaded" -lt $((started - 5)) ]; then
+        if [ "$count" -gt 0 ] && [ "$started" -gt 0 ] && { [ "$list_time" -lt "$started" ] || [ "$current" = 1 ]; } &&
+            [ "$rep" -lt $((started - 5)) ]; then
             notloaded=1
         fi
+        # later than the report by the clock of then and by that of now
+        updated=0
+        [ "$store_changed" -gt "$loaded" ] && [ "$store_changed" -gt "$rep" ] && updated=1
+        # A report from before the boot says nothing about the module now
+        # (5 s: the clock can be corrected a little after the boot)
+        this_boot=1
+        { [ "$rep" -eq 0 ] || [ "$rep" -lt $((boot - 5)) ]; } && this_boot=0
+        list_loaded=0
+        [ "$current$updated$this_boot" = 101 ] && list_loaded=1
         echo "loaded=$loaded"
         echo "loaded_packages=$packages"
         echo "list_changed=$list_time"
@@ -1198,6 +1245,7 @@ $p
         echo "boot=$boot"
         echo "store_started=$started"
         echo "not_loaded=$notloaded"
+        echo "list_loaded=$list_loaded"
         echo "zygisk=$(zygisk_name)"
         if [ "$hook" = reverted ]; then
             echo "Problem: your Zygisk undid the module's hook in the Play Store. Update ReZygisk or use Zygisk Next."
@@ -1210,13 +1258,11 @@ $p
             echo "No app is detached."
         elif [ "$loaded" -eq 0 ]; then
             echo "The Play Store has not loaded the list yet."
-        elif [ "$store_changed" -gt "$loaded" ]; then
+        elif [ "$updated" = 1 ]; then
             echo "The Play Store was updated, the module is checked when it opens."
-        elif [ "$loaded" -lt $((boot - 5)) ]; then
-            # A report from before the boot says nothing about the module now
-            # (5 s: the clock can be corrected a little after the boot)
+        elif [ "$this_boot" = 0 ]; then
             echo "The Play Store has not loaded the list yet."
-        elif [ "$loaded" -ge "$list_time" ]; then
+        elif [ "$list_loaded" = 1 ]; then
             echo "Active: the Play Store uses the current list."
         else
             echo "The list changed, it applies when the Play Store opens."
@@ -1404,6 +1450,8 @@ $p
         scan_apps
         scan_rc=$?
         trim_history
+        # a start without a list changes no file the watcher looks at
+        check_hook
         # a scan that stopped (the background watcher tries again) is
         # reported, never as done
         [ "$scan_rc" = 0 ] || die "the scan could not finish, try again"

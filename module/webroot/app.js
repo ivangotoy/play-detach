@@ -1034,7 +1034,6 @@ async function readState() {
     loaded: num("loaded"),
     listChanged: num("list_changed"),
     storeChanged: num("store_changed"),
-    boot: num("boot"),
     storeVersion: kv.store_version && kv.store_version !== "unknown" ? kv.store_version : "",
     hook: kv.hook || "unknown",
     api: num("api"),
@@ -1044,6 +1043,7 @@ async function readState() {
     logError: /\sE PlayDetach\b/.test(last) ? last.replace(/^.*PlayDetach:\s*/, "") : "",
     logActive: /active in Play Store/.test(last),
     notLoaded: kv.not_loaded === "1",
+    listLoaded: kv.list_loaded === "1",
     zygisk: zm ? zm[1].trim() : "",
     historyChanged: num("history_changed"),
   };
@@ -1059,9 +1059,9 @@ async function readState() {
   else if (FAIL_STEPS.includes(s.hook)) Object.assign(s, { state: "error", phase: "fail" });
   else if (s.notLoaded) Object.assign(s, { state: "error", phase: "notloaded" });
   else if (s.hook === "unknown" && s.logError) Object.assign(s, { state: "error", phase: "log" });
+  // compared by play-detach status: the clock can have been set since the report
+  else if (s.listLoaded) Object.assign(s, { state: "ok", phase: "ok" });
   else if (s.storeChanged > s.loaded) Object.assign(s, { state: "warn", phase: "store" });
-  // a report from before the boot says nothing about the module now (5 s: as in play-detach status)
-  else if (s.loaded > 0 && s.loaded >= s.listChanged && s.loaded >= s.boot - 5) Object.assign(s, { state: "ok", phase: "ok" });
   else if (!s.loaded && s.logActive) Object.assign(s, { state: "ok", phase: "ok" });
   else Object.assign(s, { state: "warn", phase: "pending" });
   if (s.ok) lastStatus = s;
