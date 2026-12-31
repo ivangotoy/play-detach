@@ -46,6 +46,12 @@
 - WebUI: apps that are only in the work profile are listed on Android 10 to 12
 - WebUI: the message about a missing root manager follows a change of the language
 - `build.sh` takes a relative `OUT_DIR`, and an older zip there stays when the packing fails
+- A command killed while the clock was ahead no longer blocks every later change and scan until that date
+- A hook that was undone is also reported when logging is switched off in the developer options
+- `autodetach on` given again no longer takes a just installed app for an old one
+- `autobackup on` in the same moment as a change no longer saves the list without that change
+- The Play Store no longer crashes at its start when the hook of another Zygisk module fails
+- WebUI: "Save here" no longer replaces a backup with an empty list when the list was emptied meanwhile
 
 ### Fork changes after v1.5.3-ci23
 
