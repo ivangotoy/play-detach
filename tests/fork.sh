@@ -5241,10 +5241,9 @@ rm -rf "${UP_ROOT:?}"
 
 # ---------------------------------------------------------------------------
 # The status when the list has a time in the future: it was changed while the
-# clock was ahead, then the clock was set right. The Play Store loads the list
-# at its next start, whatever the time of the file says: the status is active
-# then, and a Play Store that runs without the module is reported. A second or
-# two between two clocks is no such time: that is a list that was just changed.
+# clock was ahead, then the clock was set right. What the status says of other
+# things stays, and a second or two between two clocks is no such time: that is
+# a list that was just changed.
 # ---------------------------------------------------------------------------
 
 # fl_report <seconds from now> [<step> | -]: the module reported from a start
@@ -5267,22 +5266,6 @@ fl_loaded() { grep -qx not_loaded=0 "$C/out"; }
 FL_CHANGED="The list changed, it applies when the Play Store opens."
 sleep 60 & # plays the running Play Store
 bo_store=$!
-
-for s in 3600 2592000; do
-    [ "$s" = 3600 ] && n="an hour" || n="30 days"
-    fl_phone "$s" 0
-    check "status, the list has a time $n ahead, the Play Store started since: active, the same on every call" \
-        eval 'bo_says "$BO_ACTIVE" && fl_loaded && bo_says "$BO_ACTIVE"'
-done
-check "status, the list has a time ahead, the Play Store runs and reported: active" eval 'bo_running "$BO_ACTIVE" && fl_loaded'
-fl_phone 2592000 0 -
-check "status, the list has a time ahead, the Play Store started a moment ago, no self-check yet: active" bo_says "$BO_ACTIVE"
-fl_phone 2592000 -3600
-check "status, the list has a time ahead, the Play Store runs without the module: not loaded" \
-    eval 'bo_running "$BO_NOTLOADED" && grep -qx not_loaded=1 "$C/out"'
-fl_phone 2592000
-check "status, the list has a time ahead, the Play Store runs and the module never reported: not loaded" \
-    eval 'bo_running "$BO_NOTLOADED" && grep -qx not_loaded=1 "$C/out"'
 
 # a normal change, also with a clock that is a little behind that of the file
 for s in 0 1 2; do

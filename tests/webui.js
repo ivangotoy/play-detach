@@ -3566,19 +3566,13 @@ async function pageRows() {
   // status comes from the real play-detach at each look: nothing is remembered between
   // two looks, and the time of the page goes on.
   const AHEAD = 30 * 86400;
-  // the page with ALPHA detached; list, report: seconds from now, report null = none;
-  // runs: a Play Store that started a moment ago runs
-  const aheadPage = async (list, report, runs) => {
+  // the page with ALPHA detached; list, report: seconds from now
+  const aheadPage = async (list, report) => {
     const p = await openPage({ list: [ALPHA] });
     const now = () => Math.floor(p.clock.now / 1000);
-    const pidof = path.join(phone.dir, "bin/pidof");
-    const store = runs ? cp.spawn("sleep", ["60"], { stdio: "ignore" }) : null;
     p.answer(LOOK, (cmd) => {
       phone.known.clear();
-      fs.writeFileSync(pidof, `#!/bin/sh\n${store ? `echo ${store.pid}` : "exit 1"}\n`, { mode: 0o755 });
-      const r = phone.run(cmd);
-      fs.writeFileSync(pidof, "#!/bin/sh\nexit 1\n", { mode: 0o755 });
-      return r;
+      return phone.run(cmd);
     });
     p.listTime = (sec) => { phone.files = { ...phone.files, "data/detach.list": { ...phone.files["data/detach.list"], time: now() + sec } }; };
     p.report = (sec) => {
@@ -3586,35 +3580,12 @@ async function pageRows() {
       phone.put("hook", `hook=ok api=36 at=${now() + sec}\n`);
     };
     p.line = () => [p.$("status-text").textContent, p.$("status").dataset.state].join();
-    p.end = () => store && store.kill();
     p.listTime(list);
-    if (report === null) ["status", "hook"].forEach((f) => phone.drop(f));
-    else p.report(report);
+    p.report(report);
     await p.wait(4000);
     return p;
   };
   const [AH_OK, AH_WAITS] = ["Active in Play Store - 1 app detached,ok", "1 app detached - applies when the Play Store opens,warn"];
-  const AH_LOST = "Not working: Zygisk did not load the module in the Play Store,error";
-  await pageRow("page: the list has a time ahead, the Play Store started since: active, also at the next looks and in Status and settings", async () => {
-    const seen = [];
-    for (const ahead of [3600, AHEAD]) {
-      const p = await aheadPage(ahead, 0);
-      const first = p.line();
-      await p.wait(10000);
-      await openSheet(p);
-      seen.push(first, p.line(), p.$("check").dataset.state);
-    }
-    return alike(["the status line", seen.join(" | "), [AH_OK, AH_OK, "ok", AH_OK, AH_OK, "ok"].join(" | ")]);
-  });
-  await pageRow("page: the list has a time ahead, the Play Store runs without the module: not working", async () => {
-    const seen = [];
-    for (const report of [-1800, null]) {
-      const p = await aheadPage(AHEAD, report, true);
-      seen.push(p.line());
-      p.end();
-    }
-    return alike(["the status line", seen.join(" | "), [AH_LOST, AH_LOST].join(" | ")]);
-  });
   await pageRow("page: the list was just changed, its time two seconds ahead: it applies when the Play Store opens, active after its start", async () => {
     const p = await aheadPage(-120, -60);
     p.listTime(2);

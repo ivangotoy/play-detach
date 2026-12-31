@@ -1046,10 +1046,6 @@ async function readState() {
   // no status, or one asked before the switch was saved: the switch stays as it is
   if (st && (!s.ok || asked !== adSaves)) s.autodetach = st.autodetach;
 
-  // a list time in the future says nothing next to a report that has none (as in play-detach status)
-  const soon = Date.now() / 1000 + 5;
-  const listAt = s.listChanged > soon && s.loaded <= soon ? 0 : s.listChanged;
-
   // state: idle | ok | warn | error, phase: none | fail | log | notloaded | store | ok | pending
   const count = updateCounts();
   if (!s.ok) Object.assign(s, { state: "error", phase: "log", logError: res.stderr.trim() || "play-detach status gave no result" });
@@ -1059,7 +1055,7 @@ async function readState() {
   else if (s.hook === "unknown" && s.logError) Object.assign(s, { state: "error", phase: "log" });
   else if (s.storeChanged > s.loaded) Object.assign(s, { state: "warn", phase: "store" });
   // a report from before the boot says nothing about the module now (5 s: as in play-detach status)
-  else if (s.loaded > 0 && s.loaded >= listAt && s.loaded >= s.boot - 5) Object.assign(s, { state: "ok", phase: "ok" });
+  else if (s.loaded > 0 && s.loaded >= s.listChanged && s.loaded >= s.boot - 5) Object.assign(s, { state: "ok", phase: "ok" });
   else if (!s.loaded && s.logActive) Object.assign(s, { state: "ok", phase: "ok" });
   else Object.assign(s, { state: "warn", phase: "pending" });
   if (s.ok) lastStatus = s;

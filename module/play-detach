@@ -1161,17 +1161,12 @@ $p
         count=0
         [ -z "$pkgs" ] || count=$(lines_of "$pkgs" | wc -l)
         read -r up _ </proc/uptime
-        now=$(date +%s)
-        boot=$((now - ${up%.*}))
-        # A list time in the future (the clock was ahead when it was saved) says
-        # nothing next to a report that has none (5 s: clocks differ a little)
-        list_at=$list_time
-        [ "$list_time" -gt $((now + 5)) ] && [ "$loaded" -le $((now + 5)) ] && list_at=0
+        boot=$(($(date +%s) - ${up%.*}))
         started=$(store_started)
         # The running Play Store started after the list was saved, but the
         # module did not report from it: Zygisk did not load the module.
         notloaded=0
-        if [ "$count" -gt 0 ] && [ "$started" -gt 0 ] && [ "$list_at" -lt "$started" ] &&
+        if [ "$count" -gt 0 ] && [ "$started" -gt 0 ] && [ "$list_time" -lt "$started" ] &&
             [ "$loaded" -lt $((started - 5)) ]; then
             notloaded=1
         fi
@@ -1208,7 +1203,7 @@ $p
             # A report from before the boot says nothing about the module now
             # (5 s: the clock can be corrected a little after the boot)
             echo "The Play Store has not loaded the list yet."
-        elif [ "$loaded" -ge "$list_at" ]; then
+        elif [ "$loaded" -ge "$list_time" ]; then
             echo "Active: the Play Store uses the current list."
         else
             echo "The list changed, it applies when the Play Store opens."
