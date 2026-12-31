@@ -5238,3 +5238,609 @@ check "Termux command of the first version: exit status and error arrive" all 'r
 up_kill
 "$REAL_CHMOD" 700 "$C/adb"
 rm -rf "${UP_ROOT:?}"
+
+# ---------------------------------------------------------------------------
+# The status when the list has a time in the future: it was changed while the
+# clock was ahead, then the clock was set right. What the status says of other
+# things stays, and a second or two between two clocks is no such time: that is
+# a list that was just changed.
+# ---------------------------------------------------------------------------
+
+# fl_report <seconds from now> [<step> | -]: the module reported from a start
+# then, with that self-check (-: none saved yet)
+fl_report() {
+    at=$(($(date +%s) + $1))
+    echo "loaded=$at packages=1" >"$PD_DATA_DIR/status"
+    if [ "$2" = - ]; then "$REAL_RM" -f "$PD_DATA_DIR/hook"; else echo "hook=${2:-ok} api=36 at=$at" >"$PD_DATA_DIR/hook"; fi
+}
+fl_listed() { touch -d "@$(($(date +%s) + $1))" "$PD_DATA_DIR/detach.list"; } # fl_listed <seconds from now>
+# fl_phone <time of the list> [<time of the report> [<step> | -]], in seconds from now
+fl_phone() {
+    fresh
+    mkdir -p "$C/noproc"
+    echo com.example.app >"$PD_DATA_DIR/detach.list"
+    fl_listed "$1"
+    [ -z "$2" ] || fl_report "$2" "$3"
+}
+fl_loaded() { grep -qx not_loaded=0 "$C/out"; }
+FL_CHANGED="The list changed, it applies when the Play Store opens."
+sleep 60 & # plays the running Play Store
+bo_store=$!
+
+# a normal change, also with a clock that is a little behind that of the file
+for s in 0 1 2; do
+    fl_phone "$s" -60
+    check "status, the list changed after the last report, its time $s s ahead: it applies when the Play Store opens" \
+        eval 'bo_says "$FL_CHANGED" && fl_loaded'
+done
+check "status, the list changed a moment ago, the Play Store that runs is from before that: no alarm" \
+    eval 'fl_listed 2 && bo_running "$FL_CHANGED" && fl_loaded'
+fl_phone 3600 -60
+pd add com.example.two
+check "status, a list with a time ahead is changed again: it applies when the Play Store opens" bo_says "$FL_CHANGED"
+fl_report 0
+check "status, a list with a time ahead was changed again, then the Play Store started: active" bo_says "$BO_ACTIVE"
+
+# the clock was set right after the Play Store started: both times are ahead
+fl_phone 3600 3660
+check "status, the list and a later report have times ahead: active" eval 'bo_says "$BO_ACTIVE" && bo_running "$BO_ACTIVE" && fl_loaded'
+fl_phone 3600
+at=$(stat -c %Y "$PD_DATA_DIR/detach.list")
+echo "loaded=$at packages=1" >"$PD_DATA_DIR/status"
+echo "hook=ok api=36 at=$at" >"$PD_DATA_DIR/hook"
+check "status, the list and a report of the same second have times ahead: active" bo_says "$BO_ACTIVE"
+fl_phone 3660 3600
+check "status, the list changed after the report, both times ahead: it applies when the Play Store opens" bo_says "$FL_CHANGED"
+
+# what comes before the list stays first
+fl_phone 3600
+check "status, the list has a time ahead, the Play Store never started: not loaded yet" bo_says "The Play Store has not loaded the list yet."
+bo_boot
+fl_phone 3600 $((boot - $(date +%s) - 3600))
+check "status, the list has a time ahead, the last report is from before the boot: the list is not in force yet" bo_waits
+fl_phone 3600 0 plt
+check "status, the list has a time ahead, the start failed: the failed step" \
+    bo_says "Problem: the module could not start in the Play Store (step: plt)."
+fl_phone 3600 0 reverted
+check "status, the list has a time ahead, the hook was undone: that is said" \
+    bo_says "Problem: your Zygisk undid the module's hook in the Play Store. Update ReZygisk or use Zygisk Next."
+fl_phone 3600 -60
+echo "code=84021 name=44.1 changed=$(date +%s)" >"$PD_DATA_DIR/store"
+check "status, the list has a time ahead, the Play Store was updated since its start: that is said" \
+    bo_says "The Play Store was updated, the module is checked when it opens."
+fl_phone 3600 -3600
+: >"$PD_DATA_DIR/detach.list"
+fl_listed 3600
+check "status, the list is empty and has a time ahead, the Play Store runs without the module: no app is detached" \
+    bo_running "No app is detached."
+
+fl_phone 2592000 0
+fl_file() { stat -c '%i %Y %s %a' "$PD_DATA_DIR/detach.list"; }
+fl_before=$(fl_file)
+fl_keys() {
+    for k in "loaded=$at" loaded_packages=1 detached=1 hook=ok api=36 store_changed=0 autodetach=off store_started=0 not_loaded=0; do
+        grep -qx "$k" "$C/out" || { echo "     no $k"; return 1; }
+    done
+    for k in list_changed store_version store_uid apps_changed history_changed boot zygisk; do
+        grep -q "^$k=" "$C/out" || { echo "     no $k"; return 1; }
+    done
+}
+pd status
+check "status, the list has a time ahead: every value is there" fl_keys
+check "status, the list has a time ahead: the list file stays as it is" [ "$(fl_file)" = "$fl_before" ]
+PD_PROC=$C/noproc pd check
+check "check, the list has a time ahead: no notification, the list file stays as it is" \
+    eval '[ "$(bo_notes)" = 0 ] && [ "$(fl_file)" = "$fl_before" ]'
+kill "$bo_store"
+wait "$bo_store" 2>/dev/null
+
+# ---------------------------------------------------------------------------
+# The background watcher while the module is switched off in the root manager
+# (file disable) and after it is switched on again without a reboot: an app
+# installed meanwhile is looked for soon, not at the next hourly scan. While it
+# is off nothing is done and the phone is not woken all the time.
+# The real service.sh runs on a clock that goes 20 times as fast: its
+# /proc/uptime is a file here, and read -t and sleep take a 20th of their time.
+# All times below are seconds of that clock. /data/app is a folder of the case.
+# inotifyd is a stand-in: it prints an event as busybox and toybox do, for the
+# folders and events it was asked for; what happens is told to it by sw_event.
+# Each watcher has its own folder, and all of them run at the same time.
+# ---------------------------------------------------------------------------
+
+SW=$WORK/switched
+mkdir -p "$SW/bin"
+: >"$SW/ticks"
+sw_ticks() {
+    read -r sw_up _ </proc/uptime
+    sw_from=${sw_up%.*}${sw_up#*.}
+    while [ -e "$SW/ticks" ]; do
+        read -r sw_up _ </proc/uptime
+        echo "$((100000 + (${sw_up%.*}${sw_up#*.} - sw_from) / 5)).00 1.00" >"$SW/uptime.new"
+        "$REAL_MV" -f "$SW/uptime.new" "$SW/uptime"
+        sleep 0.05
+    done
+}
+cat >"$SW/fast" <<'EOF2'
+read() {
+    fast_p=
+    for fast_a; do
+        shift
+        case "$fast_p" in -*t)
+            echo "$fast_a" >>"$PD_TEST_WATCH/sleeps"
+            fast_c=$((fast_a * 5))
+            fast_a=$((fast_c / 100)).$((fast_c / 10 % 10))$((fast_c % 10))
+            ;;
+        esac
+        fast_p=$fast_a
+        set -- "$@" "$fast_a"
+    done
+    command read "$@"
+}
+sleep() {
+    echo "$1" >>"$PD_TEST_WATCH/sleeps"
+    fast_c=$(($1 * 5))
+    command sleep "$((fast_c / 100)).$((fast_c / 10 % 10))$((fast_c % 10))"
+}
+EOF2
+# inotifyd - <file>[:<events>]...: ends when one of the files is not there, or
+# when the case tells it to
+cat >"$SW/bin/busybox" <<'EOF2'
+#!/bin/sh
+W=$PD_TEST_WATCH
+[ ! -e "$W/no-inotifyd" ] || exit 1
+[ "$1" != --list ] || { echo inotifyd; exit 0; }
+[ "$1 $2" = "inotifyd -" ] && [ $# -gt 2 ] || exit 1
+shift 2
+for a; do
+    [ -e "${a%%:*}" ] || { echo "inotifyd: add watch (${a%%:*}) failed: No such file or directory" >&2; exit 1; }
+done
+exec 4<"$W/events"
+while read -r e d n <&4; do :; done
+echo >>"$W/watching"
+while [ -d "$W" ]; do
+    while read -r e d n <&4; do
+        for a; do
+            [ "${a%%:*}" = "$d" ] || continue
+            case "$a" in *:*) case "${a#*:}" in *"$e"*) ;; *) continue ;; esac ;; esac
+            if [ -n "$n" ]; then printf '%s\t%s\t%s\n' "$e" "$d" "$n"; else printf '%s\t%s\n' "$e" "$d"; fi
+        done
+    done
+    [ ! -e "$W/inotifyd-ends" ] || { rm -f "$W/inotifyd-ends"; exit 0; }
+    sleep 0.1
+done
+EOF2
+printf '#!/bin/sh\nexit 1\n' >"$SW/bin/toybox"
+# play-detach: each call with its time; the check saves its result
+cat >"$SW/cli" <<EOF2
+#!/bin/sh
+read -r t _ <"$SW/uptime"
+echo "\${t%.*} \$1" >>"\$PD_TEST_WATCH/calls"
+[ "\$1" != check ] || { read -r l _ <"\$PD_DATA_DIR/status"; echo "hook=ok api=36 at=\${l#loaded=}" >"\$PD_DATA_DIR/hook"; } 2>/dev/null
+exit 0
+EOF2
+"$REAL_CHMOD" 755 "$SW/bin/busybox" "$SW/bin/toybox" "$SW/cli"
+
+sw_event() { echo "$1 $2 $3" >>"$W/events"; } # sw_event <event> <folder> [<name>]
+sw_now() { read -r t _ <"$SW/uptime"; t=${t%.*}; }
+# sw_until <seconds> <command...>: until it is true, that long at most
+sw_until() {
+    sw_now
+    sw_end=$((t + $1))
+    shift
+    until "$@"; do
+        sw_now
+        [ "$t" -lt "$sw_end" ] || return 1
+        sleep 0.1
+    done
+}
+sw_pause() { sw_until "$1" false; :; }
+sw_lines() { [ -f "$W/$1" ] && wc -l <"$W/$1" || echo 0; }
+sw_count() { grep -c " $1\$" "$W/calls"; }          # sw_count scan | check
+sw_more() { [ "$(sw_count "$1")" -gt "$2" ]; }      # sw_more scan <than so many>
+sw_calls() { sed 's/.* //' "$W/calls" | tr '\n' ' '; }
+sw_start() { # the watcher starts, and inotifyd watches
+    mkdir -p "$W/mod" "$W/data" "$W/app"
+    : >"$W/events"
+    : >"$W/calls"
+    { cat "$SW/fast"; sed -e "s#/proc/uptime#$SW/uptime#g" -e "s#/data/app#$W/app#g" "$ROOT/module/service.sh"; } >"$W/mod/service.sh"
+    cp "$SW/cli" "$W/mod/play-detach"
+    PATH="$SW/bin:$STUBS:$PATH" PD_DATA_DIR=$W/data PD_TEST_WATCH=$W "$SH" "$W/mod/service.sh" </dev/null >/dev/null 2>&1
+    [ -e "$W/no-inotifyd" ] || sw_until 60 [ -e "$W/watching" ]
+}
+sw_off() { : >"$W/mod/${1:-disable}"; for e in n r w; do sw_event $e "$W/mod" "${1:-disable}"; done; }
+sw_on() { "$REAL_RM" "$W/mod/disable"; sw_event d "$W/mod" disable; }
+sw_install() { mkdir "$W/app/$1"; sw_event n "$W/app" "$1"; }
+sw_store_starts() { # the module writes its status file
+    echo "loaded=$1 packages=1" >"$W/data/status.new"
+    "$REAL_MV" "$W/data/status.new" "$W/data/status"
+    sw_event y "$W/data" status
+}
+sw_scanned() { # the watcher works: an app was installed, the scan ran
+    sw_install first
+    sw_until 60 sw_more scan 0
+}
+sw_is() { # sw_is <name> <command...>: one row of the results
+    name=$1
+    shift
+    if "$@"; then echo "ok $name"; else echo "no $name"; fi
+}
+# after the module is switched on: a scan within about a minute
+sw_soon() {
+    n=$(sw_count scan)
+    sw_on
+    sw_until 120 sw_more scan "$n"
+}
+
+sw_case_app() {
+    sw_scanned && sw_off && sw_pause 5
+    sw_install second
+    sw_pause 10
+    sw_is "watcher, an app installed while the module is switched off: a scan soon after it is switched on again" sw_soon
+}
+sw_case_moment() {
+    sw_scanned
+    sw_install second
+    sw_off
+    sw_pause 10
+    sw_is "watcher, an app installed in the moment the module is switched off: a scan soon after it is switched on again" sw_soon
+}
+sw_case_early() {
+    sw_off
+    sw_install first
+    sw_pause 10
+    sw_is "watcher, the module switched off before the first scan and an app installed: a scan soon after it is switched on again" sw_soon
+}
+sw_case_twice() {
+    sw_scanned && sw_off && sw_pause 5
+    sw_install second
+    sw_pause 10
+    sw_on
+    sw_off
+    sw_pause 10
+    sw_is "watcher, the module switched on, off and on again after an app was installed: a scan soon after that" sw_soon
+}
+sw_restarted() { [ "$(sw_lines watching)" -ge 2 ]; }
+sw_case_ended() {
+    : >"$W/inotifyd-ends"
+    sw_is "watcher, inotifyd ended: it is started again, and a scan runs" eval 'sw_until 120 sw_restarted && sw_until 60 sw_more scan 0'
+    sw_off
+    sw_pause 5
+    sw_install second
+    sw_pause 10
+    sw_is "watcher, inotifyd was started again, then an app installed while the module is switched off: a scan soon after it is switched on" sw_soon
+}
+sw_sleeps_long() { [ "$(tail -n 1 "$W/sleeps")" -ge 600 ]; }
+sw_case_on() {
+    sw_now
+    began=$t
+    sw_until 100 sw_more scan 1
+    first=$(sed -n '1s/ .*//p' "$W/calls")
+    sw_is "watcher, a normal start: a scan and a check after half a minute, one more scan after that" \
+        eval '[ "$(sw_calls)" = "scan check scan " ] && [ $((first - began)) -ge 25 ]'
+    sw_until 40 sw_sleeps_long
+    woken=$(sw_lines sleeps)
+    sw_pause 80
+    sw_is "watcher, nothing was switched and nothing happened: no more scans" [ "$(sw_calls)" = "scan check scan " ]
+    sw_is "watcher, nothing was switched and nothing happened: it sleeps on" [ "$(sw_lines sleeps)" = "$woken" ]
+    sw_install second
+    sw_until 60 sw_more scan 3
+    sw_is "watcher, an app installed: a scan and one more" [ "$(sw_calls)" = "scan check scan scan scan " ]
+}
+sw_data() { ls -l "$W/data"; cat "$W/data/status"; }
+sw_case_off() {
+    sw_scanned && sw_off && sw_pause 5
+    n=$(sw_lines calls)
+    sw_install second
+    sw_store_starts 1700000000
+    before=$(sw_data)
+    sw_pause 15
+    woken=$(sw_lines sleeps)
+    sw_pause 100
+    woken=$(($(sw_lines sleeps) - woken))
+    sw_is "watcher, the module is switched off: an installed app and a start of the Play Store run nothing" [ "$(sw_lines calls)" = "$n" ]
+    sw_is "watcher, the module is switched off: nothing is written to its data" [ "$(sw_data)" = "$before" ]
+    sw_is "watcher, the module is switched off: it does not wake up every few seconds" [ "$woken" -le 10 ]
+    n=$(sw_count scan)
+    sw_on
+    sw_install third
+    sw_is "watcher, an app installed in the moment the module is switched on: a scan soon" sw_until 60 sw_more scan "$n"
+    n=$(sw_count check)
+    sw_store_starts 1700000100
+    sw_is "watcher, the Play Store starts after the module was switched on again: the self-check runs" sw_until 60 sw_more check "$n"
+}
+sw_case_remove() {
+    sw_scanned && sw_off remove && sw_pause 5
+    n=$(sw_lines calls)
+    sw_install second
+    sw_store_starts 1700000000
+    sw_pause 40
+    sw_is "watcher, the module is marked for removal: nothing runs" [ "$(sw_lines calls)" = "$n" ]
+    have pgrep || { echo "skip watcher, the module is removed: it ends (no pgrep)"; return; }
+    "$REAL_RM" -rf "$W/mod"
+    sw_event D "$W/mod"
+    sw_event n "$W/app" third
+    sw_is "watcher, the module is removed: it ends" sw_until 60 not pgrep -f "$W/mod/service.sh"
+}
+sw_case_poll() {
+    sw_until 100 sw_more scan 1
+    sw_pause 40
+    sw_is "watcher without inotifyd, nothing was switched: a scan and one more, no others" [ "$(sw_calls)" = "scan scan " ]
+    sw_off
+    sw_pause 6
+    sw_install second
+    sw_store_starts 1700000000
+    sw_pause 20
+    sw_is "watcher without inotifyd, the module is switched off: nothing runs" [ "$(sw_calls)" = "scan scan " ]
+    sw_is "watcher without inotifyd, an app installed while the module is switched off: a scan soon after it is switched on again" sw_soon
+    sw_is "watcher without inotifyd, the Play Store started while the module is switched off: the self-check runs after it is switched on" \
+        sw_until 60 sw_more check 0
+}
+
+sw_ticks &
+sw_ticker=$!
+i=0
+until [ -e "$SW/uptime" ] || [ $i -ge 100 ]; do sleep 0.1; i=$((i + 1)); done
+sw_run= sw_pids=
+"$SH" -c 'read -t 0.1 x </dev/null' 2>/dev/null
+if [ $? -le 1 ]; then
+    sw_run="app moment early twice ended on off remove"
+else
+    skipped "watcher switched off and on ($SH has no read -t for a part of a second)"
+fi
+for c in $sw_run poll; do
+    mkdir "$SW/$c"
+    [ "$c" != poll ] || : >"$SW/$c/no-inotifyd"
+    (
+        W=$SW/$c
+        sw_start
+        "sw_case_$c"
+        "$REAL_RM" -rf "$W/mod"
+        [ ! -e "$W/events" ] || sw_event n "$W/app" last
+    ) >"$SW/$c.rows" 2>"$SW/$c.err" &
+    sw_pids="$sw_pids $!"
+done
+for c in $sw_pids; do wait "$c"; done
+for c in $sw_run poll; do
+    [ -s "$SW/$c.rows" ] || no "watcher switched off and on: the case $c gave no result"
+    while read -r r n; do
+        case "$r" in ok) ok "$n" ;; no) no "$n" ;; skip) skipped "$n" ;; esac
+    done <"$SW/$c.rows"
+done
+if have pkill; then pkill -f "$SW/.*/mod/service.sh" 2>/dev/null; fi
+rm -f "$SW/ticks"
+wait "$sw_ticker"
+
+# ---------------------------------------------------------------------------
+# build.sh: where the zip lands. OUT_DIR may be a relative path, seen from the
+# folder the build was started in; an older zip stays until a new one can take
+# its place; "Done" only when the zip is there. The real build.sh packs a copy
+# of module/ with the real zip; ndk-build is a stand-in (-C and NDK_LIBS_OUT
+# as the real one takes them, status 2 on an error, as make ends).
+# ---------------------------------------------------------------------------
+
+# bo_run <folder to start in> <OUT_DIR, or "default" for none> [folder of stand-ins]
+bo_run() {
+    (
+        cd "$1" || exit 99
+        if [ "$2" = default ]; then unset OUT_DIR; else OUT_DIR=$2 && export OUT_DIR; fi
+        PATH=${3:+$3:}$PATH ANDROID_NDK_HOME=$BO/${BO_NDK:-ndk} bash "$BO_P/build.sh"
+    ) </dev/null >"$C/out" 2>"$C/err"
+    rc=$?
+}
+# removes the results of the row before, makes the folder to start in
+bo_clean() {
+    rm -rf "${BO:?}/start" "${BO_P:?}/dist" "${BO_P:?}/${BO_Z:?}" "${BO_P:?}/out/${BO_Z:?}"
+    mkdir -p "$BO/start/sub"
+}
+# an older zip of the same version, which holds a file that is gone since
+bo_older() { mkdir -p "$1" && cp "$BO/older.zip" "$1/$BO_Z"; }
+bo_older_stays() { cmp -s "$BO/older.zip" "$1/$BO_Z"; }
+bo_names() { ls -A "$1" 2>/dev/null | grep -vxF "$BO_Z"; }
+# bo_new <folder>: the build passed and the folder has the new zip
+bo_new() { [ "$rc" = 0 ] && cmp -s "$BO/ref/$BO_Z" "$1/$BO_Z"; }
+# the build ended with an error and does not say "Done"
+bo_failed() { [ "$rc" != 0 ] && ! grep -q "==> Done" "$C/out" "$C/err"; }
+# bo_lands <folder to start in> <OUT_DIR> <folder that gets the zip>: builds;
+# the new zip is there, and nothing else is new beside it
+bo_lands() {
+    bo_before=$(bo_names "$3")
+    bo_run "$1" "$2"
+    bo_new "$3" && [ "$(bo_names "$3")" = "$bo_before" ] ||
+        { echo "     exit $rc, last line: $(tail -n 1 "$C/out")"; return 1; }
+}
+# bo_done_true <folder it was started in>: "Done" was not printed, or the zip it names is there
+bo_done_true() {
+    grep -q "==> Done" "$C/out" || return 0
+    bo_named=$(sed -n 's/^==> Done: //p' "$C/out")
+    (cd "$1" && [ -n "$bo_named" ] && cmp -s "$BO/ref/$BO_Z" "$bo_named")
+}
+
+# (tests/release.sh runs this suite in a copy whose build.sh is a stub: skipped there)
+if ! grep -q 'ndk-build' "$ROOT/build.sh"; then
+    skipped "build.sh OUT_DIR (build.sh is a stub here)"
+elif have bash && have zip; then
+    fresh
+    BO=$C/build
+    BO_P="$BO/my project"
+    BO_NDK=
+    BO_Z=play-detach-$(sed -n 's/^version=//p' "$ROOT/module/module.prop").zip
+    mkdir -p "$BO_P" "$BO/ndk" "$BO/ndk-fails" "$BO/ndk-empty" "$BO/zip-full" "$BO/zip-killed" "$BO/zip-other"
+    cp -R "$ROOT/module" "$ROOT/src" "$ROOT/build.sh" "$ROOT/LICENSE" "$BO_P/"
+    [ ! -f "$ROOT/NOTICE" ] || cp "$ROOT/NOTICE" "$BO_P/"
+    cat >"$BO/ndk/ndk-build" <<'STUB'
+#!/bin/sh
+o= d=.
+while [ $# -gt 0 ]; do
+    case "$1" in
+        -C) d=$2; shift ;;
+        NDK_LIBS_OUT=*) o=${1#NDK_LIBS_OUT=} ;;
+    esac
+    shift
+done
+cd "$d" || exit 2
+mkdir -p "$o/arm64-v8a" && printf 'library\n' >"$o/arm64-v8a/libplay-detach.so"
+STUB
+    # one that fails although a library is there, and one that leaves none
+    { cat "$BO/ndk/ndk-build"; echo 'echo "make: *** [obj/local/arm64-v8a/libplay-detach.so] Error 1" >&2; exit 2'; } >"$BO/ndk-fails/ndk-build"
+    printf '#!/bin/sh\nexit 0\n' >"$BO/ndk-empty/ndk-build"
+    # zip on a full disk (its texts go to stdout, it leaves no file), zip that is killed
+    cat >"$BO/zip-full/zip" <<'STUB'
+#!/bin/sh
+cat >/dev/null
+printf '\nzip I/O error: No space left on device\nzip error: Output file write failure (write error on zip file)\n'
+exit 14
+STUB
+    printf '#!/bin/sh\ncat >/dev/null\nkill -9 $$\n' >"$BO/zip-killed/zip"
+    chmod 755 "$BO"/ndk*/ndk-build "$BO/zip-full/zip" "$BO/zip-killed/zip"
+
+    # the zip all others are compared with
+    bo_run "$BO_P" "$BO/ref"
+    check "build.sh, absolute OUT_DIR that is not there yet: made, holds the zip of this version and nothing else" \
+        all 'rc_is 0' '[ "$(ls -A "$BO/ref")" = "$BO_Z" ]' 'zip -sf "$BO/ref/$BO_Z" | grep -q "^ *module.prop$"' \
+        'zip -sf "$BO/ref/$BO_Z" | grep -q "^ *zygisk/arm64-v8a.so$"'
+    check "build.sh, absolute OUT_DIR: the last line names the zip" \
+        [ "$(tail -n 1 "$C/out")" = "==> Done: $BO/ref/$BO_Z" ]
+    cp "$BO/ref/$BO_Z" "$BO/older.zip"
+    echo gone >"$BO/gone.txt"
+    (cd "$BO" && zip -qX older.zip gone.txt)
+
+    # --- a relative OUT_DIR ---
+
+    bo_clean
+    bo_older "$BO_P"
+    check "build.sh, OUT_DIR=. in the project: the new zip takes the place of the older one there" bo_lands "$BO_P" . "$BO_P"
+    check "build.sh, OUT_DIR=. in the project: Done only with the zip it names" bo_done_true "$BO_P"
+    bo_clean
+    bo_older "$BO_P/dist"
+    check "build.sh, relative OUT_DIR with an older zip: the new one takes its place" bo_lands "$BO_P" dist "$BO_P/dist"
+    bo_clean
+    check "build.sh, relative OUT_DIR that is not there yet: made, holds the zip and nothing else" bo_lands "$BO_P" dist "$BO_P/dist"
+    bo_clean
+    check "build.sh, OUT_DIR=out in the project: the zip is there" bo_lands "$BO_P" out "$BO_P/out"
+    bo_clean
+    check "build.sh, relative OUT_DIR, started in another folder: the zip is in that folder, not in the project" \
+        all 'bo_lands "$BO/start" dist "$BO/start/dist"' '[ ! -e "$BO_P/dist" ]'
+    bo_clean
+    check "build.sh, OUT_DIR=., started in another folder: the zip is in that folder" bo_lands "$BO/start" . "$BO/start"
+    bo_clean
+    check "build.sh, OUT_DIR=..: the zip is in the folder above the one it was started in" bo_lands "$BO/start/sub" .. "$BO/start"
+    check "build.sh, OUT_DIR=..: Done only with the zip it names" bo_done_true "$BO/start/sub"
+    bo_clean
+    check "build.sh, relative OUT_DIR of two new folders, with spaces and a slash at its end: the zip is there" \
+        bo_lands "$BO/start/sub" "../my builds/of today/" "$BO/start/my builds/of today"
+
+    # --- an older zip when the build fails while it packs ---
+
+    for bo_how in "full:the disk is full" "killed:zip is killed"; do
+        bo_clean
+        bo_older "$BO/start/abs"
+        bo_run "$BO_P" "$BO/start/abs" "$BO/zip-${bo_how%%:*}"
+        check "build.sh, ${bo_how#*:}: ends with an error, no Done" bo_failed
+        check "build.sh, ${bo_how#*:}: the older zip stays" bo_older_stays "$BO/start/abs"
+    done
+    bo_clean
+    bo_older "$BO_P/out"
+    bo_run "$BO_P" default "$BO/zip-full"
+    check "build.sh without OUT_DIR, the disk is full: the older zip stays" all bo_failed 'bo_older_stays "$BO_P/out"'
+    bo_clean
+    bo_older "$BO/start/dist"
+    bo_run "$BO/start" dist "$BO/zip-full"
+    check "build.sh, relative OUT_DIR, the disk is full: the older zip stays" all bo_failed 'bo_older_stays "$BO/start/dist"'
+    bo_clean
+    bo_run "$BO_P" "$BO/start/abs" "$BO/zip-full"
+    check "build.sh, the disk is full, no older zip: ends with an error, nothing in OUT_DIR" \
+        all bo_failed '[ -z "$(ls -A "$BO/start/abs" 2>/dev/null)" ]'
+
+    # --- what stays as it is ---
+
+    for bo_dir in default ""; do
+        bo_clean
+        bo_older "$BO_P/out"
+        bo_run "$BO/start" "$bo_dir"
+        check "build.sh, OUT_DIR ${bo_dir:-empty}, started in another folder: the new zip in out of the project, nothing in that folder" \
+            all 'bo_new "$BO_P/out"' '[ "$(ls -A "$BO/start")" = sub ]'
+    done
+    bo_clean
+    bo_older "$BO/start/my builds"
+    echo other >"$BO/start/my builds/play-detach-v0.1.zip"
+    echo note >"$BO/start/my builds/note.txt"
+    check "build.sh, absolute OUT_DIR with a space and an older zip: nothing of the older one in the new one" \
+        bo_lands "$BO/start" "$BO/start/my builds/" "$BO/start/my builds"
+    check "build.sh, absolute OUT_DIR: the zip of another version and other files there stay" \
+        all '[ "$(cat "$BO/start/my builds/play-detach-v0.1.zip")" = other ]' '[ "$(cat "$BO/start/my builds/note.txt")" = note ]'
+    bo_clean
+    bo_older "$BO/start/abs"
+    chmod 444 "$BO/start/abs/$BO_Z"
+    check "build.sh, a write-protected older zip: the new one takes its place" bo_lands "$BO_P" "$BO/start/abs" "$BO/start/abs"
+    bo_clean
+    mkdir "$BO/start/abs"
+    echo kept >"$BO/start/kept"
+    ln -s ../kept "$BO/start/abs/$BO_Z"
+    check "build.sh, a link at the name of the zip: replaced by the zip, the file it points to stays" \
+        all 'bo_lands "$BO_P" "$BO/start/abs" "$BO/start/abs"' '[ ! -L "$BO/start/abs/$BO_Z" ]' '[ "$(cat "$BO/start/kept")" = kept ]'
+    for bo_mask in 022:644 077:600; do
+        bo_clean
+        bo_umask=$(umask)
+        umask "${bo_mask%:*}"
+        bo_run "$BO_P" "$BO/start/abs"
+        umask "$bo_umask"
+        check "build.sh, umask ${bo_mask%:*}: the zip has mode ${bo_mask#*:}" \
+            all 'bo_new "$BO/start/abs"' '[ "$(stat -c %a "$BO/start/abs/$BO_Z")" = "${bo_mask#*:}" ]'
+    done
+    # what a build that was cut off left in out, a zip in the staging folder too
+    bo_clean
+    mkdir -p "$BO_P/out/stage/zygisk" "$BO_P/out/build/libs/arm64-v8a"
+    cp "$BO/older.zip" "$BO_P/out/stage/$BO_Z"
+    echo old >"$BO_P/out/stage/zygisk/old.so"
+    echo old >"$BO_P/out/build/libs/arm64-v8a/libplay-detach.so"
+    check "build.sh after a build that was cut off: nothing of it in the zip" bo_lands "$BO_P" "$BO/start/abs" "$BO/start/abs"
+    # another copy, of another version, builds into the same folder while this one packs
+    cp -R "$BO_P" "$BO/other"
+    sed 's/^version=.*/version=v0.2/' "$BO_P/module/module.prop" >"$BO/other/module/module.prop"
+    {
+        echo '#!/bin/sh'
+        echo "PATH=\${PATH#*:} bash \"$BO/other/build.sh\" </dev/null >\"$C/other.log\" 2>&1 || echo failed >\"$C/other.failed\""
+        echo "exec \"$(command -v zip)\" \"\$@\""
+    } >"$BO/zip-other/zip"
+    chmod 755 "$BO/zip-other/zip"
+    bo_clean
+    bo_run "$BO_P" "$BO/start/abs" "$BO/zip-other"
+    check "build.sh, two copies build into one folder at the same time: both zips and nothing else there" \
+        all 'bo_new "$BO/start/abs"' '[ ! -e "$C/other.failed" ]' '[ "$(bo_names "$BO/start/abs")" = play-detach-v0.2.zip ]' \
+        'zip -sf "$BO/start/abs/play-detach-v0.2.zip" | grep -q "^ *module.prop$"'
+
+    for bo_how in "fails:ndk-build fails" "empty:ndk-build leaves no library" "none:no NDK"; do
+        for bo_dir in "$BO/start/dist" dist; do
+            bo_clean
+            bo_older "$BO/start/dist"
+            BO_NDK=ndk-${bo_how%%:*}
+            bo_run "$BO/start" "$bo_dir"
+            BO_NDK=
+            case "$bo_dir" in /*) bo_kind=absolute ;; *) bo_kind=relative ;; esac
+            check "build.sh, ${bo_how#*:}, $bo_kind OUT_DIR: ends with an error, no Done, the older zip stays" \
+                all bo_failed 'bo_older_stays "$BO/start/dist"' '[ -z "$(bo_names "$BO/start/dist")" ]'
+        done
+    done
+    for bo_dir in "$BO/start/file" file file/dist; do
+        bo_clean
+        echo kept >"$BO/start/file"
+        bo_run "$BO/start" "$bo_dir"
+        case "$bo_dir" in /*) bo_kind="absolute OUT_DIR is a file" ;; file) bo_kind="relative OUT_DIR is a file" ;; *) bo_kind="relative OUT_DIR below a file" ;; esac
+        check "build.sh, $bo_kind: ends with an error, no Done, the file stays" \
+            all bo_failed '[ "$(cat "$BO/start/file")" = kept ]'
+    done
+    if [ "$(id -u)" != 0 ]; then
+        bo_clean
+        bo_older "$BO/start/abs"
+        chmod 555 "$BO/start/abs"
+        bo_run "$BO_P" "$BO/start/abs"
+        chmod 755 "$BO/start/abs"
+        check "build.sh, OUT_DIR without the right to write: ends with an error, no Done, the older zip stays" \
+            all bo_failed 'bo_older_stays "$BO/start/abs"'
+    else
+        skipped "build.sh, OUT_DIR without the right to write (root may write everywhere)"
+    fi
+    rm -rf "${BO:?}"
+else
+    skipped "build.sh OUT_DIR (needs bash and zip)"
+fi

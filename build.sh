@@ -38,13 +38,16 @@ cp "$ROOT/LICENSE" "$STAGE/"
 
 echo "==> Packing $ZIP_NAME"
 mkdir -p "$OUT_DIR"
-rm -f "$OUT_DIR/$ZIP_NAME"
 # The same files give the same zip bytes: fixed modes and times (UTC: zip keeps
 # local time), names in a fixed order, no extra file attributes (zip -X)
 find "$STAGE" -type d -exec chmod 755 {} +
 find "$STAGE" -type f -perm /111 -exec chmod 755 {} +
 find "$STAGE" -type f ! -perm /111 -exec chmod 644 {} +
 find "$STAGE" -exec env TZ=UTC0 touch -h -d '2000-01-01 00:00:00' {} +
-(cd "$STAGE" && find . -mindepth 1 | sed 's|^\./||' | LC_ALL=C sort | TZ=UTC0 zip -qX9 "$OUT_DIR/$ZIP_NAME" -@)
+(cd "$STAGE" && find . -mindepth 1 | sed 's|^\./||' | LC_ALL=C sort | TZ=UTC0 zip -qX9 "$BUILD/new.zip" -@)
+# Only now into OUT_DIR: it may be relative (zip runs in another folder), and an
+# older zip there stays until the new one is complete. A copy to another file
+# system that fails leaves a part of the zip
+mv -fT "$BUILD/new.zip" "$OUT_DIR/$ZIP_NAME" || { rm -f "$OUT_DIR/$ZIP_NAME"; exit 1; }
 
 echo "==> Done: $OUT_DIR/$ZIP_NAME"

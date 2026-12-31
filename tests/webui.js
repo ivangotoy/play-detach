@@ -32,7 +32,7 @@ function fn(name) {
 // Put before the body, so a function of app.js can keep state of its own.
 function withOwn(given, body) {
   const own = new Map();
-  for (const m of src.matchAll(/^(?:let (\w+)\b.*;|const (\w+) = (?:new (?:Weak)?(?:Map|Set)\(\)|[{[(\d"].*);)(?: *\/\/.*)?$/gm)) own.set(m[1] || m[2], () => m[0]);
+  for (const m of src.matchAll(/^(?:let (\w+)\b.*;|const (\w+) = (?:new (?:Weak)?(?:Map|Set)\(\)|[{[(\d"'`].*);)(?: *\/\/.*)?$/gm)) own.set(m[1] || m[2], () => m[0]);
   for (const m of src.matchAll(/^(?:async )?function (\w+)\(/gm)) own.set(m[1], () => fn(m[1]));
   for (const m of body.matchAll(/^(?:async )?function (\w+)\(|\b(?:let|const) (\w+) =|, (\w+) = /gm)) own.delete(m[1] || m[2] || m[3]);
   for (const name of given) own.delete(name);
@@ -48,6 +48,9 @@ function withOwn(given, body) {
   }
   return all;
 }
+
+// A function with these given names around parts of app.js and what they use
+const taken = (given, ...parts) => new Function(...given, withOwn(given, parts.join("\n")));
 
 function load(storage, exec) {
   const body = [constLine("sq"), constLine("BACKUP_DIR"), fn("startDir"), "return { sq, startDir, BACKUP_DIR };"].join("\n");
@@ -314,25 +317,23 @@ async function main() {
     "com.example.n": { packageName: "com.example.n", appLabel: "App N", versionName: "7.0", isSystem: false },
   };
   const appsMap = new Map();
-  const menuBody = [
+  const menu = taken(
+    ["apps", "hasPkgApi", "listPackages", "getPackagesInfo", "nextFrame", "exec", "lines", "selected",
+      "$", "t", "installerName", "lastChange", "when", "srcText", "makeIcon", "CLI"],
     constLine("PKG_RE"),
     fn("addApp"),
     fn("loadPackages"),
     fn("loadInstallers"),
     "let sheetApp = null;",
     fn("openAppSheet"),
-    "return { loadPackages, loadInstallers, openAppSheet };",
-  ].join("\n");
-  const menu = new Function(
-    "apps", "hasPkgApi", "listPackages", "getPackagesInfo", "nextFrame", "exec", "lines", "selected",
-    "$", "t", "installerName", "lastChange", "when", "srcText", "makeIcon", menuBody
+    "return { loadPackages, loadInstallers, openAppSheet };"
   )(
     appsMap, true,
     (type) => (type === "user" ? ["com.example.a", "com.example.b"] : []),
     (pkgs) => pkgs.map((p) => infos[p]).filter(Boolean),
     async () => {}, async () => ({ errno: 1, stdout: "", stderr: "" }),
     (x) => x.split("\n").map((l) => l.trim()).filter(Boolean), new Set(),
-    el$, (k, ...a) => `${k}:${a.join(",")}`, (i) => i, () => null, (x) => x, (x) => x, () => ({})
+    el$, (k, ...a) => `${k}:${a.join(",")}`, (i) => i, () => null, (x) => x, (x) => x, () => ({}), "CLI"
   );
   await menu.loadPackages();
   await menu.loadInstallers(Promise.resolve({
@@ -356,9 +357,9 @@ async function main() {
   // reloadList: the detached marks change only when the list could be read
   const listApps = new Map();
   let listRes = { errno: 0, stdout: "com.example.a\ncom.example.gone\n", stderr: "" };
-  const reload = new Function(
-    "apps", "exec", "CLI", "lines", "render", "loadAutoLog", "showAutoNote",
-    [constLine("PKG_RE"), fn("loadDetached"), fn("reloadList"), "return reloadList;"].join("\n")
+  const reload = taken(
+    ["apps", "exec", "CLI", "lines", "render", "loadAutoLog", "showAutoNote"],
+    constLine("PKG_RE"), fn("loadDetached"), fn("reloadList"), "return reloadList;"
   )(
     listApps, async () => listRes, "CLI", (x) => x.split("\n").map((l) => l.trim()).filter(Boolean),
     () => {}, async () => {}, () => {}
@@ -464,9 +465,9 @@ async function main() {
 
   // loadHistory: a failed read keeps the shown history
   let histRes = { errno: 0, stdout: "1700000000 detach user com.example.a\n", stderr: "" };
-  const hist = new Function(
-    "exec", "CLI", "lines",
-    [constLine("PKG_RE"), "let changes = [];", fn("loadHistory"), "return { loadHistory, get: () => changes };"].join("\n")
+  const hist = taken(
+    ["exec", "CLI", "lines"],
+    constLine("PKG_RE"), "let changes = [];", fn("loadHistory"), "return { loadHistory, get: () => changes };"
   )(async () => histRes, "CLI", (x) => x.split("\n").map((l) => l.trim()).filter(Boolean));
   await hist.loadHistory();
   check("loadHistory: the history is read", hist.get().length === 1 && hist.get()[0].pkg === "com.example.a");
@@ -478,11 +479,11 @@ async function main() {
   // cannot be read again right after the clear
   for (const kind of ["auto", "hist"]) {
     let pending = null;
-    const clr = new Function(
-      "exec", "change", "CLI", "lines", "confirmAsk", "toast", "t", "showAutoNote", "refreshStatus",
-      [constLine("PKG_RE"), 'let autoLog = [{ time: 1700000000, pkg: "com.example.a" }];',
+    const clr = taken(
+      ["exec", "change", "CLI", "lines", "confirmAsk", "toast", "t", "showAutoNote", "refreshStatus"],
+      constLine("PKG_RE"), 'let autoLog = [{ time: 1700000000, pkg: "com.example.a" }];',
         'let changes = [{ time: 1700000000, what: "detach", src: "user", pkg: "com.example.a" }];',
-        fn("loadAutoLog"), fn("loadHistory"), fn("askClear"), "return { askClear, auto: () => autoLog, hist: () => changes };"].join("\n")
+        fn("loadAutoLog"), fn("loadHistory"), fn("askClear"), "return { askClear, auto: () => autoLog, hist: () => changes };"
     )(
       async () => ({ errno: 1, stdout: "", stderr: "Error: cannot read" }), async () => ({ errno: 0, stdout: "", stderr: "" }), "CLI",
       (x) => x.split("\n").map((l) => l.trim()).filter(Boolean), (a, b, c, action) => (pending = action()),
@@ -1120,41 +1121,79 @@ class Phone {
     this.onDisk = null;
     for (const d of ["bin", "mod", "proc", "storage/Play-Detach", "storage/Download"]) fs.mkdirSync(path.join(dir, d), { recursive: true });
     const put = (file, text) => fs.writeFileSync(path.join(dir, file), `#!/bin/sh\n${text}\n`, { mode: 0o755 });
-    for (const c of ["am", "cmd", "su", "magisk", "logcat", "dumpsys"]) put(`bin/${c}`, "exit 0");
+    for (const c of ["am", "su", "magisk", "logcat"]) put(`bin/${c}`, "exit 0");
+    // every app the phone knows; none of them on an adopted SD card
+    put("bin/dumpsys", `[ "$*" = "package packages" ] || exit 0
+echo "Packages:"
+while read -r p k i there work; do printf '  Package [%s] (6f1d2ab):\\n    appId=10123\\n' "$p"; done <"${dir}/data/pm-apps"`);
     put("bin/id", "echo 0");
     put("bin/pidof", "exit 1");
     // the time of the page's clock
     put("bin/date", 'case "$1" in +%s) echo "$PAGE_NOW" ;; *) echo "2001-02-03 04:05" ;; esac');
     const mv = cp.spawnSync("sh", ["-c", "command -v mv"], { encoding: "utf8" }).stdout.trim();
     put("bin/mv", `[ ! -f "${dir}/data/disk-full" ] || { echo "mv: No space left on device" >&2; exit 1; }\nexec "${mv}" "$@"`);
+    // cmd hands these on to pm and to the list of users
+    put("bin/cmd", `case "$1 $2" in "package "*) shift; exec "${dir}/bin/pm" "$@" ;; "user list") exec "${dir}/bin/pm" list users ;; esac`);
+    put("bin/getprop", `v=13; [ ! -f "${dir}/data/pm-android" ] || read -r v <"${dir}/data/pm-android"
+case "$1" in ro.build.version.release) echo "$v" ;; ro.build.version.sdk) case "$v" in 10) echo 29 ;; 11) echo 30 ;; 12) echo 31 ;; *) echo 33 ;; esac ;; esac`);
     // pm list packages: one line per app in no order, two spaces before
     // installer=; -u also names the apps that are removed for the user; pm path
-    // says nothing and exits 1 for an app that is not there
-    put("bin/pm", `[ ! -f "${dir}/data/pm-fails" ] || { echo "cmd: Can't find service: package" >&2; exit 20; }
-[ ! -f "${dir}/data/pm-empty" ] || exit 0
-[ "$1" != path ] || { while read -r p k i there; do [ "$p" = "$2" ] && [ "$there" = 1 ] && echo "package:/data/app/$p/base.apk" && exit 0; done <"${dir}/data/pm-apps"; exit 1; }
-[ "$1 $2" = "list packages" ] || exit 255
-shift 2
+    // says nothing and exits 1 for an app that is not there.
+    // The users (AOSP, PackageManagerShellCommand.java and PackageManagerService.java):
+    // without --user Android 13 lists the apps of all users, each line once, 10 to
+    // 12 those of the main user 0 only. --user all: 13 the same, 11 and 12 every app
+    // that is known, also one that was removed and has left its data, 10 nothing. An
+    // unknown user has no apps. The files pm-android (the version, 13 without it)
+    // and pm-profile (there is a work profile, user 10: running or off) say which
+    put("bin/pm", `d="${dir}/data"
+[ ! -f "$d/pm-fails" ] || { echo "cmd: Can't find service: package" >&2; exit 20; }
+[ ! -f "$d/pm-empty" ] || exit 0
+v=13; [ ! -f "$d/pm-android" ] || read -r v <"$d/pm-android"
+if [ "$1 $2" = "list users" ]; then
+    printf 'Users:\\n\\tUserInfo{0:Owner:c13} running\\n'
+    [ ! -f "$d/pm-profile" ] || { read -r run <"$d/pm-profile"; [ "$run" = running ] && run=" running" || run=; printf '\\tUserInfo{10:Work profile:1030}%s\\n' "$run"; }
+    exit 0
+fi
+what="$1 $2"
+case "$what" in "list packages") shift 2; who=0; [ "$v" -lt 13 ] || who=all ;; "path "*) shift; who=0 ;; *) exit 255 ;; esac
 kind= inst= gone= dis= filter=
 while [ $# -gt 0 ]; do
     case "$1" in
-        -3) kind=user ;; -s) kind=system ;; -i) inst=1 ;; -u) gone=1 ;; -d) dis=1 ;; -e) ;; --user) shift ;;
+        -3) kind=user ;; -s) kind=system ;; -i) inst=1 ;; -u) gone=1 ;; -d) dis=1 ;; -e) ;;
+        --user)
+            [ ! -f "$d/pm-no-user" ] || { echo "Error: Unknown option: --user"; exit 255; }
+            shift; who=$1
+            case "$who" in cur | current) who=0 ;; all) ;; '' | *[!0-9]*) echo "Error: java.lang.IllegalArgumentException: Bad user number: $who"; exit 255 ;; esac ;;
         -*) echo "Error: Unknown option: $1"; exit 255 ;;
         *) filter=$1 ;;
     esac
     shift
 done
 [ -z "$dis" ] || exit 0
-while read -r p k i there; do
-    [ -z "$kind" ] || [ "$kind" = "$k" ] || continue
-    [ "$there" = 1 ] || [ -n "$gone" ] || continue
-    case "$p" in *"$filter"*) echo "package:$p\${inst:+  installer=$i}" ;; esac
-done <"${dir}/data/pm-apps"`);
+[ "$who" != 10 ] || [ ! -f "$d/pm-fails-work" ] || { echo "cmd: Failure calling service package: Broken pipe (32)" >&2; exit 224; }
+while read -r p k i there work; do
+    case "$who$v" in
+        0*) h=$there ;;
+        all10) h=0 ;;
+        all11 | all12) h=1 ;;
+        all*) h=$there; [ "$work" != 1 ] || h=1 ;;
+        *) h=0; [ "$who" != 10 ] || [ ! -f "$d/pm-profile" ] || h=$work ;;
+    esac
+    [ "$h" = 1 ] || [ -n "$gone" ] || continue
+    case "$what" in
+        path*) [ "$p" != "$filter" ] || { echo "package:/data/app/$p/base.apk"; exit 0; } ;;
+        *)
+            [ -z "$kind" ] || [ "$kind" = "$k" ] || continue
+            case "$p" in *"$filter"*) echo "package:$p\${inst:+  installer=$i}" ;; esac ;;
+    esac
+done <"$d/pm-apps"
+case "$what" in path*) exit 1 ;; esac
+exit 0`);
     // the command's own folder is the repository: the copy only starts it
     put("mod/play-detach", `exec "${process.env.SH || "sh"}" "${root}/module/play-detach" "$@"`);
     this.env = { ...process.env, PATH: `${dir}/bin:${process.env.PATH}`, PD_BB: "1", PD_DATA_DIR: `${dir}/data`, PD_STORAGE: `${dir}/storage`, PD_PROC: `${dir}/proc` };
   }
-  setApps(apps) { this.files = { ...this.files, "data/pm-apps": { text: apps.map((a) => `${a.pkg} ${a.system ? "system" : "user"} ${a.by} ${a.gone ? 0 : 1}\n`).join(""), time: 1 } }; }
+  setApps(apps) { this.files = { ...this.files, "data/pm-apps": { text: apps.map((a) => `${a.pkg} ${a.system ? "system" : "user"} ${a.by} ${a.gone ? 0 : 1} ${a.work ? 1 : 0}\n`).join(""), time: 1 } }; }
   put(name, text) { this.files = { ...this.files, [`data/${name}`]: { text, time: Math.floor(this.clock.now / 1000) } }; }
   drop(name) { const { [`data/${name}`]: _, ...rest } = this.files; this.files = rest; }
   run(cmd) {
@@ -1174,7 +1213,7 @@ done <"${dir}/data/pm-apps"`);
         fs.utimesSync(at(name), f.time, f.time);
       }
     }
-    const real = cmd.split("/data/adb/modules/play-detach").join(at("mod")).split("/data/adb/play-detach").join(at("data")).split("/data/media/0").join(at("storage"));
+    const real = cmd.split("/data/system/users").join(at("users")).split("/data/user").join(at("user")).split("/data/adb/modules/play-detach").join(at("mod")).split("/data/adb/play-detach").join(at("data")).split("/data/media/0").join(at("storage"));
     const r = cp.spawnSync("sh", ["-c", real], { cwd: work, encoding: "utf8", env: { ...this.env, PAGE_NOW: String(now) } });
     const back = (x) => (x || "").split(at("data")).join("/data/adb/play-detach").split(at("storage")).join("/data/media/0");
     const res = { errno: r.status, stdout: back(r.stdout), stderr: back(r.stderr) };
@@ -1218,12 +1257,16 @@ const [ALPHA, BETA, GAMMA, DELTA, VIDEO, GONE] = ["alpha", "beta", "gamma", "del
 const PAGE_START = Math.floor(Date.now() / 1000) * 1000;
 let phone = null;
 
-// Opens the page. o.list: the detached apps; o.apps: the apps on the phone;
+// Opens the page. o.list: the detached apps; o.apps: the apps on the phone (gone:
+// not there for the main user, work: there in the work profile);
 // o.api false: a manager without the package calls; o.manager(what, apps,
 // seconds since the start): what it answers for "user", "system" (names) and
 // "info" (entries), undefined = as a manager that works; o.files: files in the
 // data folder; o.fresh: the list was changed just now; o.each(p): called at
-// every step of the clock; o.first: how long to wait for the first drawing
+// every step of the clock; o.first: how long to wait for the first drawing;
+// o.lang: the language the page remembers, null = none; o.bridge false: opened
+// without a root manager; o.android: the version of the phone, o.profile: its work
+// profile, "running" or "off"
 async function openPage(o = {}) {
   phone = phone || new Phone(path.join(work, "page"));
   const clock = new PageClock(PAGE_START);
@@ -1234,6 +1277,13 @@ async function openPage(o = {}) {
   phone.setApps(apps);
   phone.put("no-auto-backup", "");
   phone.put("lang", "en\n");
+  if (o.android) phone.put("pm-android", `${o.android}\n`);
+  if (o.profile) phone.put("pm-profile", `${o.profile}\n`);
+  for (const d of ["user", "users"]) fs.rmSync(path.join(phone.dir, d), { recursive: true, force: true });
+  for (const u of o.profile ? ["0", "10"] : ["0"]) {
+    for (const d of ["user", "users"]) fs.mkdirSync(path.join(phone.dir, d, u), { recursive: true });
+    fs.writeFileSync(path.join(phone.dir, "users", `${u}.xml`), "");
+  }
   // the Play Store has started since the list was changed, the module works
   phone.put("status", `loaded=${hour + 600} packages=1 api=4\n`);
   phone.put("hook", `hook=ok api=36 at=${hour + 600}\n`);
@@ -1269,7 +1319,7 @@ async function openPage(o = {}) {
   doc.body = doc.activeElement = doc.querySelector("body");
   const box = new Map();
   const storage = { getItem: (k) => (box.has(k) ? box.get(k) : null), setItem: (k, v) => void box.set(k, String(v)), removeItem: (k) => void box.delete(k) };
-  storage.setItem("pd-lang", "en");
+  if (o.lang !== null) storage.setItem("pd-lang", o.lang || "en");
   const entries = [null];
   const go = (n) => clock.set(() => {
     if (n >= 0 || entries.length + n < 1) return;
@@ -1306,7 +1356,7 @@ async function openPage(o = {}) {
     return JSON.stringify(own === undefined ? works() : own);
   };
   const info = (names) => names.map((n) => {
-    const a = apps.find((x) => x.pkg === n && !x.gone);
+    const a = apps.find((x) => x.pkg === n && (!x.gone || x.work));
     return a ? { packageName: n, versionName: "1.0", versionCode: 1, appLabel: a.label, isSystem: !!a.system, uid: 10100 } : { packageName: n, error: "Package not found or inaccessible" };
   });
   win.ksu = {
@@ -1322,8 +1372,9 @@ async function openPage(o = {}) {
       else answer();
     },
   };
-  if (o.api !== false) {
-    const names = (system) => apps.filter((a) => !a.gone && !!a.system === system).map((a) => a.pkg).sort();
+  if (o.bridge === false) delete win.ksu;
+  else if (o.api !== false) {
+    const names = (system) => apps.filter((a) => (!a.gone || a.work) && !!a.system === system).map((a) => a.pkg).sort();
     win.ksu.listPackages = (type) => ofManager(type, () => (type === "system" ? names(true) : type === "user" ? names(false) : [...names(false), ...names(true)].sort()));
     win.ksu.getPackagesInfo = (json) => ofManager("info", () => info(JSON.parse(json)));
   }
@@ -2977,6 +3028,593 @@ async function pageRows() {
       seen.push([at, isOn(p, "set-backup"), isOn(p, "auto-switch"), p.$(id).disabled, p.toast().includes("Error: autobackup on: cannot remove")].join());
     }
     return alike(["the switches", seen.join(" "), "on,off,off,false,true on,off,off,false,true"]);
+  });
+
+  // --- "Detached on" in the app menu ---------------------------------------------
+  const HIST = /play-detach history/;
+  const DAYS_AGO = PAGE_START / 1000 - 2 * 86400;
+  const FRESH = "com.example.fresh";
+  const histLines = () => (phone.files["data/history.log"] || { text: "" }).text.split("\n").filter(Boolean);
+  // the text the menu has to show for a time, for the newest entry of an app
+  const dateText = (sec, by = "by you") =>
+    `Detached ${new Date(sec * 1000).toLocaleString("en-GB", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" })}, ${by}`;
+  const newest = (pkg, by) => { const l = histLines().filter((x) => x.endsWith(` ${pkg}`)).pop(); return l && l.includes(" detach ") ? dateText(Number(l.split(" ")[0]), by) : "no entry"; };
+  const dateShown = (p) => (p.$("appsheet").hidden ? "no menu" : p.$("app-hist").hidden ? "no date" : p.$("app-hist").textContent);
+  const menuDate = async (p, pkg) => {
+    await p.press(pkg);
+    await p.wait(1000);
+    const seen = dateShown(p);
+    p.tap("app-close");
+    await p.wait(100);
+    return seen;
+  };
+  // the first command of this kind from now on: fails, or its answer never comes
+  const once = {
+    fails: (p, what, give) => { let n = 0; p.answer(what, (cmd) => (n++ ? phone.run(cmd) : give())); },
+    lost: async (p, what) => {
+      const h = p.hold(what);
+      for (let i = 0; i < 200 && !h.waiting.length; i++) await p.wait(50);
+      p.holds.splice(p.holds.indexOf(h), 1);
+      await p.wait(62000);
+    },
+  };
+  const noHistory = answerOf(1, "", "tail: can't open '/data/adb/play-detach/history.log': Input/output error\n");
+  const newSecond = (p) => p.wait(1000 - (p.clock.now % 1000) + 20);
+  const oneSecond = (n) => { const l = histLines().slice(-n).map((x) => x.split(" ")[0]); return l.length === n && new Set(l).size === 1; };
+
+  for (const [how, trouble] of [["fails", (p) => once.fails(p, HIST, noHistory)], ["never gets an answer", (p) => once.lost(p, HIST)]]) {
+    await pageRow(`page: an app detached from the command line, the first reading of the history after it ${how}: the app menu shows when it was detached`, async () => {
+      const p = await openPage({ list: [ALPHA] });
+      phone.cli(`add ${BETA}`);
+      await trouble(p);
+      await p.wait(10000);
+      return alike(["the menu", await menuDate(p, BETA), newest(BETA)]);
+    });
+  }
+  await pageRow("page: an app re-attached and detached again, the first reading of the history after it fails: the app menu shows the new date", async () => {
+    const p = await openPage({ list: [ALPHA], files: { "history.log": `${DAYS_AGO} detach user ${ALPHA}\n` } });
+    const before = await menuDate(p, ALPHA);
+    phone.cli(`remove ${ALPHA}`);
+    phone.cli(`add ${ALPHA}`);
+    once.fails(p, HIST, noHistory);
+    await p.wait(10000);
+    return alike(["before", before, dateText(DAYS_AGO)], ["the menu", await menuDate(p, ALPHA), newest(ALPHA)]);
+  });
+  await pageRow("page: a switch turned on, the first reading of the history after it fails: the app menu shows when it was detached", async () => {
+    const p = await openPage({ list: [ALPHA] });
+    once.fails(p, HIST, noHistory);
+    p.flip(BETA);
+    await p.wait(10000);
+    return alike(["the menu", await menuDate(p, BETA), newest(BETA)]);
+  });
+  await pageRow("page: opened, the first reading of the history fails: the app menu shows when an app was detached", async () => {
+    let n = 0;
+    const p = await openPage({ list: [ALPHA], files: { "history.log": `${DAYS_AGO} detach auto ${ALPHA}\n` },
+      each: (q) => { if (!n++) once.fails(q, HIST, noHistory); } });
+    await p.wait(10000);
+    return alike(["the menu", await menuDate(p, ALPHA), dateText(DAYS_AGO, "automatically")]);
+  });
+  await pageRow("page: two apps detached in the same second, the history read between them: the app menu shows the date of both", async () => {
+    const p = await openPage({ list: [ALPHA] });
+    await newSecond(p);
+    p.flip(BETA);
+    await p.wait(300);
+    phone.cli(`add ${GAMMA}`);
+    if (!oneSecond(2)) return "the two changes are not in one second";
+    await p.wait(10000);
+    return alike(["the first", await menuDate(p, BETA), newest(BETA)], ["the second", await menuDate(p, GAMMA), newest(GAMMA)]);
+  });
+  await pageRow("page: an app detached, another one re-attached and detached again in the same second, the history read between them: the app menu shows the new date", async () => {
+    const p = await openPage({ list: [ALPHA], files: { "history.log": `${DAYS_AGO} detach user ${ALPHA}\n` } });
+    await newSecond(p);
+    p.flip(BETA);
+    await p.wait(300);
+    phone.cli(`remove ${ALPHA}`);
+    phone.cli(`add ${ALPHA}`);
+    if (!oneSecond(3)) return "the changes are not in one second";
+    await p.wait(10000);
+    return alike(["the menu", await menuDate(p, ALPHA), newest(ALPHA)]);
+  });
+  await pageRow("page: the history cleared and an app detached in the same second: the app menu shows when it was detached", async () => {
+    const p = await openPage({ list: [ALPHA], files: { "history.log": `${DAYS_AGO} detach user ${ALPHA}\n` } });
+    p.tap("status");
+    await p.wait(1000);
+    p.tap("hist-clear");
+    await newSecond(p);
+    p.tap("confirm-yes");
+    const at = Math.floor(p.clock.now / 1000);
+    await p.wait(300);
+    phone.cli(`add ${GAMMA}`);
+    if (Math.floor(p.clock.now / 1000) !== at || histLines().length !== 1) return "the history was not cleared in this second";
+    p.tap("settings-close");
+    await p.wait(10000);
+    return alike(["the new one", await menuDate(p, GAMMA), newest(GAMMA)], ["the cleared one", await menuDate(p, ALPHA), "no date"]);
+  });
+
+  // --- what stays: the history -----------------------------------------------------
+  const histReads = (p, m) => p.sent.slice(m).filter((s) => HIST.test(s.cmd));
+  const looks = (p, m) => p.sent.slice(m).filter((s) => LOOK.test(s.cmd));
+  const gaps = (sent) => sent.slice(1).map((s, i) => s.at - sent[i].at);
+  await pageRow("page: two apps detached in two seconds, the history read between them: the app menu shows the date of both", async () => {
+    const p = await openPage({ list: [ALPHA] });
+    await newSecond(p);
+    p.flip(BETA);
+    await newSecond(p);
+    phone.cli(`add ${GAMMA}`);
+    await p.wait(10000);
+    return alike(["in one second", oneSecond(2), false], ["the first", await menuDate(p, BETA), newest(BETA)], ["the second", await menuDate(p, GAMMA), newest(GAMMA)]);
+  });
+  await pageRow("page: the date in the app menu is there at once when the menu opens", async () => {
+    const p = await openPage({ list: [ALPHA], files: { "history.log": `${DAYS_AGO} detach user ${ALPHA}\n` } });
+    await p.press(ALPHA);
+    return alike(["the menu", dateShown(p), dateText(DAYS_AGO)]);
+  });
+  await pageRow("page: there is a history and nothing changes: each look reads only the status", async () => {
+    const p = await openPage({ list: [ALPHA], files: { "history.log": `${DAYS_AGO} detach user ${ALPHA}\n` } });
+    await p.wait(4000);
+    const m = p.mark(), before = p.rows();
+    await p.wait(30000);
+    return alike(["commands", p.since(m).length, 10], ["other than the status", p.since(m).filter((c) => !c.startsWith("play-detach status")).join(), ""], ["the rows stay", kept(before, p.rows()), true]);
+  });
+  await pageRow("page: after a change the history is not read again and again", async () => {
+    const p = await openPage({ list: [ALPHA] });
+    const m = p.mark();
+    phone.cli(`add ${BETA}`);
+    await p.wait(7000);
+    const first = histReads(p, m).length, later = p.mark();
+    await p.wait(30000);
+    return alike(["readings", (first >= 1 && first <= 3) || first, true], ["later", histReads(p, later).length, 0]);
+  });
+  await pageRow("page: the time of the history lies ahead (the clock was corrected): it is not read again and again, the date is shown", async () => {
+    const p = await openPage({ list: [ALPHA] });
+    const m = p.mark();
+    phone.files = { ...phone.files, "data/history.log": { text: `${DAYS_AGO} detach user ${ALPHA}\n`, time: Math.floor(p.clock.now / 1000) + 3600 } };
+    await p.wait(30000);
+    return alike(["readings", histReads(p, m).length <= 3 || histReads(p, m).length, true], ["the menu", await menuDate(p, ALPHA), dateText(DAYS_AGO)]);
+  });
+  await pageRow("page: the history can never be read: at most one try at each look, no message, the status and the switches go on", async () => {
+    const said = new Set();
+    let n = 0;
+    const p = await openPage({ list: [ALPHA], files: { "history.log": `${DAYS_AGO} detach user ${ALPHA}\n` }, each: (q) => {
+      if (!n++) q.answer(HIST, noHistory);
+      if (q.toast()) said.add(q.toast());
+    } });
+    phone.cli(`add ${BETA}`);
+    await p.wait(4000);
+    const m = p.mark(), before = p.rows();
+    await p.wait(30000);
+    const quick = gaps(histReads(p, m)).filter((g) => g < 2500).length;
+    const seen = [looks(p, m).length, kept(before, p.rows()), states(p), p.$("status").dataset.state].join();
+    phone.cli(`add ${GAMMA}`);
+    await p.wait(4000);
+    return alike(["readings one right after the other", quick, 0], ["looks, rows, switches, status", seen, "10,true,on,on,off,warn"], ["the next change", states(p), "on,on,on"],
+      ["the menu", await menuDate(p, ALPHA), "no date"], ["messages", [...said].join(), ""]);
+  });
+  await pageRow("page: an app detached before there was a history, and one whose last entry says re-attached: no date in the app menu", async () => {
+    const seen = [];
+    for (const files of [{}, { "history.log": "" }, { "history.log": `${DAYS_AGO} detach user ${ALPHA}\n${DAYS_AGO + 60} reattach user ${ALPHA}\n${DAYS_AGO} detach user ${DELTA}\n` }]) {
+      const p = await openPage({ list: [ALPHA, BETA], files });
+      await p.wait(4000);
+      seen.push(await menuDate(p, ALPHA), await menuDate(p, BETA), await menuDate(p, DELTA));
+    }
+    return alike(["the menus", [...new Set(seen)].join(), "no date"]);
+  });
+  await pageRow("page: a history edited by hand or of another version (empty and unknown lines, Windows line ends, an unknown source, no line end): the entries that can be read are shown", async () => {
+    const text = `\n${DAYS_AGO} detach user ${ALPHA}\r\nnot an entry\n${DAYS_AGO + 3600} detach elsewhere ${BETA}\n${DAYS_AGO} removed user ${GAMMA}\n${DAYS_AGO} detach user com..example\n${DAYS_AGO + 7200} detach import ${DELTA}`;
+    const p = await openPage({ list: [ALPHA, BETA, GAMMA, DELTA], files: { "history.log": text } });
+    const seen = [];
+    for (const n of [ALPHA, BETA, GAMMA, DELTA]) seen.push(await menuDate(p, n));
+    return alike(["the menus", seen.join("; "), [dateText(DAYS_AGO), dateText(DAYS_AGO + 3600), "no date", dateText(DAYS_AGO + 7200, "imported")].join("; ")]);
+  });
+  await pageRow("page: a long history: the menu knows its last two hundred entries, not the one before them", async () => {
+    const more = Array.from({ length: 198 }, (_, i) => `${DAYS_AGO + 7200 + i} detach user com.example.other${i}\n`).join("");
+    const p = await openPage({ list: [ALPHA, BETA, GAMMA], files: { "history.log": `${DAYS_AGO} detach user ${ALPHA}\n${DAYS_AGO + 60} detach user ${BETA}\n${DAYS_AGO + 120} detach user ${GAMMA}\n${more}` } });
+    return alike(["one more", await menuDate(p, ALPHA), "no date"], ["the first of them", await menuDate(p, BETA), dateText(DAYS_AGO + 60)], ["the second", await menuDate(p, GAMMA), dateText(DAYS_AGO + 120)]);
+  });
+  await pageRow("page: the history in Status and settings: the newest change first, eight at most, a new change at the next look", async () => {
+    const p = await openPage({ list: [ALPHA], files: { "history.log": Array.from({ length: 9 }, (_, i) => `${DAYS_AGO + i} ${i % 2 ? "reattach" : "detach"} user com.example.n${i}\n`).join("") } });
+    p.tap("status");
+    await p.wait(1000);
+    const names = () => p.$("hist-list").children.map((li) => li.querySelector("span").textContent.replace("com.example.", ""));
+    const first = names().join();
+    phone.cli(`add ${BETA}`);
+    await p.wait(4000);
+    return alike(["at first", first, "Detached: n8,Re-attached: n7,Detached: n6,Re-attached: n5,Detached: n4,Re-attached: n3,Detached: n2,Re-attached: n1"], ["then", names().slice(0, 2).join(), "Detached: Beta,Detached: n8"], ["entries", names().length, 8]);
+  });
+  await pageRow("page: the history cleared: nothing of it is shown, the list stays, a later change is shown", async () => {
+    const p = await openPage({ list: [ALPHA], files: { "history.log": `${DAYS_AGO} detach user ${ALPHA}\n` } });
+    p.tap("status");
+    await p.wait(1000);
+    const before = p.$("hist").hidden;
+    p.tap("hist-clear");
+    p.tap("confirm-yes");
+    await p.wait(500);
+    const then = [p.$("hist").hidden, p.toast()].join();
+    p.tap("settings-close");
+    await p.wait(7000);
+    const menu = await menuDate(p, ALPHA);
+    phone.cli(`add ${BETA}`);
+    await p.wait(7000);
+    return alike(["hidden before", before, false], ["then", then, "true,Cleared"], ["the menu", menu, "no date"], ["on the list", phone.listed(), listed(ALPHA, BETA)], ["the later change", await menuDate(p, BETA), newest(BETA)]);
+  });
+
+  // --- opened without a root manager, the language is changed ------------------------
+  const NO_MANAGER = { en: "Open this page from your root manager", ru: "Откройте эту страницу через root-менеджер", zh: "请从 root 管理器中打开此页面" };
+  const line = (p) => `${p.$("status-text").textContent} (${p.$("status").dataset.state})`;
+  for (const [from, to] of [["en", "ru"], ["en", "zh"], ["ru", "en"]]) {
+    await pageRow(`page: opened without a root manager in one language, another one chosen (${from}, ${to}): the message about it is shown in the new language`, async () => {
+      const p = await openPage({ bridge: false, late: true, lang: from });
+      p.language(to);
+      await p.wait(1000);
+      const soon = line(p);
+      await p.wait(10000);
+      return alike(["soon", soon, `${NO_MANAGER[to]} (error)`], ["later", line(p), `${NO_MANAGER[to]} (error)`]);
+    });
+  }
+  await pageRow("page: opened without a root manager, the language changed several times and back: the message is in the last one", async () => {
+    const p = await openPage({ bridge: false, late: true });
+    for (const l of ["ru", "zh", "en"]) p.language(l);
+    await p.wait(1000);
+    return alike(["the line", line(p), `${NO_MANAGER.en} (error)`]);
+  });
+
+  // --- what stays: the language -------------------------------------------------------
+  await pageRow("page: opened without a root manager: the message in the language the page remembers, no app, no window opens", async () => {
+    const seen = [];
+    for (const lang of ["en", "ru", "zh"]) {
+      const p = await openPage({ bridge: false, late: true, lang });
+      p.tap("status");
+      await p.wait(4000);
+      seen.push([line(p) === `${NO_MANAGER[lang]} (error)` || line(p), p.rows().length, p.$("settings").hidden].join());
+    }
+    return alike(["the pages", seen.join(" "), "true,0,true true,0,true true,0,true"]);
+  });
+  await pageRow("page: opened without a root manager, another language chosen: the other texts change, the choice is remembered", async () => {
+    const p = await openPage({ bridge: false, late: true });
+    p.language("ru");
+    await p.wait(1000);
+    return alike(["remembered", p.win.localStorage.getItem("pd-lang"), "ru"], ["the search", p.$("search").getAttribute("placeholder") !== "Search apps" && /[а-я]/i.test(p.$("search").getAttribute("placeholder")), true],
+      ["the page", p.doc.documentElement.getAttribute("lang"), "ru"], ["apps", p.rows().length, 0]);
+  });
+  const RU_ACTIVE = "Работает в Play Маркете - откреплено 1";
+  await pageRow("page: another language chosen while the apps are loaded: loading is said in it, then the status and the apps, the choice is saved", async () => {
+    let h = null;
+    const p = await openPage({ list: [ALPHA], late: true, each: (q) => { h = h || q.hold(/play-detach list/); } });
+    const first = p.$("status-text").textContent;
+    p.language("ru");
+    await p.wait(500);
+    const loading = p.$("status-text").textContent;
+    h.open();
+    await p.wait(1500);
+    return alike(["at first", first, "Loading..."], ["then", loading, "Загрузка..."], ["loaded", p.$("status-text").textContent, RU_ACTIVE], ["the apps", p.names(), "alpha beta delta gamma"],
+      ["saved", [phone.files["data/lang"].text.trim(), p.win.localStorage.getItem("pd-lang"), /описание|скрыва|Play/i.test(phone.files["mod/module.prop"].text)].join(), "ru,ru,true"]);
+  });
+  await pageRow("page: another language chosen after the apps are loaded: the status, the apps and the message about removed ones in it, it stays", async () => {
+    const p = await openPage({ list: [GONE] });
+    p.language("ru");
+    await p.wait(1000);
+    const soon = [p.$("status-text").textContent, p.row(GONE).textContent.includes("Не установлено")].join();
+    await p.wait(10000);
+    return alike(["soon", soon, `${RU_ACTIVE},true`], ["later", p.$("status-text").textContent, RU_ACTIVE], ["saved", phone.files["data/lang"].text.trim(), "ru"]);
+  });
+  await pageRow("page: no language remembered: the one of the language file is used once it is read, the status is shown in it", async () => {
+    const p = await openPage({ list: [ALPHA], lang: null, files: { lang: "ru\n" } });
+    await p.wait(1000);
+    return alike(["the status", p.$("status-text").textContent, RU_ACTIVE], ["the file", phone.files["data/lang"].text.trim(), "ru"]);
+  });
+  await pageRow("page: the status cannot be read, another language chosen: the error is shown in it, not Loading", async () => {
+    let n = 0;
+    const p = await openPage({ list: [ALPHA], each: (q) => { if (!n++) q.answer(LOOK, answerOf(1, "", "Error: cannot read the status\n")); } });
+    const first = line(p);
+    p.language("ru");
+    await p.wait(1000);
+    return alike(["at first", first, "Problem: Error: cannot read the status (error)"], ["then", line(p), "Проблема: Error: cannot read the status (error)"]);
+  });
+
+  // --- pm fails once when an app was installed or removed ----------------------------
+  const PM = /\bpm (list|path) |\bcmd (package|user) /;
+  const pmCalls = (p, m = 0) => p.sent.slice(m).filter((s) => PM.test(s.cmd));
+  const badge = (p, pkg) => { const r = p.row(pkg); return r ? r.querySelector(".name").textContent : "no row"; };
+  // the first call of pm from now on
+  const pmOnce = (file) => async (p) => {
+    const m = p.mark();
+    phone.put(file, "");
+    for (let i = 0; i < 100 && !pmCalls(p, m).length; i++) await p.wait(50);
+    phone.drop(file);
+  };
+  for (const [how, trouble] of [["fails", pmOnce("pm-fails")], ["gives nothing", pmOnce("pm-empty")], ["never gets an answer", (p) => once.lost(p, PM)]]) {
+    await pageRow(`page: a new app detached automatically, the first call of pm after it ${how}: it is shown as installed at one of the next looks`, async () => {
+      const p = await openPage({ list: [ALPHA], files: AUTO });
+      p.setApps([...PAGE_APPS, plus(FRESH)]);
+      await trouble(p);
+      await p.wait(13000);
+      return alike(["the new app", [badge(p, FRESH), p.sw(FRESH)].join(), "New freshSideloaded,on"], ["the note", p.note(), ""], ["User apps", p.count("n-user"), 5]);
+    });
+    await pageRow(`page: a detached app and another one removed, the first call of pm after it ${how}: one is marked, the other one goes away at one of the next looks`, async () => {
+      const p = await openPage({ list: [BETA] });
+      p.setApps(without(BETA, DELTA));
+      await trouble(p);
+      await p.wait(13000);
+      return alike(["the detached one", [p.ghost(BETA), p.sw(BETA)].join(), "true,on"], ["User apps", p.names(), "beta alpha gamma"], ["their number", p.count("n-user"), 2]);
+    });
+  }
+  await pageRow("page: a manager without the package calls, a new app, the first call of pm after it fails: it is shown at one of the next looks", async () => {
+    const p = await openPage({ api: false, list: [ALPHA] });
+    p.setApps([...PAGE_APPS, plus(FRESH)]);
+    await pmOnce("pm-fails")(p);
+    await p.wait(13000);
+    return alike(["the new app", [badge(p, FRESH), p.sw(FRESH)].join(), `${FRESH}Sideloaded,off`]);
+  });
+  await pageRow("page: apps installed and removed while pm fails for some looks: all are right once it works", async () => {
+    const p = await openPage({ list: [BETA] });
+    const [one, two] = [plus(FRESH), plus("com.example.later")];
+    p.setApps([...PAGE_APPS, one]);
+    phone.put("pm-fails", "");
+    await p.wait(7000);
+    phone.drop("pm-fails");
+    p.setApps([...without(BETA, DELTA), one, two]);
+    phone.put("pm-fails", "");
+    await p.wait(7000);
+    phone.drop("pm-fails");
+    await p.wait(13000);
+    return alike(["User apps", p.names(), "beta alpha gamma fresh later"], ["the detached one", p.ghost(BETA), true], ["the new ones", [p.ghost(FRESH), p.ghost(two.pkg)].join(), "false,false"]);
+  });
+
+  // --- what stays: apps installed and removed while the page is open ------------------
+  for (const [how, file] of [["fails", "pm-fails"], ["gives nothing", "pm-empty"]]) {
+    for (const [who, api] of [["", true], [", a manager without the package calls", false]]) {
+      await pageRow(`page: an app was installed and pm ${how} from then on${who}: at most one try at each look, the status and the list go on, no row is drawn again, no message`, async () => {
+        const said = new Set();
+        const p = await openPage({ api, list: [ALPHA], each: (q) => { if (q.toast()) said.add(q.toast()); } });
+        p.setApps([...PAGE_APPS, plus(FRESH)]);
+        phone.put(file, "");
+        const m = p.mark();
+        await p.wait(4000);
+        const before = p.rows();
+        await p.wait(20000);
+        const same = kept(before, p.rows());
+        phone.cli(`add ${BETA}`);
+        await p.wait(4000);
+        return alike(["tries one right after the other", gaps(pmCalls(p, m)).filter((g) => g < 2500).length, 0], ["the longest time without a look", Math.max(...gaps(looks(p, m))) <= 3500 || Math.max(...gaps(looks(p, m))), true],
+          ["the rows stay", same, true], ["the change of the list", states(p), "on,on,off"], ["marked", [ALPHA, BETA, GAMMA, DELTA].some(p.ghost), false], ["messages", [...said].join(), ""]);
+      });
+    }
+  }
+  for (const [who, api] of [["", true], [", a manager without the package calls", false]]) {
+    await pageRow(`page: an app was installed and pm works${who}: it is asked once, then each look reads only the status and no row is drawn again`, async () => {
+      const p = await openPage({ api, list: [ALPHA] });
+      const m = p.mark();
+      p.setApps([...PAGE_APPS, plus(FRESH)]);
+      await p.wait(7000);
+      const there = badge(p, FRESH), later = p.mark(), before = p.rows();
+      await p.wait(20000);
+      return alike(["the new app", there, `${api ? "New fresh" : FRESH}Sideloaded`], ["calls of pm", pmCalls(p, m).length, 1],
+        ["later, other than the status", p.since(later).filter((c) => !c.startsWith("play-detach status")).join(), ""], ["the rows stay", kept(before, p.rows()), true]);
+    });
+  }
+  await pageRow("page: an app installed and removed again while pm fails: nothing of it is shown, the others stay", async () => {
+    const p = await openPage({ list: [ALPHA] });
+    p.setApps([...PAGE_APPS, plus(FRESH)]);
+    phone.put("pm-fails", "");
+    await p.wait(4000);
+    phone.drop("pm-fails");
+    p.setApps(PAGE_APPS);
+    await p.wait(13000);
+    return alike(["User apps", p.names(), "alpha beta delta gamma"], ["marked", [ALPHA, BETA, GAMMA, DELTA].some(p.ghost), false], ["the note", p.note(), ""]);
+  });
+  await pageRow("page: an app installed while the status cannot be read: it is shown once the status can be read", async () => {
+    const p = await openPage({ list: [ALPHA] });
+    const works = p.answer(LOOK, answerOf(1, "", ""));
+    p.setApps([...PAGE_APPS, plus(FRESH)]);
+    await p.wait(7000);
+    works();
+    await p.wait(7000);
+    return alike(["the new app", [badge(p, FRESH), p.sw(FRESH)].join(), "New freshSideloaded,off"]);
+  });
+  await pageRow("page: the file with the known apps is lost and made anew: the apps and the marks stay, pm is not asked again and again", async () => {
+    const p = await openPage({ list: [ALPHA, GONE] });
+    const m = p.mark();
+    phone.drop("seen.list");
+    await p.wait(10000);
+    phone.cli("scan");
+    await p.wait(20000);
+    return alike(["User apps", p.names(), "gone alpha beta delta gamma"], ["marked", [GONE, ALPHA, BETA].map(p.ghost).join(), "true,false,false"], ["calls of pm", pmCalls(p, m).length <= 2 || pmCalls(p, m).length, true]);
+  });
+
+  // --- apps that are installed only in the work profile -------------------------------
+  // Android 10 to 12: pm lists the main user's apps when no user is named
+  const CHAT = { pkg: "com.example.chat", label: "Chat", by: "com.android.vending", gone: true, work: true };
+  const MAIL = { pkg: "com.example.mail", label: "Mail", by: "com.google.android.packageinstaller", gone: true, work: true };
+  const RADIO = { pkg: "com.example.radio", label: "Radio", system: true, by: "null", gone: true, work: true };
+  const WITH_WORK = [...PAGE_APPS, CHAT, MAIL];
+  const OLD = { android: 12, profile: "running" };
+  for (const [what, o] of [["Android 12", OLD], ["Android 11", { ...OLD, android: 11 }], ["Android 10", { ...OLD, android: 10 }], ["Android 12, the work profile is switched off", { ...OLD, profile: "off" }]]) {
+    await pageRow(`page: ${what}: apps that are only in the work profile are shown as installed, with their marks, an app that is nowhere is not`, async () => {
+      const p = await openPage({ ...o, apps: WITH_WORK, list: [ALPHA, CHAT.pkg, GONE] });
+      const seen = () => [badge(p, CHAT.pkg), p.sw(CHAT.pkg), badge(p, MAIL.pkg), p.sw(MAIL.pkg), p.ghost(GONE)].join();
+      const first = seen();
+      await p.wait(10000);
+      p.tab("detached");
+      return alike(["at first", first, "Chat,on,MailSideloaded,off,true"], ["User apps", p.count("n-user"), 6], ["Sideloaded", p.count("n-side"), 2],
+        ["Detached", p.names(), "gone alpha chat"], ["the note", p.note(), "1 app on the list is not installed."]);
+    });
+  }
+  await pageRow("page: Android 12: no app of the work profile is shown as Not installed for a moment", async () => {
+    const wrong = new Set();
+    const p = await openPage({ ...OLD, apps: WITH_WORK, list: [CHAT.pkg, MAIL.pkg], each: (q) => [CHAT, MAIL].forEach((a) => q.ghost(a.pkg) && wrong.add(a.pkg)) });
+    await p.wait(10000);
+    return alike(["shown as not installed", [...wrong].join() || "none", "none"], ["switches", [CHAT, MAIL].map((a) => p.sw(a.pkg)).join(), "on,on"]);
+  });
+  await pageRow("page: Android 12: an app of the work profile is detached and re-attached like the others, its menu shows who installed it", async () => {
+    const p = await openPage({ ...OLD, apps: WITH_WORK, list: [ALPHA] });
+    await p.press(MAIL.pkg);
+    const menu = p.$("app-src").hidden ? "nothing" : p.$("app-src").textContent;
+    p.tap("app-close");
+    p.flip(MAIL.pkg);
+    await p.wait(7000);
+    const on = [p.sw(MAIL.pkg), p.ghost(MAIL.pkg), phone.listed()].join();
+    p.flip(MAIL.pkg);
+    await p.wait(7000);
+    return alike(["the menu", menu.includes("Package installer (APK file)") || menu, true], ["detached", on, `on,false,${listed(ALPHA, MAIL.pkg)}`], ["re-attached", [p.sw(MAIL.pkg), phone.listed()].join(), `off,${ALPHA}`]);
+  });
+  await pageRow("page: Android 12: Remove takes only the app that is nowhere off the list, not the one in the work profile", async () => {
+    const p = await openPage({ ...OLD, apps: WITH_WORK, list: [CHAT.pkg, GONE] });
+    p.tab("detached");
+    p.tap("ghost-remove");
+    p.tap("confirm-yes");
+    await p.wait(1000);
+    return alike(["on the list", phone.listed(), CHAT.pkg], ["Detached", p.names(), "chat"]);
+  });
+  await pageRow("page: Android 12, a manager without the package calls: apps that are only in the work profile are shown as installed", async () => {
+    const p = await openPage({ ...OLD, api: false, apps: WITH_WORK, list: [CHAT.pkg, GONE] });
+    await p.wait(4000);
+    return alike(["the work apps", [badge(p, CHAT.pkg), p.sw(CHAT.pkg), badge(p, MAIL.pkg), p.sw(MAIL.pkg)].join(), `${CHAT.pkg},on,${MAIL.pkg}Sideloaded,off`], ["the one that is nowhere", p.ghost(GONE), true]);
+  });
+  await pageRow("page: Android 12, a manager without the package calls: a system app that is only in the work profile is shown as installed", async () => {
+    const p = await openPage({ ...OLD, api: false, apps: [...PAGE_APPS, RADIO], list: [RADIO.pkg] });
+    await p.wait(4000);
+    p.tab("system");
+    return alike(["System apps", p.names(), "radio settings video"], ["marked", p.ghost(RADIO.pkg), false], ["switch", p.sw(RADIO.pkg), "on"]);
+  });
+  await pageRow("page: Android 12: an app in both profiles removed from the main one while the page is open: it is still installed, removed from both it is not", async () => {
+    const both = (o) => [...without(BETA), { pkg: BETA, label: "Beta", by: "com.android.vending", work: true, ...o }];
+    const p = await openPage({ ...OLD, apps: both({}), list: [BETA] });
+    const first = badge(p, BETA);
+    p.setApps(both({ gone: true }));
+    await p.wait(7000);
+    const main = badge(p, BETA);
+    p.setApps([...without(BETA), plus(FRESH)]);
+    await p.wait(7000);
+    return alike(["in both", first, "Beta"], ["in the work profile", main, "Beta"], ["in none", p.ghost(BETA), true]);
+  });
+  await pageRow("page: Android 12: an app installed for the main user, the list of the work profile fails once: all are right at one of the next looks", async () => {
+    const p = await openPage({ ...OLD, apps: WITH_WORK, list: [CHAT.pkg] });
+    p.setApps([...WITH_WORK, plus(FRESH)]);
+    await pmOnce("pm-fails-work")(p);
+    await p.wait(13000);
+    return alike(["the apps", [CHAT.pkg, MAIL.pkg, FRESH].map((n) => badge(p, n)).join(), "Chat,MailSideloaded,New freshSideloaded"], ["switches", [CHAT.pkg, MAIL.pkg, FRESH].map(p.sw).join(), "on,off,off"]);
+  });
+
+  // --- what stays: phones without a work profile, and apps in several profiles ---------
+  for (const android of [10, 11, 12, 13]) {
+    for (const [who, api, calls] of [["", true, 1], [", a manager without the package calls", false, 3]]) {
+      await pageRow(`page: Android ${android} without a work profile${who}: the same apps and marks, no call of pm more than needed`, async () => {
+        let first = 0;
+        const p = await openPage({ android, api, list: [ALPHA, VIDEO, GONE], each: (q) => { if (!first && q.rows().length) first = q.sent.length; } });
+        await p.wait(20000);
+        const user = p.names(), marks = [GONE, ALPHA, GAMMA].map((n) => badge(p, n)).join();
+        const n = ["n-user", "n-system", "n-detached", "n-side"].map(p.count).join();
+        p.tab("system");
+        return alike(["User apps", user, "gone alpha beta delta gamma"], ["marks", marks, api ? `${GONE}Not installed,Alpha,GammaSideloaded` : `${GONE}Not installed,${ALPHA},${GAMMA}Sideloaded`], ["numbers", n, "4,2,3,1"],
+          ["System apps", p.names(), "video settings"], ["calls of pm", pmCalls(p).length, calls], ["commands before the first drawing", first <= (api ? 8 : 10) || first, true]);
+      });
+    }
+  }
+  for (const [who, api, calls] of [["", true, 1], [", a manager without the package calls", false, 3]]) {
+    await pageRow(`page: Android 13 with a work profile${who}: its apps are shown as installed, each app once, no call of pm more than needed`, async () => {
+      const p = await openPage({ android: 13, profile: "running", api, apps: [...PAGE_APPS.map((a) => ({ ...a, work: a.pkg === BETA })), CHAT, MAIL], list: [CHAT.pkg, GONE] });
+      await p.wait(20000);
+      return alike(["User apps", p.names().split(" ").sort().join(" "), "alpha beta chat delta gamma gone mail"], ["marked", [GONE, CHAT.pkg, MAIL.pkg].map(p.ghost).join(), "true,false,false"], ["calls of pm", pmCalls(p).length, calls]);
+    });
+  }
+  for (const android of [10, 11, 12, 13]) {
+    await pageRow(`page: Android ${android}: apps in both profiles have one row each, removed from both they are marked or go away`, async () => {
+      const inBoth = (a) => (a.system ? a : { ...a, work: true });
+      const p = await openPage({ android, profile: "running", apps: PAGE_APPS.map(inBoth), list: [BETA] });
+      const first = [p.names(), p.count("n-user"), p.count("n-side")].join();
+      p.setApps(without(BETA, DELTA).map(inBoth));
+      await p.wait(7000);
+      return alike(["at first", first, "beta alpha delta gamma,4,1"], ["then", [p.names(), p.ghost(BETA), p.count("n-user")].join(), "beta alpha gamma,true,2"]);
+    });
+  }
+  for (const android of [10, 11, 12, 13]) {
+    for (const [what, o] of [["with", { profile: "running" }], ["without", {}]]) {
+      await pageRow(`page: Android ${android} ${what} a work profile: an app that was removed and has left its data is Not installed`, async () => {
+        const seen = [];
+        for (const api of [true, false]) {
+          const p = await openPage({ ...o, android, api, apps: PAGE_APPS.map((a) => (a.pkg === BETA || a.pkg === DELTA ? { ...a, gone: true } : a)), list: [ALPHA, BETA] });
+          await p.wait(4000);
+          seen.push([p.names(), p.ghost(BETA), p.ghost(ALPHA)].join());
+        }
+        return alike(["the apps", seen.join(" / "), "beta alpha gamma,true,false / beta alpha gamma,true,false"]);
+      });
+    }
+  }
+  for (const [what, o] of [["", {}], [" and there is a work profile", { profile: "running" }]]) {
+    await pageRow(`page: pm does not know the option for a user${what}: the main user's apps are shown as before, no error among them`, async () => {
+      const seen = [];
+      for (const api of [true, false]) {
+        const p = await openPage({ ...o, android: 12, api, list: [ALPHA, GONE], files: { "pm-no-user": "" } });
+        p.setApps([...PAGE_APPS, plus(FRESH)]);
+        await p.wait(7000);
+        seen.push([p.names().split(" ").sort().join(" "), [ALPHA, BETA, GAMMA, DELTA, FRESH].some(p.ghost), p.$("list").textContent.includes("Error"), p.toast()].join());
+      }
+      return alike(["the apps", seen.join(" / "), "alpha beta delta fresh gamma gone,false,false, / alpha beta delta fresh gamma gone,false,false,"]);
+    });
+  }
+  await pageRow("page: Android 12, the list of the work profile can never be read: the main user's apps are right, a new one too, at most one try at each look, no message", async () => {
+    const said = new Set();
+    const p = await openPage({ ...OLD, list: [ALPHA], files: { "pm-fails-work": "" }, each: (q) => { if (q.toast()) said.add(q.toast()); } });
+    p.setApps([...PAGE_APPS, plus(FRESH)]);
+    const m = p.mark();
+    await p.wait(20000);
+    return alike(["User apps", p.names(), "alpha beta delta gamma fresh"], ["marked", [ALPHA, BETA, GAMMA, DELTA, FRESH].some(p.ghost), false], ["tries one right after the other", gaps(pmCalls(p, m)).filter((g) => g < 2500).length, 0], ["messages", [...said].join(), ""]);
+  });
+
+  // --- the status when the list has a time in the future ----------------------------
+  // The list was changed while the clock was ahead, then the clock was set right. The
+  // status comes from the real play-detach at each look: nothing is remembered between
+  // two looks, and the time of the page goes on.
+  const AHEAD = 30 * 86400;
+  // the page with ALPHA detached; list, report: seconds from now
+  const aheadPage = async (list, report) => {
+    const p = await openPage({ list: [ALPHA] });
+    const now = () => Math.floor(p.clock.now / 1000);
+    p.answer(LOOK, (cmd) => {
+      phone.known.clear();
+      return phone.run(cmd);
+    });
+    p.listTime = (sec) => { phone.files = { ...phone.files, "data/detach.list": { ...phone.files["data/detach.list"], time: now() + sec } }; };
+    p.report = (sec) => {
+      phone.put("status", `loaded=${now() + sec} packages=1\n`);
+      phone.put("hook", `hook=ok api=36 at=${now() + sec}\n`);
+    };
+    p.line = () => [p.$("status-text").textContent, p.$("status").dataset.state].join();
+    p.listTime(list);
+    p.report(report);
+    await p.wait(4000);
+    return p;
+  };
+  const [AH_OK, AH_WAITS] = ["Active in Play Store - 1 app detached,ok", "1 app detached - applies when the Play Store opens,warn"];
+  await pageRow("page: the list was just changed, its time two seconds ahead: it applies when the Play Store opens, active after its start", async () => {
+    const p = await aheadPage(-120, -60);
+    p.listTime(2);
+    p.show(true); // it looks at once
+    await p.wait(500);
+    const first = p.line();
+    await p.wait(6000);
+    const later = p.line();
+    p.report(0);
+    await p.wait(4000);
+    return alike(["at first", first, AH_WAITS], ["later", later, AH_WAITS], ["after the start", p.line(), AH_OK]);
+  });
+  await pageRow("page: the list and the last report have times ahead: the later one counts", async () => {
+    const p = await aheadPage(AHEAD, AHEAD + 60);
+    const started = p.line();
+    p.listTime(AHEAD + 120);
+    await p.wait(4000);
+    return alike(["the report is later", started, AH_OK], ["the list is later", p.line(), AH_WAITS]);
+  });
+  await pageRow("page: the list has a time ahead: it is not read again at each look, a change with the same number of apps is shown", async () => {
+    const p = await aheadPage(AHEAD, 0);
+    await p.wait(4000);
+    const m = p.mark();
+    await p.wait(12000);
+    const again = reads(p.since(m));
+    phone.cli(`set ${BETA}`);
+    p.listTime(AHEAD + 60);
+    await p.wait(4000);
+    return alike(["readings of the list", again, 0], ["the switches", states(p), "off,on,off"]);
   });
 }
 

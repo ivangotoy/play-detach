@@ -130,6 +130,19 @@ function addApp(pkg, system) {
   apps.set(pkg, { pkg, label: pkg, system, installed: true, detached: false, sideloaded: false });
 }
 
+// pm list packages with these options, for the apps of all users. Up to Android 12
+// pm lists only the main user's when no user is named, so the others (a work
+// profile) are asked one by one. It fails when one of them could not be read.
+function pmList(opt) {
+  const others = "s/^[[:space:]]*UserInfo{\\([1-9][0-9]*\\):.*/\\1/p";
+  return (
+    `pm list packages ${opt} && (set -- /data/system/users/[0-9]*.xml; ` +
+    `[ "$*" = /data/system/users/0.xml ] || [ "$(getprop ro.build.version.sdk)" -ge 33 ] || ` +
+    `{ e=0; us=$(pm list users) || e=1; for u in $(printf '%s\\n' "$us" | sed -n '${others}'); do ` +
+    `pm list packages ${opt} --user $u || e=1; done; exit $e; })`
+  );
+}
+
 async function loadPackages() {
   if (hasPkgApi) {
     listPackages("user").forEach((p) => addApp(p, false));
@@ -137,7 +150,7 @@ async function loadPackages() {
     // read from pm then, as loadInstallers reads the user apps
     const system = listPackages("system");
     if (!system.length) {
-      const res = await exec("pm list packages -s");
+      const res = await exec(pmList("-s"));
       system.push(...lines(res.stdout).map((l) => l.replace(/^package:/, "")));
     }
     system.forEach((p) => addApp(p, true));
@@ -155,7 +168,7 @@ async function loadPackages() {
       await nextFrame();
     }
   } else {
-    const [user, system] = await Promise.all([exec("pm list packages -3"), exec("pm list packages -s")]);
+    const [user, system] = await Promise.all([exec("pm list packages -3"), exec(pmList("-s"))]);
     lines(user.stdout).forEach((l) => addApp(l.replace(/^package:/, ""), false));
     lines(system.stdout).forEach((l) => addApp(l.replace(/^package:/, ""), true));
   }
@@ -165,15 +178,16 @@ async function loadPackages() {
 // The Play Store can still replace them with its own version.
 // pm is also the live list of user apps: the manager's package list can be
 // cached, so apps installed or removed since then are added or marked here.
+// Returns whether all of it was read: otherwise apps are only added.
 async function loadInstallers(pending) {
-  const res = await (pending || exec("pm list packages -3 -i"));
-  if (res.errno !== 0) return false;
+  const res = await (pending || exec(pmList("-3 -i")));
   const found = new Map();
   for (const l of lines(res.stdout)) {
     const m = l.match(/^package:(\S+)\s+installer=(\S*)/);
     if (m && PKG_RE.test(m[1])) found.set(m[1], m[2]);
   }
   if (!found.size) return false;
+  sideKnown = true;
 
   const added = [];
   for (const [pkg, installer] of found) {
@@ -188,7 +202,7 @@ async function loadInstallers(pending) {
     if (!app.system) app.sideloaded = installer !== "com.android.vending";
   }
   for (const [pkg, a] of apps) {
-    if (!a.installed || a.system || found.has(pkg)) continue;
+    if (res.errno !== 0 || !a.installed || a.system || found.has(pkg)) continue;
     selected.delete(pkg);
     if (a.detached) Object.assign(a, { installed: false, sideloaded: false, installer: undefined });
     else apps.delete(pkg);
@@ -200,7 +214,7 @@ async function loadInstallers(pending) {
       if (app && info.versionName) app.version = info.versionName;
     }
   }
-  return true;
+  return res.errno === 0;
 }
 
 async function loadDetached(reset) {
@@ -912,6 +926,7 @@ function showVersion() {
 function relabel() {
   I18N.apply();
   showVersion();
+  if (!ksu) setStatus("error", t("e_no_bridge"));
   if (!loaded) return;
   render();
   refreshStatus();
@@ -1062,9 +1077,11 @@ async function refreshStatus() {
   }[st.phase];
   setStatus(st.state, text());
   $("status-auto").hidden = !st.autodetach;
-  if (st.historyChanged !== historyStamp) {
-    historyStamp = st.historyChanged;
-    await loadHistory();
+  const stamp = st.historyChanged;
+  if (stamp !== historyStamp) {
+    // read in the second it was written: read again next time, as the list in poll
+    const settled = stamp !== Math.floor(Date.now() / 1000);
+    if (await loadHistory()) historyStamp = settled ? stamp : -1;
   }
   if (!$("settings").hidden) renderSettings();
 }
@@ -1211,19 +1228,20 @@ function dismissAutoNote() {
 // ---------------------------------------------------------------------------
 
 let changes = []; // [{time, what: detach|reattach, src, pkg}], oldest first
-let historyStamp = -1;
+let historyStamp = -1; // history_changed from status when the history was last read
 const SRC_KEYS = { user: "src_user", auto: "src_auto", restore: "src_restore", import: "src_import" };
 const srcText = (src) => t(SRC_KEYS[src] || "src_user");
 
 async function loadHistory() {
   const r = await exec(`${CLI} history 200`);
-  if (r.errno !== 0) return; // keep what is shown
+  if (r.errno !== 0) return false; // keep what is shown
   const out = [];
   for (const l of lines(r.stdout)) {
     const m = l.match(/^(\d+) (detach|reattach) (\w+) ([A-Za-z0-9_.]+)$/);
     if (m && PKG_RE.test(m[4])) out.push({ time: Number(m[1]), what: m[2], src: m[3], pkg: m[4] });
   }
   changes = out;
+  return true;
 }
 
 // The newest history entry of a package, or null
@@ -1621,7 +1639,7 @@ function setupUi() {
 // ---------------------------------------------------------------------------
 
 let polling = false;
-let appsStamp = -1; // apps_changed from status when the app list was last read
+let appsStamp = -1; // apps_changed from status when the app list was last read, -1 = not yet
 let listStamp = ""; // list_changed and detached from status when the list was last read
 
 // Returns whether the list was read. onlyChanged: nothing is drawn when the
@@ -1651,13 +1669,21 @@ async function poll() {
   polling = true;
   try {
     await refreshStatus();
-    if (!busy && st && appsStamp >= 0 && st.appsChanged !== appsStamp) {
-      // An app was installed or removed
-      appsStamp = st.appsChanged;
-      if (await loadInstallers()) sideKnown = true;
-      await reloadList();
-      await refreshStatus();
-    } else if (!busy && st && st.detached >= 0) {
+    if (!busy && st && st.appsChanged !== appsStamp) {
+      // An app was installed or removed. When pm fails it is asked again at the
+      // next poll, and nothing is drawn unless some of it was read.
+      const asked = st.appsChanged;
+      const shown = () => [...apps.values()].map((a) => `${a.pkg} ${a.installed} ${a.installer}`).join();
+      const before = shown();
+      const read = await loadInstallers();
+      if (read) appsStamp = asked;
+      if (read || shown() !== before) {
+        await reloadList();
+        await refreshStatus();
+        return;
+      }
+    }
+    if (!busy && st && st.detached >= 0) {
       const stamp = `${st.listChanged} ${st.detached}`;
       // The file time is in whole seconds: a list read in the second it was
       // written can change once more unseen, so it is read again next time
@@ -1707,15 +1733,14 @@ async function main() {
     const m = r.stdout.match(/^apps_changed=(\d+)$/m);
     return m ? Number(m[1]) : 0;
   });
-  const pm = stamp.then(() => exec("pm list packages -3 -i"));
+  const pm = stamp.then(() => exec(pmList("-3 -i")));
   try {
     await loadPackages();
     await loadDetached();
   } catch (e) {
     setStatus("error", String(e.message || e));
   }
-  if (await loadInstallers(pm)) sideKnown = true;
-  appsStamp = await stamp;
+  if (await loadInstallers(pm)) appsStamp = await stamp;
   loaded = true;
   render();
   refreshStatus();

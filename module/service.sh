@@ -10,6 +10,8 @@
 #     manager can finish a moment after the folder changed)
 #   - the Play Store started (the module rewrote its status file): then
 #     "play-detach check" notifies if the module could not start in it
+#   - the module was switched on again in the root manager (its file disable
+#     or remove is gone): then "play-detach scan", for apps installed meanwhile
 # A full scan also runs once an hour in case a change was missed. Without
 # inotifyd (busybox or toybox), or when it keeps ending at once, it falls
 # back to a check every 3 seconds and a full scan every 10 minutes.
@@ -67,7 +69,7 @@ watch_events() {
     # (command: a failed redirection returns here instead of ending the shell)
     command exec 3<>"$FIFO" || return 2
     # shellcheck disable=SC2086 # $INOTIFYD is "<binary> inotifyd"
-    $INOTIFYD - /data/app:nmdy "$DATA:y" >&3 2>/dev/null &
+    $INOTIFYD - /data/app:nmdy "$DATA:y" "$MODDIR:d" >&3 2>/dev/null &
     ipid=$!
 
     uptime_s
@@ -91,6 +93,7 @@ watch_events() {
             case "$dir" in
                 /data/app) scan_at=$((now + 2)) ;; # wait until the burst ends
                 "$DATA") [ "$name" = status ] && check_at=$((now + 3)) && tries=0 ;;
+                "$MODDIR") case "$name" in disable | remove) scan_at=$((now + 2)) ;; esac ;; # switched on again
             esac
         else
             uptime_s
