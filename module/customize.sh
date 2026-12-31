@@ -61,78 +61,6 @@ chmod 700 "$DATA_DIR"
 [ -f "$DATA_DIR/detach.list" ] || touch "$DATA_DIR/detach.list"
 chmod 600 "$DATA_DIR/detach.list"
 
-# Waits for a volume key. Returns 0 for Vol+, 1 for Vol-, 2 if nothing was
-# pressed within $1 seconds.
-wait_volume_key() {
-    key=$(timeout "$1" getevent -lq 2>/dev/null | grep -m1 -E 'KEY_VOLUME(UP|DOWN) +DOWN')
-    case "$key" in
-        *KEY_VOLUMEUP*) return 0 ;;
-        *KEY_VOLUMEDOWN*) return 1 ;;
-        *) return 2 ;;
-    esac
-}
-
-# zygisk-detach (j-hc) hooks the same Play Store calls, so the two modules
-# must not run together. Its detached apps are carried over first.
-OLD="/data/adb/modules/zygisk-detach"
-if [ -d "$OLD" ]; then
-    ui_print " "
-    ui_print "$(m "! zygisk-detach is installed" "! Установлен zygisk-detach" "! 检测到已安装 zygisk-detach")"
-
-    if [ -x "$OLD/detach" ]; then
-        old_list="${TMPDIR:-/dev/tmp}/zygisk-detach.txt"
-        "$OLD/detach" list >"$old_list" 2>/dev/null
-        if [ -s "$old_list" ]; then
-            ui_print "$(m "- Copying its detached apps to Play Detach" "- Копирование его откреплённых приложений в Play Detach" "- 正在把它的已分离应用复制到 Play Detach")"
-            "$MODPATH/play-detach" import "$old_list" 2>&1 | while read -r l; do ui_print "  $l"; done
-        fi
-        rm -f "$old_list"
-    fi
-
-    if [ -f "$OLD/remove" ]; then
-        ui_print "$(m "- zygisk-detach is already set to be removed" "- zygisk-detach уже помечен для удаления" "- zygisk-detach 已标记为待删除")"
-    elif [ -f "$OLD/disable" ]; then
-        ui_print "$(m "- zygisk-detach is disabled, no conflict" "- zygisk-detach отключён, конфликта нет" "- zygisk-detach 已禁用，不会冲突")"
-    else
-        ui_print "  $(m "Both modules hook the Play Store and must not" "Оба модуля изменяют вызовы Play Маркета" "两个模块都会 Hook Play 商店，")"
-        ui_print "  $(m "run together." "и не должны работать одновременно." "不能同时运行。")"
-        ui_print " "
-        ui_print "  $(m "Vol+  Remove zygisk-detach (detached apps are kept)" "Vol+  Удалить zygisk-detach (откреплённые приложения сохранятся)" "音量+  删除 zygisk-detach（保留已分离的应用）")"
-        ui_print "  $(m "Vol-  Keep it (not recommended)" "Vol-  Оставить его (не рекомендуется)" "音量-  保留它（不推荐）")"
-        ui_print "  $(m "No key in 15 seconds: zygisk-detach is disabled" "Нет нажатия 15 секунд: zygisk-detach будет отключён" "15 秒内不按任何键：将禁用 zygisk-detach")"
-        ui_print " "
-        wait_volume_key 15
-        case $? in
-            0)
-                touch "$OLD/remove"
-                # zygisk-detach has no uninstall script, so clean up what it
-                # leaves behind. Its list was already copied above.
-                rm -rf /data/adb/zygisk-detach
-                old_cmd=/data/data/com.termux/files/usr/bin/detach
-                grep -q 'zygisk-detach/detach' "$old_cmd" 2>/dev/null && rm -f "$old_cmd"
-                ui_print "$(m "- zygisk-detach will be removed on reboot" "- zygisk-detach будет удалён после перезагрузки" "- zygisk-detach 将在重启后删除")"
-                ;;
-            1)
-                ui_print "$(m "- zygisk-detach kept. Disable or remove it in" "- zygisk-detach оставлен. Отключите или удалите его" "- 已保留 zygisk-detach。请在 root 管理器中")"
-                ui_print "  $(m "your root manager to avoid conflicts." "в root-менеджере, чтобы избежать конфликта." "禁用它或删除它，以避免冲突。")"
-                ;;
-            *)
-                touch "$OLD/disable"
-                ui_print "$(m "- zygisk-detach disabled. Enable it again in your" "- zygisk-detach отключён. При необходимости включите" "- zygisk-detach 已禁用。若仍需使用，")"
-                ui_print "  $(m "root manager if you need it." "его снова в root-менеджере." "请在 root 管理器中重新启用。")"
-                ;;
-        esac
-    fi
-    ui_print " "
-fi
-
-# Optional: packages to detach on install, one per line in detach.txt
-if [ -f "$MODPATH/detach.txt" ]; then
-    ui_print "$(m "- Importing detach.txt" "- Импорт detach.txt" "- 正在导入 detach.txt")"
-    "$MODPATH/play-detach" import "$MODPATH/detach.txt" 2>&1 | while read -r l; do ui_print "  $l"; done
-    rm -f "$MODPATH/detach.txt"
-fi
-
 # SELinux label of a path, or nothing. The root manager's busybox stat has
 # no %C (it prints a plain "C"), so Android's own stat (toybox) comes first
 # and only a real label ("u:...") is used.
@@ -154,7 +82,8 @@ set_ctx() {
 
 # Own folder for backups in internal storage (/sdcard/Play-Detach), with the
 # same owner, mode and SELinux label as Download so file managers can open it.
-# If the user deletes it later, backups go to Download instead.
+# If the user deletes it later, backups go to Download instead. Made before the
+# imports below: each of them already saves the automatic backup.
 STORAGE=${PD_STORAGE:-/data/media/0}
 if [ -d "$STORAGE/Download" ]; then
     BDIR="$STORAGE/Play-Detach"
@@ -186,11 +115,116 @@ if [ -d "$STORAGE/Download" ]; then
             done
         )
     fi
-    # First automatic backup of an existing list
-    if [ -d "$BDIR" ] && [ ! -L "$BDIR" ] && [ -s "$DATA_DIR/detach.list" ] && [ ! -f "$DATA_DIR/no-auto-backup" ]; then
-        "$MODPATH/play-detach" backup "$BDIR/play-detach-auto.txt" >/dev/null 2>&1 &&
-            ui_print "$(m "- Detached apps saved to Play-Detach/play-detach-auto.txt" "- Откреплённые приложения сохранены в Play-Detach/play-detach-auto.txt" "- 已分离的应用已保存到 Play-Detach/play-detach-auto.txt")"
+fi
+
+# Waits for a volume key. Returns 0 for Vol+, 1 for Vol-, 2 if nothing was
+# pressed within $1 seconds.
+wait_volume_key() {
+    key=$(timeout "$1" getevent -lq 2>/dev/null | grep -m1 -E 'KEY_VOLUME(UP|DOWN) +DOWN')
+    case "$key" in
+        *KEY_VOLUMEUP*) return 0 ;;
+        *KEY_VOLUMEDOWN*) return 1 ;;
+        *) return 2 ;;
+    esac
+}
+
+# zygisk-detach (j-hc) hooks the same Play Store calls, so the two modules
+# must not run together. Its detached apps are carried over first.
+OLD="/data/adb/modules/zygisk-detach"
+# Time it was switched off or marked for removal, nothing while it is on. Kept
+# in $DATA_DIR/zygisk-detach once its list was copied: with the same time it
+# was not used since, and apps re-attached after the move must stay so.
+old_off() {
+    stat -c %Y "$OLD/disable" 2>/dev/null || stat -c %Y "$OLD/remove" 2>/dev/null
+}
+if [ -d "$OLD" ]; then
+    ui_print " "
+    ui_print "$(m "! zygisk-detach is installed" "! Установлен zygisk-detach" "! 检测到已安装 zygisk-detach")"
+
+    old_ok=
+    old_time=$(old_off)
+    if [ -z "$old_time" ] || [ "$old_time" != "$(cat "$DATA_DIR/zygisk-detach" 2>/dev/null)" ]; then
+        old_list="${TMPDIR:-/dev/tmp}/zygisk-detach.txt"
+        "$OLD/detach" list >"$old_list" 2>/dev/null && old_ok=1
+        # Without a list file nothing can be lost (older versions of it kept
+        # the file in the module folder, and list fails there without one)
+        [ -s /data/adb/zygisk-detach/detach.bin ] || [ -s "$OLD/detach.bin" ] || old_ok=1
+        if [ -s "$old_list" ]; then
+            ui_print "$(m "- Copying its detached apps to Play Detach" "- Копирование его откреплённых приложений в Play Detach" "- 正在把它的已分离应用复制到 Play Detach")"
+            # import refuses a file with an invalid name (see valid_pkg there),
+            # zygisk-detach takes any text: such an entry is left out here
+            true >"$old_list.ok"
+            while read -r l; do
+                case "$l" in
+                    '' | .* | *..* | *[!A-Za-z0-9._]*) ui_print "  $(m "Left out, not a package name: $l" "Пропущено, это не имя пакета: $l" "已跳过，不是有效的包名：$l")" ;;
+                    *) echo "$l" >>"$old_list.ok" || old_ok= ;;
+                esac
+            done <"$old_list"
+            old_out=$("$MODPATH/play-detach" import "$old_list.ok" 2>&1) || old_ok=
+            echo "$old_out" | while read -r l; do ui_print "  $l"; done
+        fi
+        rm -f "$old_list" "$old_list.ok"
+        if [ -z "$old_ok" ]; then
+            ui_print "$(m "! Its detached apps could not be copied. Its files stay:" "! Не удалось скопировать его откреплённые приложения. Его файлы остаются:" "! 无法复制它的已分离应用。它的文件会保留：")"
+            ui_print "  $(m "install Play Detach again before you remove it." "установите Play Detach ещё раз, прежде чем удалять его." "删除它之前，请重新安装 Play Detach。")"
+        fi
     fi
+
+    if [ -f "$OLD/remove" ]; then
+        ui_print "$(m "- zygisk-detach is already set to be removed" "- zygisk-detach уже помечен для удаления" "- zygisk-detach 已标记为待删除")"
+    elif [ -f "$OLD/disable" ]; then
+        ui_print "$(m "- zygisk-detach is disabled, no conflict" "- zygisk-detach отключён, конфликта нет" "- zygisk-detach 已禁用，不会冲突")"
+    else
+        ui_print "  $(m "Both modules hook the Play Store and must not" "Оба модуля изменяют вызовы Play Маркета" "两个模块都会 Hook Play 商店，")"
+        ui_print "  $(m "run together." "и не должны работать одновременно." "不能同时运行。")"
+        ui_print " "
+        ui_print "  $(m "Vol+  Remove zygisk-detach (detached apps are kept)" "Vol+  Удалить zygisk-detach (откреплённые приложения сохранятся)" "音量+  删除 zygisk-detach（保留已分离的应用）")"
+        ui_print "  $(m "Vol-  Keep it (not recommended)" "Vol-  Оставить его (не рекомендуется)" "音量-  保留它（不推荐）")"
+        ui_print "  $(m "No key in 15 seconds: zygisk-detach is disabled" "Нет нажатия 15 секунд: zygisk-detach будет отключён" "15 秒内不按任何键：将禁用 zygisk-detach")"
+        ui_print " "
+        wait_volume_key 15
+        old_key=$?
+        # Without its command the list left behind could not be read any more
+        if [ "$old_key" = 0 ] && [ -z "$old_ok" ]; then
+            ui_print "$(m "! Not removed, because its apps were not copied" "! Не удалён, так как его приложения не скопированы" "! 未删除，因为它的应用尚未复制")"
+            old_key=2
+        fi
+        case $old_key in
+            0)
+                touch "$OLD/remove"
+                # zygisk-detach has no uninstall script, so clean up what it
+                # leaves behind. Its list was already copied above.
+                rm -rf /data/adb/zygisk-detach
+                old_cmd=/data/data/com.termux/files/usr/bin/detach
+                grep -q 'zygisk-detach/detach' "$old_cmd" 2>/dev/null && rm -f "$old_cmd"
+                ui_print "$(m "- zygisk-detach will be removed on reboot" "- zygisk-detach будет удалён после перезагрузки" "- zygisk-detach 将在重启后删除")"
+                ;;
+            1)
+                ui_print "$(m "- zygisk-detach kept. Disable or remove it in" "- zygisk-detach оставлен. Отключите или удалите его" "- 已保留 zygisk-detach。请在 root 管理器中")"
+                ui_print "  $(m "your root manager to avoid conflicts." "в root-менеджере, чтобы избежать конфликта." "禁用它或删除它，以避免冲突。")"
+                ;;
+            *)
+                touch "$OLD/disable"
+                ui_print "$(m "- zygisk-detach disabled. Enable it again in your" "- zygisk-detach отключён. При необходимости включите" "- zygisk-detach 已禁用。若仍需使用，")"
+                ui_print "  $(m "root manager if you need it." "его снова в root-менеджере." "请在 root 管理器中重新启用。")"
+                ;;
+        esac
+    fi
+    [ -z "$old_ok" ] || old_off >"$DATA_DIR/zygisk-detach"
+    ui_print " "
+fi
+
+# Optional: packages to detach on install, one per line in detach.txt
+if [ -f "$MODPATH/detach.txt" ]; then
+    ui_print "$(m "- Importing detach.txt" "- Импорт detach.txt" "- 正在导入 detach.txt")"
+    "$MODPATH/play-detach" import "$MODPATH/detach.txt" 2>&1 | while read -r l; do ui_print "  $l"; done
+    rm -f "$MODPATH/detach.txt"
+fi
+
+# First automatic backup of an existing list
+if [ -d "$BDIR" ] && [ ! -L "$BDIR" ] && [ -s "$DATA_DIR/detach.list" ] && [ ! -f "$DATA_DIR/no-auto-backup" ]; then
+    "$MODPATH/play-detach" backup "$BDIR/play-detach-auto.txt" >/dev/null 2>&1 &&
+        ui_print "$(m "- Detached apps saved to Play-Detach/play-detach-auto.txt" "- Откреплённые приложения сохранены в Play-Detach/play-detach-auto.txt" "- 已分离的应用已保存到 Play-Detach/play-detach-auto.txt")"
 fi
 
 if [ -n "$KSU" ] || [ -n "$APATCH" ]; then

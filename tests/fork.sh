@@ -604,3 +604,2247 @@ sys.exit(not ok)' "$C/rb2-out/$RBZ"
 else
     skipped "build.sh zip bytes (needs bash, zip and python3)"
 fi
+
+# ---------------------------------------------------------------------------
+# The move from zygisk-detach: its list is taken over once, one bad entry
+# does not stop the others, its files go only when the list has arrived, and
+# the automatic backup lies in Play-Detach. The real customize.sh runs from a
+# copy of module/ in which only the fixed folders /data/adb and /data/data
+# point into the case folder.
+# ---------------------------------------------------------------------------
+
+# (move_phone runs in a pipeline: the folders of the case are named here)
+fresh
+MV_ROOT=$WORK/move
+mkdir -p "$MV_ROOT"
+cp -R "$ROOT/module" "$MV_ROOT/module"
+for f in customize.sh play-detach; do
+    sed -e "s|/data/adb|$WORK/case/adb|g" -e "s|/data/data|$WORK/case/dd|g" "$ROOT/module/$f" >"$MV_ROOT/module/$f"
+done
+# reached only when the script neither ended the installer nor set -e in it
+printf '%s\n' 'case $- in *e*) ;; *) ui_print "the installer goes on" ;; esac' >>"$MV_ROOT/module/customize.sh"
+MV_OLD=$WORK/case/adb/modules/zygisk-detach
+MV_FILES=$WORK/case/adb/zygisk-detach
+MV_AUTO=play-detach-auto.txt
+
+# getevent -lq while a volume key is pressed and released (PD_TEST_KEY: up or
+# down), or with no key at all; PD_TEST_KEY=end: the installer is killed while
+# it waits for the key
+stub getevent <<'STUB'
+ev() { printf '/dev/input/event2: %-12.12s %-20.20s %-20.20s\n' "$@"; }
+case "$PD_TEST_KEY" in
+    up) k=KEY_VOLUMEUP ;;
+    down) k=KEY_VOLUMEDOWN ;;
+    end) kill -9 "$(cat "$PD_TEST_INSTALLER")"; exit 0 ;;
+    *) exit 0 ;;
+esac
+ev EV_KEY "$k" DOWN
+ev EV_SYN SYN_REPORT 00000000
+ev EV_KEY "$k" UP
+ev EV_SYN SYN_REPORT 00000000
+STUB
+
+# A phone with zygisk-detach and the list on stdin. Its command here keeps the
+# names as text; like the real one, `detach list` makes its folder when it is
+# missing, prints one name a line, prints nothing with status 0 when there is
+# no list or an empty one, and only an error with status 1 for a damaged one.
+move_phone() {
+    fresh
+    mkdir -p "$C/tmp" "$MV_OLD" "$MV_FILES"
+    cat >"$MV_FILES/detach.bin"
+    cat >"$MV_OLD/detach" <<STUB
+#!/bin/sh
+[ -d "$MV_FILES" ] || mkdir "$MV_FILES" || exit 101
+[ "\$1" = list ] || { echo "Unexpected command: \$1" >&2; exit 1; }
+[ -z "\$PD_TEST_LISTED" ] || rm -f "\$PD_TEST_LISTED"
+[ -e "$MV_FILES/detach.bin" ] || exit 0
+if [ "\$(cat "$MV_FILES/detach.bin")" = damaged ]; then
+    echo "Corrupted detach.bin. Reset and try again." >&2
+    exit 1
+fi
+cat "$MV_FILES/detach.bin"
+STUB
+    "$REAL_CHMOD" 755 "$MV_OLD/detach"
+}
+# move_install [up|down|end]: installs Play Detach, with that key when asked
+move_install() {
+    rm -f "$C/installer.pid"
+    (
+        # the first chmod comes from the installer's own shell
+        chmod() {
+            [ -s "$C/installer.pid" ] || sh -c 'echo "$PPID"' >"$C/installer.pid"
+            command chmod "$@"
+        }
+        ROOT=$MV_ROOT TMPDIR=${MV_TMP:-$C/tmp} PD_TEST_KEY=$1 PD_TEST_INSTALLER=$C/installer.pid
+        export TMPDIR PD_TEST_KEY PD_TEST_INSTALLER
+        install_module
+    ) 2>/dev/null
+}
+# What the root manager does at a restart: a module marked for removal goes
+move_restart() { [ ! -e "$MV_OLD/remove" ] || rm -rf "$MV_OLD"; }
+move_ended() { ! grep -q ABORT "$C/install.log" && grep -q 'Manage apps from' "$C/install.log" && grep -qx 'the installer goes on' "$C/install.log"; }
+move_list() { move_ended && list_is "$1"; }
+move_has() { grep -qx -- "$1" "$PD_DATA_DIR/detach.list"; }
+move_names() { for w; do grep -qF -- "$w" "$C/install.log" || return 1; done; }
+MV_TWO="com.example.keep
+com.example.more"
+
+# --- a first move, for each answer ---
+
+printf '%s\n' "$MV_TWO" com.example.keep | move_phone
+mkdir -p "$C/dd/com.termux/files/usr/bin"
+echo 'su -c /data/adb/modules/zygisk-detach/detach "$@"' >"$C/dd/com.termux/files/usr/bin/detach"
+pd add com.example.own com.example.keep
+move_install up
+check "move, Vol+: the list is merged into the own one" move_list "com.example.keep
+com.example.more
+com.example.own"
+check "move, Vol+: the old module is marked for removal, its files and its Termux command are gone" \
+    sh -c '[ -e "$1/remove" ] && [ ! -e "$2" ] && [ ! -e "$3" ]' sh "$MV_OLD" "$MV_FILES" "$C/dd/com.termux/files/usr/bin/detach"
+pd remove com.example.more
+move_install
+check "move, Vol+, installed again before the restart: nothing comes back" move_list "com.example.keep
+com.example.own"
+
+echo "$MV_TWO" | move_phone
+mkdir -p "$C/dd/com.termux/files/usr/bin"
+echo 'echo another command' >"$C/dd/com.termux/files/usr/bin/detach"
+pd add com.example.keep com.example.more com.example.own
+move_install up
+check "move, Vol+, every app already on the own list: list as before, marked for removal, the old files gone" \
+    sh -c '[ "$(cat "$1")" = "$2" ] && [ -e "$3/remove" ] && [ ! -e "$4" ]' sh "$PD_DATA_DIR/detach.list" "$MV_TWO
+com.example.own" "$MV_OLD" "$MV_FILES"
+check "move, Vol+: a Termux command detach of something else stays" [ -e "$C/dd/com.termux/files/usr/bin/detach" ]
+
+echo "$MV_TWO" | move_phone
+move_install down
+check "move, Vol-: the list is copied" move_list "$MV_TWO"
+check "move, Vol-: the old module stays switched on, with its files" \
+    sh -c '[ ! -e "$1/remove" ] && [ ! -e "$1/disable" ] && [ -s "$2/detach.bin" ]' sh "$MV_OLD" "$MV_FILES"
+echo com.example.later >>"$MV_FILES/detach.bin"
+move_install down
+check "move, Vol-, the old module used on: the next install copies its list again" move_has com.example.later
+
+# The longest name zygisk-detach can hold (its length byte counts two for each
+# letter but the last)
+MV_LONG=com.example.$(printf '%0116d' 0 | tr 0 x)
+printf '%s\n' com.example.keep "$MV_LONG" | move_phone
+move_install
+check "move, no key: the list is copied, the longest name too" move_list "com.example.keep
+$MV_LONG"
+check "move, no key: the old module is switched off, not removed, with its files" \
+    sh -c '[ -e "$1/disable" ] && [ ! -e "$1/remove" ] && [ -s "$2/detach.bin" ]' sh "$MV_OLD" "$MV_FILES"
+
+# --- taken over once ---
+
+for how in "switched off by the move" "switched off before the move" "marked for removal before the move"; do
+    echo "$MV_TWO" | move_phone
+    case "$how" in
+        *off\ before*) : >"$MV_OLD/disable" ;;
+        *removal*) : >"$MV_OLD/remove" ;;
+    esac
+    move_install
+    check "move, old module $how: the list is copied" move_list "$MV_TWO"
+    pd remove com.example.more
+    move_install
+    check "update after the move, old module $how: a re-attached app stays re-attached" move_list com.example.keep
+    pd clear
+    move_install
+    check "one more update, old module $how: an emptied list stays empty" move_list ""
+done
+
+echo "$MV_TWO" | move_phone
+move_install
+pd remove com.example.more
+: >"$MV_OLD/remove"
+move_install
+check "update after the move, the old module marked for removal since: a re-attached app stays re-attached" move_list com.example.keep
+
+# A move made by an older version left an empty file disable and nothing else.
+# One last copy is allowed at the first update, none after it.
+echo "$MV_TWO" | move_phone
+: >"$MV_OLD/disable"
+printf 'com.example.keep\ncom.example.own\n' >"$PD_DATA_DIR/detach.list"
+move_install
+check "first update after a move by an older version: no app of the own list is lost, the old files stay" \
+    sh -c 'grep -qx com.example.keep "$1" && grep -qx com.example.own "$1" && [ -s "$2/detach.bin" ]' sh "$PD_DATA_DIR/detach.list" "$MV_FILES"
+pd remove com.example.more
+move_install
+check "second update after a move by an older version: a re-attached app stays re-attached" move_list "com.example.keep
+com.example.own"
+
+# Switched on again and used: a new move (the pause: the list is written in a
+# later second than the move, as in real use)
+echo "$MV_TWO" | move_phone
+move_install
+pd remove com.example.more
+sleep 1
+rm -f "$MV_OLD/disable"
+echo com.example.later >>"$MV_FILES/detach.bin"
+move_install
+check "old module switched on again and used: its list is copied again, own apps stay" \
+    sh -c '[ "$(grep -cx -e com.example.keep -e com.example.later "$1")" = 2 ] && [ -e "$2/disable" ]' sh "$PD_DATA_DIR/detach.list" "$MV_OLD"
+pd remove com.example.later
+move_install
+check "update after that second move: a re-attached app stays re-attached" not move_has com.example.later
+
+# Switched on again with the list it had: it works again, so this is a new
+# move too, whatever was taken over before
+echo "$MV_TWO" | move_phone
+move_install
+pd remove com.example.more
+rm -f "$MV_OLD/disable"
+move_install
+check "old module switched on again, its list as before: it is copied again" move_list "$MV_TWO"
+
+echo "$MV_TWO" | move_phone
+move_install
+sleep 1
+rm -f "$MV_OLD/disable"
+echo com.example.later >>"$MV_FILES/detach.bin"
+: >"$MV_OLD/disable"
+move_install
+check "old module switched on again, used and switched off by hand: its list is copied again" move_has com.example.later
+
+# Play Detach removed (its data folder goes) and installed anew: a first move
+echo "$MV_TWO" | move_phone
+move_install
+rm -rf "$PD_DATA_DIR"
+move_install
+check "Play Detach removed and installed for the first time again: the list of the switched off module is copied" move_list "$MV_TWO"
+
+# --- entries that are no package name ---
+
+printf '%s\n' 'package:com.example.first' com.example.keep 'com.example.two com.example.three' com.example.more 'com.example.last # note' | move_phone
+move_install
+check "move, entries that are no package name: the valid ones come over, no part of the others" move_list "$MV_TWO"
+check "move, entries that are no package name: each one left out is named" \
+    move_names package:com.example.first 'com.example.two com.example.three' 'com.example.last # note'
+# Only letters, digits, dots and _ are not enough for a package name, and a
+# name needs no dot
+printf '%s\n' com.example.keep com..example.dots android .com.example.dot com.example.more | move_phone
+move_install
+check "move, names with a dot too many: the valid ones come over, one without a dot too" move_list "android
+$MV_TWO"
+check "move, names with a dot too many: each one left out is named" move_names com..example.dots .com.example.dot
+printf '%s\n' com.example.keep 'package:com.example.first' com.example.more | move_phone
+pd add com.example.own
+move_install up
+check "move, Vol+, an entry that is no package name: the valid ones come over, own apps stay" move_list "$MV_TWO
+com.example.own"
+printf '%s\n' 'package:com.example.first' | move_phone
+move_install up
+check "move, Vol+, no entry is a package name: the old files stay" [ -s "$MV_FILES/detach.bin" ]
+check "move, Vol+, no entry is a package name: the installer ends well and names it" \
+    sh -c 'grep -qx "the installer goes on" "$1" && grep -qF package:com.example.first "$1"' sh "$C/install.log"
+
+# play-detach import itself still takes a file whole or not at all, and so
+# does detach.txt of the zip
+printf 'com.example.a\npackage:com.example.b\n' >"$C/bad.txt"
+pd add com.example.own
+pd import "$C/bad.txt"
+check "import of a file with an invalid name: exit 1, the error names it, nothing on standard output" \
+    sh -c '[ "$1" = 1 ] && [ ! -s "$2" ] && grep -qF "invalid package name" "$3" && grep -qF package:com.example.b "$3"' sh $? "$C/out" "$C/err"
+check "import of a file with an invalid name: the list stays" list_is com.example.own
+echo "$MV_TWO" | move_phone
+printf 'com.example.a\npackage:com.example.b\n' >"$C/detach.txt"
+move_install
+check "move with a detach.txt that has an invalid name: the old list comes over, detach.txt is refused whole" move_list "$MV_TWO"
+printf 'com.example.zip\n' >"$C/detach.txt"
+move_install
+check "update after the move with a detach.txt: its apps are detached, it is removed" \
+    sh -c 'grep -qx com.example.zip "$1" && [ ! -e "$2" ]' sh "$PD_DATA_DIR/detach.list" "$C/mp/detach.txt"
+
+# --- the old list did not arrive ---
+
+# move_again: after a restart, one more install without the fault
+move_again() {
+    move_restart
+    move_install
+    move_ended && move_has com.example.keep && move_has com.example.more
+}
+
+# An empty old list and one that is missing: nothing can be lost
+: | move_phone
+move_install up
+check "move, Vol+, the old list is empty: marked for removal, the old files gone, list empty" \
+    sh -c '[ -e "$1/remove" ] && [ ! -e "$2" ] && [ ! -s "$3" ]' sh "$MV_OLD" "$MV_FILES" "$PD_DATA_DIR/detach.list"
+check "move, Vol+, the old list is empty: the installer ends well" move_ended
+cp "$C/install.log" "$MV_ROOT/empty.log"
+: | move_phone
+rm -f "$MV_FILES/detach.bin"
+pd add com.example.own
+move_install
+check "move, no old list there: the own list stays, the installer ends well" move_list com.example.own
+
+echo damaged | move_phone
+move_install up
+check "move, Vol+, the old list is damaged: the old files stay" [ -s "$MV_FILES/detach.bin" ]
+check "move, Vol+, the old list is damaged: the user is told (not the messages of an empty list)" \
+    not cmp -s "$C/install.log" "$MV_ROOT/empty.log"
+check "move, Vol+, the old list is damaged: the installer ends well" move_ended
+
+# The old command cannot be started (its interpreter is missing)
+echo "$MV_TWO" | move_phone
+cp "$MV_OLD/detach" "$C/detach.good"
+printf '#!%s/nowhere/sh\n' "$C" >"$MV_OLD/detach"
+move_install up
+check "move, Vol+, the old command does not start: the old files stay" [ -s "$MV_FILES/detach.bin" ]
+check "move, Vol+, the old command does not start: the user is told" not cmp -s "$C/install.log" "$MV_ROOT/empty.log"
+check "move, Vol+, the old command does not start: the installer ends well" move_ended
+cp "$C/detach.good" "$MV_OLD/detach"
+check "move, Vol+, the old command does not start: once it works, after a restart, the next install brings the apps" move_again
+echo "$MV_TWO" | move_phone
+rm -f "$MV_OLD/detach"
+move_install up
+check "move, Vol+, the old command is missing: the old files stay" [ -s "$MV_FILES/detach.bin" ]
+check "move, Vol+, the old command is missing: the installer ends well" move_ended
+
+# The list cannot be written (sort fails, as with a full memory)
+echo "$MV_TWO" | move_phone
+pd add com.example.own
+(
+    PD_TEST_SORT_FAIL=1
+    export PD_TEST_SORT_FAIL
+    move_install up
+)
+check "move, Vol+, the list cannot be written: the old files stay" [ -s "$MV_FILES/detach.bin" ]
+check "move, Vol+, the list cannot be written: the own list stays, the installer ends well" move_list com.example.own
+check "move, Vol+, the list cannot be written: after a restart the next install brings the apps" move_again
+echo "$MV_TWO" | move_phone
+(
+    PD_TEST_SORT_FAIL=1
+    export PD_TEST_SORT_FAIL
+    move_install
+)
+check "move, no key, the list cannot be written: the old files stay" [ -s "$MV_FILES/detach.bin" ]
+check "move, no key, the list cannot be written: after a restart the next install brings the apps" move_again
+
+# No folder for temporary files: the apps arrive or the old files stay
+echo "$MV_TWO" | move_phone
+MV_TMP=$C/nowhere move_install up
+MV_TMP=
+check "move, Vol+, no folder for temporary files: no app is lost" \
+    sh -c '[ "$(cat "$1")" = "$2" ] || [ "$(cat "$3" 2>/dev/null)" = "$2" ]' sh "$PD_DATA_DIR/detach.list" "$MV_TWO" "$MV_FILES/detach.bin"
+
+# As many packages as a list may have (own and old ones together), and one more
+move_own() { awk -v n="$1" 'BEGIN { for (i = 0; i < n; i++) printf "com.a%04d\n", i }' >"$PD_DATA_DIR/detach.list"; }
+echo "$MV_TWO" | move_phone
+move_own 2046
+move_install up
+check "move, Vol+, the list is full to the last place: every app arrives, the old files are gone" \
+    sh -c '[ "$(wc -l <"$1")" -eq 2048 ] && grep -qx com.example.more "$1" && [ ! -e "$2" ]' sh "$PD_DATA_DIR/detach.list" "$MV_FILES"
+echo "$MV_TWO" | move_phone
+move_own 2047
+move_install up
+check "move, Vol+, one app too many for the list: the old files stay" [ -s "$MV_FILES/detach.bin" ]
+check "move, Vol+, one app too many for the list: no own app is lost, the installer ends well" \
+    sh -c '[ "$(grep -c "^com\.a" "$1")" -eq 2047 ] && [ "$(wc -l <"$1")" -le 2048 ] && grep -qx "the installer goes on" "$2"' sh "$PD_DATA_DIR/detach.list" "$C/install.log"
+
+# The installer is killed while it waits for the key
+echo "$MV_TWO" | move_phone
+move_install end
+check "move, installer killed at the question: the old files stay" [ -s "$MV_FILES/detach.bin" ]
+move_install up
+check "move, installer killed at the question: the next install brings the apps" move_list "$MV_TWO"
+
+# Another command changes the list in the same moment: it holds the lock of
+# the list until the installer has asked zygisk-detach for its list
+echo "$MV_TWO" | move_phone
+: >"$C/now.wait"
+PATH="$STUBS:$PATH" PD_BB=1 PD_TEST_SORT_FLAG=$C/now "$SH" "$ROOT/module/play-detach" add com.example.now >/dev/null 2>&1 &
+mvpid=$!
+i=0
+while [ ! -e "$C/now.reached" ] && [ $i -lt 100 ]; do sleep 0.1; i=$((i + 1)); done
+(
+    PD_TEST_LISTED=$C/now.wait
+    export PD_TEST_LISTED
+    move_install up
+)
+rm -f "$C/now.wait"
+wait $mvpid
+check "move while another command changes the list: both changes are in it" move_list "$MV_TWO
+com.example.now"
+
+# --- the automatic backup made during the move ---
+
+# move_backup <app...>: the backup has these apps, and Download has none
+move_backup() {
+    [ ! -e "$PD_STORAGE/Download/$MV_AUTO" ] || return 1
+    for w; do grep -qx -- "$w" "$PD_STORAGE/Play-Detach/$MV_AUTO" || return 1; done
+}
+echo "$MV_TWO" | move_phone
+rmdir "$PD_STORAGE/Play-Detach"
+move_install
+check "move, no Play-Detach folder yet: it is made and has the automatic backup" \
+    grep -qx com.example.more "$PD_STORAGE/Play-Detach/$MV_AUTO"
+check "move, no Play-Detach folder yet: no automatic backup is left in Download" [ ! -e "$PD_STORAGE/Download/$MV_AUTO" ]
+echo "$MV_TWO" | move_phone
+rmdir "$PD_STORAGE/Play-Detach"
+"$REAL_CHMOD" 771 "$PD_STORAGE/Download"
+move_install
+check "move, no Play-Detach folder yet: it is made with the mode of Download" [ "$(stat -c %a "$PD_STORAGE/Play-Detach")" = 771 ]
+echo "$MV_TWO" | move_phone
+rmdir "$PD_STORAGE/Play-Detach"
+echo com.example.zip >"$C/detach.txt"
+move_install up
+check "move with a detach.txt, no Play-Detach folder yet: one automatic backup, with the apps of both" \
+    move_backup com.example.keep com.example.more com.example.zip
+echo "$MV_TWO" | move_phone
+echo com.example.before >"$PD_STORAGE/Download/$MV_AUTO"
+move_install
+check "move, Play-Detach folder there: the backup is in it, an older one in Download is not touched" \
+    sh -c '[ "$(cat "$1")" = com.example.before ] && grep -qx com.example.more "$2"' sh "$PD_STORAGE/Download/$MV_AUTO" "$PD_STORAGE/Play-Detach/$MV_AUTO"
+echo "$MV_TWO" | move_phone
+rmdir "$PD_STORAGE/Play-Detach"
+: >"$PD_DATA_DIR/no-auto-backup"
+move_install
+check "move with the automatic backup off: the list is copied, no backup is made" \
+    sh -c '[ "$(cat "$1")" = "$2" ] && [ ! -e "$3/Download/$4" ] && [ ! -e "$3/Play-Detach/$4" ]' sh "$PD_DATA_DIR/detach.list" "$MV_TWO" "$PD_STORAGE" "$MV_AUTO"
+echo "$MV_TWO" | move_phone
+rm -rf "$PD_STORAGE"
+move_install up
+check "move without shared storage: the list is copied, the installer ends well" move_list "$MV_TWO"
+check "move without shared storage: nothing is made in its place, the old files are gone" \
+    sh -c '[ ! -e "$1" ] && [ ! -e "$2" ]' sh "$PD_STORAGE" "$MV_FILES"
+
+stub getevent </dev/null
+rm -rf "$MV_ROOT"
+
+# ---------------------------------------------------------------------------
+# A detach.list or auto-skip file edited by hand can lack the line end after
+# its last line (tr, sed and cat hand such a line on as it is). That name
+# stays a name of its own when another one is added, by add, import, the
+# automatic detach or autoskip add; everything else reads such a file as it
+# reads any other
+# ---------------------------------------------------------------------------
+
+# hand_list <text>: detach.list as an editor could leave it (printf %b), with
+# a copy to compare it with
+hand_list() {
+    printf '%b' "$1" >"$PD_DATA_DIR/detach.list"
+    cp "$PD_DATA_DIR/detach.list" "$C/as-edited"
+}
+# the list file is still that one, byte for byte
+as_edited() { cmp -s "$C/as-edited" "$PD_DATA_DIR/detach.list"; }
+# the file has exactly these lines, each with its line end
+lines_are() { printf '%s\n' "$2" | cmp -s - "$1"; }
+list_lines_are() { lines_are "$PD_DATA_DIR/detach.list" "$1"; }
+# the names in the list file, however they are written there
+names_are() {
+    [ "$(awk '{ gsub(/\r/, ""); gsub(/^[ \t]+|[ \t]+$/, "") } $0 != "" && !/^#/' "$PD_DATA_DIR/detach.list" | "$REAL_SORT")" = "$1" ]
+}
+# the history without its times
+history_is() { [ "$(sed 's/^[0-9]* //' "$PD_DATA_DIR/history.log" 2>/dev/null | "$REAL_SORT")" = "$1" ]; }
+# nothing in the data folder but the files that stay there, whatever name a
+# temporary file or a lock has
+no_leftovers() { [ -z "$(ls -A "$PD_DATA_DIR" | grep -vx -e 'detach\.list' -e 'auto-skip' -e 'history\.log')" ]; }
+rc_is() { [ "$rc" = "$1" ]; }
+out_is() { [ "$(cat "$C/out")" = "$1" ]; }
+all() { # all <command line>...: every one of them is true
+    for a; do eval "$a" || return 1; done
+}
+# restart_store runs am in the background: wait for its call (at most 5 s)
+store_restarted() {
+    i=0
+    while ! grep -q '^am force-stop com.android.vending' "$WORK/calls.log" && [ $i -lt 50 ]; do sleep 0.1; i=$((i + 1)); done
+    [ $i -lt 50 ]
+}
+# as pd, in the background, stopped at its sort while <flag>.wait is there
+pd_held() {
+    flag=$1
+    shift
+    : >"$flag.wait"
+    PATH="$STUBS:$PATH" PD_BB=1 PD_TEST_SORT_FLAG=$flag "$SH" "$ROOT/module/play-detach" "$@" >"$flag.out" 2>&1 &
+    held=$!
+    i=0
+    while [ ! -s "$flag.reached" ] && kill -0 "$held" 2>/dev/null && [ $i -lt 100 ]; do sleep 0.1; i=$((i + 1)); done
+}
+BANK_OLD="com.example.bank
+com.example.old"
+BANK_OLD_ZOO="$BANK_OLD
+com.example.zoo"
+
+# add
+for e in "no line end=" "a CR and no line end=\\r" "spaces and no line end=  \\t"; do
+    fresh
+    hand_list "com.example.bank\\ncom.example.old${e#*=}"
+    pd add com.example.zoo
+    rc=$?
+    check "add to a list that ends with ${e%%=*}: the last name and the new one are both on it" \
+        all 'rc_is 0' 'out_is "Detached: com.example.zoo"' 'list_lines_are "$BANK_OLD_ZOO"'
+done
+check "add to a list without a line end at its end: the history names the new app only" history_is "detach user com.example.zoo"
+check "add to a list without a line end at its end: the automatic backup has every name" \
+    sh -c '[ "$(grep -v "^#" "$1")" = "$2" ] && grep -qF "3 package(s)" "$1"' sh "$PD_STORAGE/Play-Detach/play-detach-auto.txt" "$BANK_OLD_ZOO"
+pd list
+check "add to a list without a line end at its end: list prints every name" out_is "$BANK_OLD_ZOO"
+fresh
+hand_list 'com.example.old'
+pd add com.example.zoo com.example.bank
+rc=$?
+check "add of two apps to a list of one name without a line end: all three on it" \
+    all 'rc_is 0' 'list_lines_are "$BANK_OLD_ZOO"' 'history_is "detach user com.example.bank
+detach user com.example.zoo"'
+fresh
+hand_list 'com.example.bank\ncom.example.old'
+pd add com.example.old
+rc=$?
+check "add of the last name of a list without a line end: already detached, the names stay, no history line" \
+    all 'rc_is 0' 'out_is "Already detached: com.example.old"' 'names_are "$BANK_OLD"' 'history_is ""'
+check "add of the last name of a list without a line end: written anew, backed up, the Play Store restarted" \
+    all 'list_lines_are "$BANK_OLD"' '[ -s "$PD_STORAGE/Play-Detach/play-detach-auto.txt" ]' store_restarted
+
+# import, also the one of the installer
+fresh
+hand_list 'com.example.bank\ncom.example.old'
+printf 'com.example.zoo' >"$C/in.txt"
+pd import "$C/in.txt"
+rc=$?
+check "import into a list without a line end at its end: every name on it, the history names the new app only" \
+    all 'rc_is 0' 'out_is "Imported 1 package(s)"' 'list_lines_are "$BANK_OLD_ZOO"' 'history_is "detach import com.example.zoo"'
+fresh
+mkdir -p "$C/termux/bin"
+hand_list 'com.example.bank\ncom.example.old'
+printf 'com.example.zoo\n' >"$C/detach.txt"
+install_module
+check "install with a detach.txt over a list without a line end at its end: every name on it" list_lines_are "$BANK_OLD_ZOO"
+
+# the automatic detach
+fresh
+ad_apps com.example.bank com.example.old
+pd autodetach on
+hand_list 'com.example.bank\ncom.example.old'
+ad_apps com.example.bank com.example.old com.example.zoo
+pd scan
+rc=$?
+check "automatic detach with a list without a line end at its end: every name on it, the history names the new app only" \
+    all 'rc_is 0' 'list_lines_are "$BANK_OLD_ZOO"' 'history_is "detach auto com.example.zoo"' 'grep -qx com.example.zoo "$PD_DATA_DIR/seen.list"'
+
+# autoskip add
+fresh
+SKIPS=$PD_DATA_DIR/auto-skip
+printf 'com.example.bank\ncom.example.old' >"$SKIPS"
+pd autoskip add com.example.zoo
+rc=$?
+check "autoskip add to a file without a line end at its end: every installer kept and printed" \
+    all 'rc_is 0' 'out_is "$BANK_OLD_ZOO"' 'lines_are "$SKIPS" "$BANK_OLD_ZOO"'
+ad_apps com.example.app
+pd autodetach on
+printf 'package:com.example.app  installer=com.google.android.packageinstaller\npackage:com.example.x  installer=com.example.old\npackage:com.example.y  installer=com.example.zoo\n' >"$PD_TEST_PM"
+pd scan
+rc=$?
+check "autoskip add to a file without a line end at its end: apps of the old and the new installer are not detached" \
+    all 'rc_is 0' '[ ! -s "$PD_DATA_DIR/detach.list" ]'
+printf 'com.example.bank\ncom.example.old' >"$SKIPS"
+pd autoskip add com.example.old
+rc=$?
+check "autoskip add of the last installer of a file without a line end: the installers stay as they are" \
+    all 'rc_is 0' 'out_is "$BANK_OLD"' 'lines_are "$SKIPS" "$BANK_OLD"'
+
+# two commands at the same moment (the first holds the lock, stopped in its
+# change; the result is the same whichever comes first)
+fresh
+hand_list 'com.example.bank\ncom.example.old'
+pd_held "$C/one" add com.example.zoo
+PATH="$STUBS:$PATH" PD_BB=1 "$SH" "$ROOT/module/play-detach" add com.example.zulu >"$C/two.out" 2>&1 &
+two=$!
+sleep 0.3
+"$REAL_RM" -f "$C/one.wait"
+wait "$held"
+rc=$?
+wait "$two"
+rc2=$?
+check "two adds at the same moment to a list without a line end at its end: every name on it" \
+    all 'rc_is 0' '[ "$rc2" = 0 ]' 'no_leftovers' 'list_lines_are "$BANK_OLD_ZOO
+com.example.zulu"'
+fresh
+hand_list 'com.example.bank\ncom.example.old'
+pd_held "$C/one" remove com.example.bank
+PATH="$STUBS:$PATH" PD_BB=1 "$SH" "$ROOT/module/play-detach" add com.example.zoo >"$C/two.out" 2>&1 &
+two=$!
+sleep 0.3
+"$REAL_RM" -f "$C/one.wait"
+wait "$held"
+rc=$?
+wait "$two"
+rc2=$?
+check "remove, and an add at the same moment, with a list without a line end at its end: both changes made" \
+    all 'rc_is 0' '[ "$rc2" = 0 ]' 'no_leftovers' 'list_lines_are "com.example.old
+com.example.zoo"'
+
+# an add ended by a signal in its change (made or not made, never a part of
+# it), then another one
+BANK_GONE_OLD="com.example.bank
+com.example.gone
+com.example.old"
+for e in "with a line end at its end=\\n" "without a line end at its end="; do
+    fresh
+    hand_list "com.example.bank\\ncom.example.old${e#*=}"
+    pd_held "$C/one" add com.example.gone
+    kill -TERM "$held" 2>/dev/null
+    "$REAL_RM" -f "$C/one.wait"
+    wait "$held"
+    check "add ended by a signal, a list ${e%%=*}: no name lost, nothing left behind" \
+        all '[ -e "$C/one.reached" ]' 'names_are "$BANK_OLD" || names_are "$BANK_GONE_OLD"' no_leftovers
+    pd add com.example.zoo
+    rc=$?
+    check "add after an add ended by a signal, a list ${e%%=*}: every name on it" \
+        all 'rc_is 0' 'names_are "$BANK_OLD_ZOO" || names_are "$BANK_GONE_OLD
+com.example.zoo"'
+done
+
+# The same signal to every process of the command, as Ctrl-C or a terminal
+# that is closed sends it: the part that writes the file ends at once and
+# cannot tidy up, only the command's own cleanup can
+family() { # family <pid>: that process and all it started
+    echo "$1"
+    for kid in $(grep -lx "PPid:[[:space:]]*$1" /proc/[0-9]*/status 2>/dev/null); do
+        kid=${kid#/proc/}
+        family "${kid%/status}"
+    done
+}
+for cmd in "add" "import" "autoskip add"; do
+    fresh
+    hand_list 'com.example.bank\ncom.example.old'
+    cp "$C/as-edited" "$PD_DATA_DIR/auto-skip"
+    echo com.example.zoo >"$C/in.txt"
+    case "$cmd" in import) what=$C/in.txt ;; *) what=com.example.zoo ;; esac
+    # shellcheck disable=SC2086 # one or two words
+    pd_held "$C/one" $cmd "$what"
+    # shellcheck disable=SC2046 # a list of numbers
+    kill -TERM $(family "$held") 2>/dev/null
+    "$REAL_RM" -f "$C/one.wait"
+    wait "$held" 2>/dev/null
+    check "$cmd ended with all its processes, a file without a line end at its end: the file stays as it was, nothing left behind" \
+        all '[ -e "$C/one.reached" ]' as_edited 'cmp -s "$C/as-edited" "$PD_DATA_DIR/auto-skip"' 'history_is ""' no_leftovers
+done
+
+# The limits, 2048 names and 65536 bytes, count the names as they are written
+# after the change: just below, on and just above
+many_names() { awk -v n="$1" 'BEGIN { for (i = 1; i <= n; i++) printf "com.example.n%04d\n", i }'; }
+# 1023 lines of 64 bytes: 65472
+many_bytes() { awk 'BEGIN { for (i = 1; i <= 1023; i++) printf "com.example.n%050d\n", i }'; }
+cut_end() { awk 'NR > 1 { printf "\n" } { printf "%s", $0 }'; }
+# at_limit <names in the list> <line end at the end: yes|no> <expected exit status>
+at_limit() {
+    fresh
+    many_names "$1" >"$C/full"
+    if [ "$2" = yes ]; then cat "$C/full"; else cut_end <"$C/full"; fi >"$PD_DATA_DIR/detach.list"
+    cp "$PD_DATA_DIR/detach.list" "$C/as-edited"
+    [ "$3" != 0 ] || echo com.example.zoo >>"$C/full"
+    pd add com.example.zoo
+    rc=$?
+    rc_is "$3" && names_are "$(cat "$C/full")" && no_leftovers && { rc_is 0 || { as_edited && err_has "too many packages: $(($1 + 1)) "; }; }
+}
+# at_bytes <digits of the new name> <line end at the end: yes|no> <expected exit status>
+at_bytes() {
+    fresh
+    many_bytes >"$C/full"
+    if [ "$2" = yes ]; then cat "$C/full"; else cut_end <"$C/full"; fi >"$PD_DATA_DIR/detach.list"
+    cp "$PD_DATA_DIR/detach.list" "$C/as-edited"
+    new=$(printf "com.example.z%0$1d" 0)
+    [ "$3" != 0 ] || echo "$new" >>"$C/full"
+    pd add "$new"
+    rc=$?
+    rc_is "$3" && names_are "$(cat "$C/full")" && no_leftovers && { rc_is 0 || { as_edited && err_has "too many packages: 1024 "; }; }
+}
+check "add of the 2048th name to a list without a line end at its end: every name on it" at_limit 2047 no 0
+check "add of a name to a full list without a line end at its end: refused, the file stays as it was" at_limit 2048 no 1
+check "add up to 65536 bytes, a list without a line end at its end: every name on it" at_bytes 50 no 0
+check "add over 65536 bytes, a list without a line end at its end: refused, the file stays as it was" at_bytes 51 no 1
+check "add of the 2047th name: every name on the list" at_limit 2046 yes 0
+check "add of the 2048th name: every name on the list" at_limit 2047 yes 0
+check "add of the 2049th name: refused, the file stays as it was" at_limit 2048 yes 1
+pd add com.example.n0001 com.example.n2048
+rc=$?
+check "add of listed names to a full list: exit 0, the names stay" all 'rc_is 0' 'list_lines_are "$(many_names 2048)"'
+check "add up to 65535 bytes: every name on the list" at_bytes 49 yes 0
+check "add up to 65536 bytes: every name on the list" at_bytes 50 yes 0
+check "add over 65536 bytes: refused, the file stays as it was" at_bytes 51 yes 1
+
+# What only reads the list reads the last name too, and leaves the file alone
+fresh
+ad_apps com.example.bank com.example.old
+pd autodetach on
+hand_list '# by hand\n\n  com.example.bank \r\ncom.example.old'
+pd list
+rc=$?
+check "list, a file edited by hand without a line end at its end: the names only" all 'rc_is 0' 'out_is "$BANK_OLD"'
+PD_PROC=$C/noproc pd status
+rc=$?
+check "status, a list without a line end at its end: the last name counted" all 'rc_is 0' 'grep -qx detached=2 "$C/out"'
+pd backup "$C/saved.txt"
+rc=$?
+check "backup of a list without a line end at its end: every name saved" \
+    all 'rc_is 0' '[ "$(grep -v "^#" "$C/saved.txt")" = "$BANK_OLD" ]'
+pd scan
+rc=$?
+check "scan without a new app, a list without a line end at its end: exit 0" rc_is 0
+ad_apps com.example.bank
+pd scan
+ad_apps com.example.bank com.example.old
+pd scan
+rc=$?
+check "scan, the last app of a list without a line end installed again: still detached, no history line" \
+    all 'rc_is 0' 'out_has "Still detached: com.example.old"' 'history_is ""'
+check "list, status, backup and scan leave a list edited by hand as it is" as_edited
+
+# What takes names off or replaces the list
+pd remove com.example.bank
+rc=$?
+check "remove of the first name, a list without a line end at its end: the last one stays" \
+    all 'rc_is 0' 'out_is "Re-attached: com.example.bank"' 'list_lines_are com.example.old' 'history_is "reattach user com.example.bank"'
+fresh
+hand_list 'com.example.bank\ncom.example.old'
+pd remove com.example.old
+rc=$?
+check "remove of the last name, a list without a line end at its end: only that one is taken off" \
+    all 'rc_is 0' 'out_is "Re-attached: com.example.old"' 'list_lines_are com.example.bank' 'history_is "reattach user com.example.old"'
+fresh
+hand_list 'com.example.bank\ncom.example.old'
+pd set com.example.old com.example.zoo
+rc=$?
+check "set over a list without a line end at its end: the history names what changed" \
+    all 'rc_is 0' 'list_lines_are "com.example.old
+com.example.zoo"' 'history_is "detach user com.example.zoo
+reattach user com.example.bank"'
+fresh
+hand_list 'com.example.bank\ncom.example.old'
+printf '# saved\ncom.example.old\ncom.example.zoo' >"$C/in.txt"
+pd restore "$C/in.txt"
+rc=$?
+check "restore of a file without a line end over a list without one: the file's names, the history names what changed" \
+    all 'rc_is 0' 'out_has "Restored 2 package(s)"' 'list_lines_are "com.example.old
+com.example.zoo"' 'history_is "detach restore com.example.zoo
+reattach restore com.example.bank"'
+fresh
+hand_list 'com.example.bank\ncom.example.old'
+pd clear
+rc=$?
+check "clear of a list without a line end at its end: empty, every name in the history" \
+    all 'rc_is 0' '[ ! -s "$PD_DATA_DIR/detach.list" ]' 'history_is "reattach user com.example.bank
+reattach user com.example.old"'
+
+# The same names in a file that is written differently: the file is written
+# anew, with a backup and a restart, and nothing is in the history
+fresh
+hand_list 'com.example.bank\ncom.example.old'
+pd set com.example.old com.example.bank
+rc=$?
+check "set of the same names over a list without a line end at its end: written anew, backed up, the Play Store restarted, no history line" \
+    all 'rc_is 0' 'list_lines_are "$BANK_OLD"' 'history_is ""' '[ -s "$PD_STORAGE/Play-Detach/play-detach-auto.txt" ]' store_restarted
+fresh
+hand_list '# by hand\r\n com.example.old \r\n\ncom.example.bank\n'
+pd add com.example.old
+rc=$?
+check "add of a listed name to a list with comments and spaces: written anew, backed up, the Play Store restarted, no history line" \
+    all 'rc_is 0' 'out_is "Already detached: com.example.old"' 'list_lines_are "$BANK_OLD"' 'history_is ""' \
+    '[ -s "$PD_STORAGE/Play-Detach/play-detach-auto.txt" ]' store_restarted
+
+# A last line that is no name, and lists without any name (older versions
+# wrote an empty list as one blank line): no blank line gets on the list
+for e in "a comment without a line end=com.example.old\\n# com.example.no" "spaces without a line end=com.example.old\\n  " \
+    "blank lines=com.example.old\\n\\n\\n"; do
+    fresh
+    hand_list "${e#*=}"
+    pd add com.example.zoo
+    rc=$?
+    check "add to a list that ends with ${e%%=*}: both names, nothing else" \
+        all 'rc_is 0' 'list_lines_are "com.example.old
+com.example.zoo"' 'history_is "detach user com.example.zoo"'
+done
+for e in "an empty list=" "a list of one blank line=\\n" "a list of one comment without a line end=# none"; do
+    fresh
+    hand_list "${e#*=}"
+    pd add com.example.zoo
+    rc=$?
+    check "add to ${e%%=*}: the new name only" \
+        all 'rc_is 0' 'list_lines_are com.example.zoo' 'history_is "detach user com.example.zoo"'
+done
+
+# autoskip: the rest of what it does with such a file
+fresh
+SKIPS=$PD_DATA_DIR/auto-skip
+printf 'com.example.bank\ncom.example.old' >"$SKIPS"
+pd autoskip list
+rc=$?
+check "autoskip list, a file without a line end at its end: every installer" all 'rc_is 0' 'out_is "$BANK_OLD"'
+ad_apps com.example.app
+pd autodetach on
+printf 'package:com.example.app  installer=com.google.android.packageinstaller\npackage:com.example.x  installer=com.example.old\n' >"$PD_TEST_PM"
+pd scan
+rc=$?
+check "scan, an auto-skip file without a line end at its end: an app of the last installer is not detached" \
+    all 'rc_is 0' '[ ! -s "$PD_DATA_DIR/detach.list" ]'
+pd autoskip remove com.example.bank
+rc=$?
+check "autoskip remove of the first installer, a file without a line end at its end: the last one stays" \
+    all 'rc_is 0' 'out_is com.example.old' 'lines_are "$SKIPS" com.example.old'
+printf 'com.example.bank\ncom.example.old' >"$SKIPS"
+pd autoskip remove com.example.old
+rc=$?
+check "autoskip remove of the last installer, a file without a line end at its end: the first one stays" \
+    all 'rc_is 0' 'out_is com.example.bank' 'lines_are "$SKIPS" com.example.bank'
+for e in "an empty auto-skip file=" "an auto-skip file with blank lines=\\n\\n"; do
+    printf '%b' "${e#*=}" >"$SKIPS"
+    pd autoskip add com.example.zoo
+    rc=$?
+    check "autoskip add to ${e%%=*}: the new installer only" all 'rc_is 0' 'out_is com.example.zoo' 'lines_are "$SKIPS" com.example.zoo'
+done
+
+# A failed read or write is noticed with such a file too: the names stay.
+# tr_cut: the call of tr with that number prints a part of its input and ends
+# as tr does after a read error (message, status 1); the others run the real
+# tr. add and import read the list more than once, so each read can be cut
+mkdir -p "$STUBS/tr_cut"
+cat >"$STUBS/tr_cut/tr" <<STUB
+#!/bin/sh
+echo call >>"\$PD_TEST_TR_CALLS"
+if [ "\$(grep -c call "\$PD_TEST_TR_CALLS")" = "\$PD_TEST_TR_CUT" ]; then
+    head -c 25
+    echo "tr: read error: Input/output error" >&2
+    exit 1
+fi
+exec $(command -v tr) "\$@"
+STUB
+"$REAL_CHMOD" 755 "$STUBS/tr_cut/tr"
+# never less than the old names: a command that failed changed nothing (the
+# file is the same byte for byte: no line end added on the way), one
+# that went on without the cut read has every name
+cut_read() { # cut_read <number of the call> <command...>
+    fresh
+    hand_list 'com.example.bank\ncom.example.old'
+    printf 'com.example.zoo\n' >"$C/in.txt"
+    n=$1
+    shift
+    (
+        PD_TEST_TR_CALLS=$C/tr.calls PD_TEST_TR_CUT=$n
+        export PD_TEST_TR_CALLS PD_TEST_TR_CUT
+        PATH="$STUBS/tr_cut:$PATH" pd "$@"
+    )
+    rc=$?
+    if rc_is 0; then names_are "$BANK_OLD_ZOO"; else as_edited && history_is "" && no_leftovers && [ -s "$C/err" ]; fi
+}
+for n in 1 2; do
+    check "add, read $n cut off, a list without a line end at its end: no name lost" cut_read "$n" add com.example.zoo
+    check "import, read $n cut off, a list without a line end at its end: no name lost" cut_read "$n" import "$C/in.txt"
+done
+fresh
+hand_list 'com.example.bank\ncom.example.old'
+cp "$PD_DATA_DIR/detach.list" "$PD_DATA_DIR/auto-skip"
+PD_TEST_SORT_FAIL=1 pd add com.example.zoo
+rc=$?
+check "add, failed sort, a list without a line end at its end: exit 1, the file stays as it was" \
+    all 'rc_is 1' as_edited 'history_is ""' no_leftovers
+PD_TEST_SORT_FAIL=1 pd autoskip add com.example.zoo
+rc=$?
+check "autoskip add, failed sort, a file without a line end at its end: exit 1, the file stays as it was" \
+    all 'rc_is 1' 'cmp -s "$C/as-edited" "$PD_DATA_DIR/auto-skip"' no_leftovers
+if (trap '' XFSZ && ulimit -f 0) 2>/dev/null; then
+    # (a full /data; output to /dev/null, where it can still be written)
+    full_data() {
+        (trap '' XFSZ && ulimit -f 0 && PATH="$STUBS:$PATH" PD_BB=1 "$SH" "$ROOT/module/play-detach" "$@" >/dev/null 2>&1)
+    }
+    full_data add com.example.zoo
+    rc=$?
+    check "add, no space, a list without a line end at its end: exit 1, the names stay" all 'rc_is 1' 'names_are "$BANK_OLD"' no_leftovers
+    full_data autoskip add com.example.zoo
+    rc=$?
+    check "autoskip add, no space, a file without a line end at its end: exit 1, the installers stay" \
+        all 'rc_is 1' '[ "$(cat "$PD_DATA_DIR/auto-skip")" = "$BANK_OLD" ]' no_leftovers
+else
+    skipped "add and autoskip add, no space, no line end at the end (no ulimit -f or trap XFSZ)"
+fi
+# files that cannot be opened (root opens them all the same)
+"$REAL_CHMOD" 000 "$PD_DATA_DIR/detach.list" "$PD_DATA_DIR/auto-skip"
+if ! cat "$PD_DATA_DIR/detach.list" >/dev/null 2>&1; then
+    pd add com.example.zoo
+    rc=$?
+    check "add, the list cannot be opened: exit 1, the error" all 'rc_is 1' 'err_has "Error: cannot read $PD_DATA_DIR/detach.list"'
+    printf 'com.example.zoo\n' >"$C/in.txt"
+    pd import "$C/in.txt"
+    rc=$?
+    check "import, the list cannot be opened: exit 1, the error" all 'rc_is 1' 'err_has "Error: cannot read $PD_DATA_DIR/detach.list"'
+    pd autoskip add com.example.zoo
+    rc=$?
+    check "autoskip add, the file cannot be opened: exit 1, the error" all 'rc_is 1' 'err_has "Error: cannot read $PD_DATA_DIR/auto-skip"'
+    "$REAL_CHMOD" 600 "$PD_DATA_DIR/detach.list" "$PD_DATA_DIR/auto-skip"
+    check "add, import and autoskip add, files that cannot be opened: both kept as they were" \
+        all 'names_are "$BANK_OLD"' '[ "$(cat "$PD_DATA_DIR/auto-skip")" = "$BANK_OLD" ]' no_leftovers
+else
+    skipped "add, import and autoskip add, files that cannot be opened (runs as root)"
+fi
+"$REAL_CHMOD" 600 "$PD_DATA_DIR/detach.list" "$PD_DATA_DIR/auto-skip"
+
+# ---------------------------------------------------------------------------
+# More arguments than a command takes: a command that changes something ends
+# with exit 1 and its usage line on stderr, before it reads, locks, changes or
+# restarts anything. Each command starts from the same state, whose files and
+# folders all have an old time: a write, or a lock made and removed again,
+# leaves a new time, inode or size behind.
+# ---------------------------------------------------------------------------
+
+fresh
+rm -f "$LOGSTUB"
+extra_state() {
+    rm -rf "$C/data" "$C/storage" "$C/in"
+    mkdir -p "$C/data" "$C/storage/Download" "$C/storage/Play-Detach" "$C/in"
+    printf 'com.example.a\ncom.example.b\n' >"$C/data/detach.list"
+    printf '1700000000 detach user com.example.a\n1700000001 detach user com.example.b\n' >"$C/data/history.log"
+    echo '1700000001 com.example.b' >"$C/data/auto.log"
+    echo com.example.inst >"$C/data/auto-skip"
+    echo com.example.a >"$C/data/seen.list"
+    : >"$C/data/auto-detach"
+    echo com.example.saved >"$C/storage/Play-Detach/play-detach-backup.txt"
+    echo com.example.saved >"$C/storage/Play-Detach/play-detach-auto.txt"
+    echo com.example.apps >"$C/storage/Download/apps.txt"
+    echo com.example.one >"$C/in/one.txt"
+    echo com.example.two >"$C/in/two.txt"
+    echo com.example.my >"$C/in/My"
+    for x_p in com.example.a com.example.new; do
+        echo "package:$x_p  installer=com.google.android.packageinstaller"
+    done >"$PD_TEST_PM"
+    find "$C/data" "$C/storage" "$C/in" -exec touch -t 202001010000 {} +
+}
+extra_files() { find "$C/data" "$C/storage" "$C/in" -exec stat -c '%n %i %s %Y' {} + | sort; }
+# extra_usage <command>: exit 1, the usage line of that command (not one that
+# only names the word, as "history [count|clear]" does for clear), no output
+extra_usage() {
+    [ "$x_rc" = 1 ] && [ ! -s "$C/out" ] && grep -qE "^Error: use: (play-detach )?$1" "$C/err" && return 0
+    echo "     came: exit $x_rc, $(head -n 1 "$C/out") $(head -n 1 "$C/err")"
+    return 1
+}
+extra_same() {
+    [ "$(extra_files)" = "$x_before" ] && return 0
+    echo "     files changed"
+    return 1
+}
+extra_ok() { extra_usage "$1" && extra_same; }
+# extra_refused <row name> <command> <arguments...>
+extra_refused() {
+    x_name=$1
+    shift
+    extra_state
+    x_before=$(extra_files)
+    pd "$@"
+    x_rc=$?
+    check "$x_name: usage, exit 1, nothing changed" extra_ok "$1"
+}
+
+# (the am of an earlier command runs in the background: a second first)
+sleep 1
+: >"$WORK/calls.log"
+extra_refused "clear with an app name" clear com.example.a
+extra_refused "clear with an empty argument and an app name" clear "" com.example.a
+extra_refused "import with two files" import "$C/in/one.txt" "$C/in/two.txt"
+extra_refused "import with two files, the first one missing" import "$C/in/missing.txt" "$C/in/two.txt"
+extra_refused "import of a name with a space given as two words" import "$C/in/My" list.txt
+extra_refused "restore with two files" restore "$C/in/one.txt" "$C/in/two.txt"
+extra_refused "restore with two files, the first one missing" restore "$C/in/missing.txt" "$C/in/two.txt"
+extra_refused "restore with an empty argument and a file" restore "" "$C/in/two.txt"
+extra_refused "backup with two files" backup "$C/storage/Download/one.txt" "$C/storage/Download/two.txt"
+extra_refused "backup to a name with a space given as two words" backup "$C/storage/Download/My" list.txt
+extra_refused "backup with an empty argument and a file" backup "" "$C/storage/Download/two.txt"
+extra_refused "autobackup on with another word" autobackup on off
+extra_refused "autobackup off with another word" autobackup off now
+extra_refused "autodetach on with another word" autodetach on com.example.a
+extra_refused "autodetach off with another word" autodetach off now
+extra_refused "autoskip add with two installers" autoskip add com.example.store1 com.example.store2
+extra_refused "autoskip remove with two installers" autoskip remove com.example.inst com.example.store2
+extra_refused "autoskip list with another word" autoskip list com.example.inst
+extra_refused "history with two counts" history 5 6
+extra_refused "history clear with another word" history clear all
+extra_refused "autolog clear with another word" autolog clear all
+extra_refused "scan with an app name" scan com.example.new
+# an empty argument counts: the words after it are not dropped either
+extra_refused "clear with two empty arguments and an app name" clear "" "" com.example.a
+extra_refused "import with an empty argument between two files" import "$C/in/one.txt" "" "$C/in/two.txt"
+extra_refused "restore with an empty argument between two files" restore "$C/in/one.txt" "" "$C/in/two.txt"
+extra_refused "backup with an empty argument between two files" backup "$C/storage/Download/one.txt" "" "$C/storage/Download/two.txt"
+extra_refused "autoskip add with an empty argument between two installers" autoskip add com.example.store1 "" com.example.store2
+extra_refused "autoskip with an empty argument before add" autoskip "" add com.example.store1
+extra_refused "autobackup with an empty argument before off" autobackup "" off
+extra_refused "autodetach with an empty argument before off" autodetach "" off
+extra_refused "history with an empty argument before clear" history "" clear
+extra_refused "autolog with an empty argument before clear" autolog "" clear
+extra_refused "scan with two empty arguments and an app name" scan "" "" com.example.new
+
+# (restart_store runs am in the background: a second first)
+extra_quiet() {
+    sleep 1
+    x_calls=$(grep -E '^(am|cmd|su|pm|dumpsys|magisk) ' "$WORK/calls.log" | sort -u)
+    [ -z "$x_calls" ] || { echo "     called: $(echo "$x_calls" | head -n 3 | tr '\n' ';')"; return 1; }
+}
+check "commands with too many arguments: no app list read, no Play Store restart, no notification" extra_quiet
+
+extra_state
+mkdir "$C/data/scan.lock"
+x_before=$(extra_files)
+pd scan now
+x_rc=$?
+check "scan with another word while a scan runs: usage, exit 1, the lock of that scan stays" extra_ok scan
+
+extra_nofolder() {
+    for x_c in "clear all" "scan now" "autobackup off now" "autodetach on now" "autoskip add com.example.a com.example.b"; do
+        rm -rf "$C/data"
+        # shellcheck disable=SC2086 # words of the command
+        pd $x_c
+        x_rc=$?
+        extra_usage "${x_c%% *}" || return 1
+        [ ! -e "$C/data" ] || { echo "     data folder made by: $x_c"; return 1; }
+    done
+}
+check "commands with too many arguments and no data folder: usage, exit 1, no data folder made" extra_nofolder
+
+# The Termux command hands every argument on, and its caller sees the exit
+# status and the error. The su here joins the words after -c into one line for
+# sh, as su of the root managers does; the real play-detach runs in it.
+extra_state
+mkdir -p "$C/termux/bin" "$C/sureal"
+install_module
+{
+    echo '#!/bin/sh'
+    echo "PATH=\"$STUBS:\$PATH\" PD_BB=1 exec $SH \"$ROOT/module/play-detach\" \"\$@\""
+} >"$C/sureal/real"
+printf '#!/bin/sh\n[ "$1" = -c ] || exit 9\nshift\nc="$*"\ncase "$c" in /data/adb/modules/play-detach/play-detach*) ;; *) exit 9 ;; esac\nexec sh -c "'"'"'%s'"'"'${c#/data/adb/modules/play-detach/play-detach}"\n' \
+    "$C/sureal/real" >"$C/sureal/su"
+"$REAL_CHMOD" 755 "$C/sureal/real" "$C/sureal/su"
+extra_termux() { PATH="$C/sureal:$PATH" sh "$C/termux/bin/play-detach" "$@" >"$C/out" 2>"$C/err"; }
+for x_c in "clear com.example.a" "import $C/in/one.txt $C/in/two.txt"; do
+    extra_state
+    x_before=$(extra_files)
+    # shellcheck disable=SC2086 # words of the command
+    extra_termux $x_c
+    x_rc=$?
+    check "Termux command, ${x_c%% *} with too many arguments: usage, exit 1, nothing changed" extra_ok "${x_c%% *}"
+done
+
+# ---------------------------------------------------------------------------
+# The calls that take as many arguments as given, an empty argument that
+# means none, and the usage texts stay as they are
+# ---------------------------------------------------------------------------
+
+extra_state
+extra_termux add com.example.c com.example.d
+check "Termux command, add with two apps: both detached" \
+    sh -c '[ "$1" = 0 ] && [ "$(cat "$2")" = "$3" ]' sh $? "$C/data/detach.list" "com.example.a
+com.example.b
+com.example.c
+com.example.d"
+echo com.example.spaced >"$C/in/My list.txt"
+extra_termux import "$C/in/My list.txt"
+check "Termux command, import of a file name with a space: imported" \
+    sh -c '[ "$1" = 0 ] && grep -qx com.example.spaced "$2"' sh $? "$C/data/detach.list"
+extra_termux restore ""
+check "Termux command, restore with an empty argument: the default backup" \
+    sh -c '[ "$1" = 0 ] && [ "$(cat "$2")" = com.example.saved ]' sh $? "$C/data/detach.list"
+extra_termux set
+check "Termux command, set without an app: the list is emptied" \
+    sh -c '[ "$1" = 0 ] && [ "$(cat "$2")" = "Detached 0 package(s)" ] && [ ! -s "$3" ]' sh $? "$C/out" "$C/data/detach.list"
+
+extra_state
+set --
+x_i=10
+while [ $x_i -lt 50 ]; do
+    set -- "$@" "com.example.n$x_i"
+    x_i=$((x_i + 1))
+done
+pd set "$@"
+check "set with forty apps: all of them, nothing else" \
+    sh -c '[ "$1" = 0 ] && [ "$(wc -l <"$2")" -eq 40 ] && [ "$(grep -c "^com.example.n" "$2")" = 40 ]' sh $? "$C/data/detach.list"
+pd remove "$@"
+check "remove with forty apps: all of them" sh -c '[ "$1" = 0 ] && [ ! -s "$2" ]' sh $? "$C/data/detach.list"
+pd add "$@"
+check "add with forty apps: all of them" sh -c '[ "$1" = 0 ] && [ "$(wc -l <"$2")" -eq 40 ]' sh $? "$C/data/detach.list"
+set --
+pd set
+check "set without an app: the list is emptied" sh -c '[ "$1" = 0 ] && [ ! -s "$2" ]' sh $? "$C/data/detach.list"
+extra_state
+pd set ""
+check "set with an empty name: refused, the list stays" \
+    sh -c '[ "$1" = 1 ] && [ "$(cat "$2")" = "$3" ]' sh $? "$C/data/detach.list" "com.example.a
+com.example.b"
+
+extra_state
+PATH="$STUBS:$PATH" PD_BB=1 "$SH" "$ROOT/module/play-detach" add com.example.c com.example.d >/dev/null 2>&1 &
+x_p1=$!
+PATH="$STUBS:$PATH" PD_BB=1 "$SH" "$ROOT/module/play-detach" add com.example.e com.example.f >/dev/null 2>&1 &
+x_p2=$!
+wait $x_p1
+x_rc=$?
+wait $x_p2
+check "two adds with two apps each at the same moment: all four detached" \
+    sh -c '[ "$1$2" = 00 ] && [ "$(tr "\n" " " <"$3")" = "com.example.a com.example.b com.example.c com.example.d com.example.e com.example.f " ]' \
+    sh $x_rc $? "$C/data/detach.list"
+
+extra_state
+pd import "$C/in/one.txt" "$C/in/two.txt"
+pd import "$C/in/one.txt"
+x_rc=$?
+pd import "$C/in/two.txt"
+check "import of two files one after the other, after both at once: both imported" \
+    sh -c '[ "$1$2" = 00 ] && grep -qx com.example.one "$3" && grep -qx com.example.two "$3" && [ ! -e "$4" ]' \
+    sh $x_rc $? "$C/data/detach.list" "$C/data/list.lock"
+
+# a file name with spaces is one argument
+extra_state
+x_file="$C/storage/Download/My saved list.txt"
+pd backup "$x_file"
+x_rc=$?
+pd clear
+pd restore "$x_file"
+check "backup to and restore from a file name with spaces" \
+    sh -c '[ "$1$2" = 00 ] && [ "$(cat "$3")" = "$4" ]' sh $x_rc $? "$C/data/detach.list" "com.example.a
+com.example.b"
+pd clear
+pd import "$x_file"
+check "import of a file name with spaces" sh -c '[ "$1" = 0 ] && [ "$(wc -l <"$2")" -eq 2 ]' sh $? "$C/data/detach.list"
+
+# an empty argument means none given
+extra_state
+printf 'com.example.old\r\n\r\n# note\r\ncom.example.older\r\n' >"$C/storage/Play-Detach/play-detach-backup.txt"
+pd restore ""
+check "restore with an empty argument: the default backup, also one without a header and with CR line ends" \
+    sh -c '[ "$1" = 0 ] && [ "$(cat "$2")" = "$3" ]' sh $? "$C/data/detach.list" "com.example.old
+com.example.older"
+pd backup ""
+check "backup with an empty argument: the default backup is written" \
+    sh -c '[ "$1" = 0 ] && [ "$(cat "$2")" = "Saved 2 package(s) to $3" ] && grep -q "^# Play Detach backup" "$3"' \
+    sh $? "$C/out" "$C/storage/Play-Detach/play-detach-backup.txt"
+extra_state
+x_i=10
+while [ $x_i -lt 31 ]; do
+    echo "17000000$x_i detach user com.example.n$x_i"
+    x_i=$((x_i + 1))
+done >"$C/data/history.log"
+for x_c in none empty; do
+    if [ $x_c = none ]; then pd history; else pd history ""; fi
+    check "history, count $x_c: the last twenty of twenty-one lines" \
+        sh -c '[ "$1" = 0 ] && [ "$(wc -l <"$2")" -eq 20 ] && [ "$(head -n 1 "$2")" = "1700000011 detach user com.example.n11" ]' sh $? "$C/out"
+done
+for x_c in 1 20 21 22; do
+    pd history $x_c
+    x_rc=$?
+    x_want=$x_c
+    [ $x_c -lt 22 ] || x_want=21
+    check "history $x_c of twenty-one lines: $x_want" sh -c '[ "$1" = 0 ] && [ "$(wc -l <"$2")" -eq "$3" ]' sh $x_rc "$C/out" $x_want
+done
+extra_state
+x_before=$(extra_files)
+extra_shows() { # extra_shows <command> <output>: with an empty argument it only shows
+    pd "$1" ""
+    x_rc=$?
+    [ $x_rc = 0 ] && [ "$(cat "$C/out")" = "$2" ] && extra_same
+}
+check "autobackup with an empty argument: shown, nothing changed" extra_shows autobackup \
+    "Automatic backup: on, $C/storage/Play-Detach/play-detach-auto.txt"
+check "autodetach with an empty argument: shown, nothing changed" extra_shows autodetach "Auto-detach: on"
+check "autoskip with an empty argument: shown, nothing changed" extra_shows autoskip com.example.inst
+check "autolog with an empty argument: shown, nothing changed" extra_shows autolog "1700000001 com.example.b"
+
+# the usage texts, for a wrong or missing argument
+extra_text() { # extra_text <usage> <command and arguments...>
+    x_want=$1
+    shift
+    pd "$@"
+    x_rc=$?
+    [ $x_rc = 1 ] && [ ! -s "$C/out" ] && grep -qxF "Error: use: $x_want" "$C/err" && extra_same
+}
+check "usage text of import, with an empty argument" extra_text "import <file>" import ""
+check "usage text of autobackup" extra_text "autobackup [on|off]" autobackup maybe
+check "usage text of autodetach" extra_text "autodetach [on|off]" autodetach maybe
+check "usage text of history" extra_text "history [count|clear]" history many
+check "usage text of autolog" extra_text "autolog [clear]" autolog frob
+check "usage text of autoskip, with an empty installer" \
+    extra_text "autoskip [list|add|remove <installer>]" autoskip add ""
+
+# a command that does not exist is named, however many words follow it
+extra_unknown() {
+    for x_c in "frob" "frob com.example.a" "frob com.example.a com.example.b"; do
+        # shellcheck disable=SC2086 # words of the command
+        pd $x_c
+        x_rc=$?
+        [ $x_rc = 1 ] && [ ! -s "$C/out" ] && grep -q '^Usage: play-detach' "$C/err" &&
+            grep -qxF "Error: unknown command: frob" "$C/err" && extra_same && continue
+        echo "     came for $x_c: exit $x_rc, $(tail -n 1 "$C/err")"
+        return 1
+    done
+}
+check "unknown command with no, one and two words after it: the help and its name, exit 1" extra_unknown
+
+# with as many arguments as they take, the commands work
+extra_state
+pd autoskip add com.example.store
+x_rc=$?
+pd autoskip remove com.example.inst
+check "autoskip add and remove with one installer each" \
+    sh -c '[ "$1$2" = 00 ] && [ "$(cat "$3")" = com.example.store ]' sh $x_rc $? "$C/data/auto-skip"
+pd scan
+x_rc=$?
+pd check
+check "scan and check without an argument, as the background watcher calls them: exit 0, the new app detached" \
+    sh -c '[ "$1$2" = 00 ] && grep -qx com.example.new "$3"' sh $x_rc $? "$C/data/detach.list"
+extra_state
+rm -f "$C/storage/Play-Detach/play-detach-auto.txt"
+echo com.example.zip >"$C/detach.txt"
+install_module
+rm -f "$C/detach.txt"
+check "install over a list with a detach.txt: imported, and the list saved as the automatic backup" \
+    sh -c 'for p in a b zip; do grep -qx "com.example.$p" "$1" && grep -qx "com.example.$p" "$2" || exit 1; done' \
+    sh "$C/data/detach.list" "$C/storage/Play-Detach/play-detach-auto.txt"
+
+# every command line that README.md and the help page show
+if [ -f "$ROOT/README.md" ]; then
+    sed -n "s/.*su -c '\/data\/adb\/modules\/play-detach\/play-detach \([^']*\)'.*/\1/p" \
+        "$ROOT/README.md" "$ROOT/module/webroot/help.html" | sort -u >"$C/shown.txt"
+    extra_shown() {
+        [ "$(wc -l <"$C/shown.txt")" -ge 15 ] || { echo "     command lines not found"; return 1; }
+        while read -r x_c; do
+            extra_state
+            # shellcheck disable=SC2046 # words of the command
+            pd $(echo "$x_c" | sed "s#/sdcard/#$C/storage/#") </dev/null || { echo "     failed: $x_c"; return 1; }
+        done <"$C/shown.txt"
+    }
+    check "every command line shown in README.md and the help page: exit 0" extra_shown
+else
+    skipped "command lines shown in README.md (no README.md)"
+fi
+
+# ---------------------------------------------------------------------------
+# The Play Store restart after a change of the list, seen from the caller:
+# `am force-stop` runs to its end also when the terminal or the session of the
+# command is closed the moment the command ends (su of some root managers runs
+# a command as the first process of a new session with its own terminal: when
+# it ends, the kernel sends a hangup to what is left in its process group). The
+# command does not wait for am, keeps no output open, leaves no lock, and
+# restarts the Play Store once for each change.
+# ---------------------------------------------------------------------------
+
+# am with PD_TEST_AM_FLAG set runs until <flag>.go exists (at most 10 s): it
+# makes <flag>.started, and at its end adds its arguments to <flag>.done. Like
+# the real one it prints nothing when it worked; PD_TEST_AM_FAIL: no activity
+# service, the error and status of Android's cmd
+stub am <<'EOF2'
+if [ -n "$PD_TEST_AM_FLAG" ]; then
+    : >"$PD_TEST_AM_FLAG.started"
+    i=0
+    while [ ! -e "$PD_TEST_AM_FLAG.go" ] && [ $i -lt 100 ]; do sleep 0.1; i=$((i + 1)); done
+    echo "$*" >>"$PD_TEST_AM_FLAG.done"
+fi
+[ -z "$PD_TEST_AM_FAIL" ] || { echo "cmd: Can't find service: activity" >&2; exit 20; }
+exit 0
+EOF2
+
+# until_ok <command...>: waits until the command succeeds, at most 10 s
+until_ok() {
+    u=0
+    until "$@"; do
+        [ $u -lt 100 ] || return 1
+        sleep 0.1
+        u=$((u + 1))
+    done
+}
+am_calls() { grep -c '^am force-stop com\.android\.vending$' "$WORK/calls.log"; }
+am_calls_from() { [ "$(am_calls)" -ge "$1" ]; }
+done_lines() { [ "$(cat "$C/r.done" 2>/dev/null)" = "$1" ]; }
+no_leftover() { [ -z "$(ls -A "$PD_DATA_DIR" "$PD_STORAGE/Play-Detach" "$PD_STORAGE/Download" | grep -e lock -e '\.tmp\.' -e '^\.play-detach')" ]; }
+
+# hangup.py <terminal|group|session|early> <flag> <command...> runs the command
+# as the first process of a new session and closes that session as soon as the
+# command has ended, while am still runs; then it lets am go on and waits for
+# its end. Prints the output of the command, ends with its status.
+#   terminal  the session has a terminal: the kernel sends the hangup
+#   group     hangup to the process group of the command, am has started
+#   session   hangup to each process of the session, am has started
+#   early     as group, without waiting for am to start
+# <flag>.left: the locks and temporary files there when the command had ended;
+# <flag>.free: the output (or terminal) was closed while am still ran
+cat >"$WORK/hangup.py" <<'EOF2'
+import os, pty, select, signal, sys, time
+mode, flag, cmd = sys.argv[1], sys.argv[2], sys.argv[3:]
+mark = ("PD_TEST_AM_FLAG=" + flag).encode()
+
+def run():
+    signal.signal(signal.SIGHUP, signal.SIG_DFL)
+    signal.signal(signal.SIGPIPE, signal.SIG_DFL)
+    os.environ["PD_TEST_AM_FLAG"] = flag
+    try:
+        os.execvp(cmd[0], cmd)
+    finally:
+        os._exit(127)
+
+def processes():
+    # what is left of the command (known by its environment)
+    n = 0
+    for p in os.listdir("/proc"):
+        if p.isdigit():
+            try:
+                with open("/proc/%s/environ" % p, "rb") as f:
+                    n += mark in f.read().split(b"\0")
+            except OSError:
+                pass
+    return n
+
+def session(sid):
+    for p in os.listdir("/proc"):
+        if p.isdigit():
+            try:
+                if os.getsid(int(p)) == sid:
+                    yield int(p)
+            except OSError:
+                pass
+
+if mode == "terminal":
+    pid, fd = pty.fork()
+    if pid == 0:
+        run()
+else:
+    fd, w = os.pipe()
+    pid = os.fork()
+    if pid == 0:
+        os.setsid()
+        null = os.open("/dev/null", os.O_RDONLY)
+        os.dup2(null, 0)
+        os.dup2(w, 1)
+        os.dup2(w, 2)
+        run()
+    os.close(w)
+status = os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1])
+
+left = [n for n in os.listdir(os.environ["PD_DATA_DIR"]) if "lock" in n or ".tmp." in n]
+with open(flag + ".left", "w") as f:
+    f.write("\n".join(left))
+if mode in ("group", "session"):
+    end = time.time() + 3
+    while not os.path.exists(flag + ".started") and time.time() < end:
+        time.sleep(0.02)
+if mode != "terminal":
+    try:
+        if mode == "session":
+            for p in list(session(pid)):
+                os.kill(p, signal.SIGHUP)
+        else:
+            os.killpg(pid, signal.SIGHUP)
+    except ProcessLookupError:
+        pass
+
+out = b""
+end = time.time() + 3
+while select.select([fd], [], [], max(0, end - time.time()))[0]:
+    try:
+        b = os.read(fd, 4096)
+    except OSError:  # a terminal nobody has open any more
+        b = b""
+    if not b:
+        open(flag + ".free", "w").close()
+        break
+    out += b
+os.close(fd)
+
+open(flag + ".go", "w").close()
+end = time.time() + 10
+gone = 0
+while not os.path.exists(flag + ".done") and gone < 5 and time.time() < end:
+    gone = 0 if processes() else gone + 1
+    time.sleep(0.05)
+sys.stdout.write(out.decode().replace("\r\n", "\n"))
+sys.stdout.flush()
+sys.exit(status & 255)
+EOF2
+
+# hangup_case <mode> <command...>: that command in hangup.py, called from an
+# empty folder; its output in $C/out, its status in $hrc
+hangup_case() {
+    hmode=$1
+    shift
+    mkdir -p "$C/cwd"
+    (cd "$C/cwd" && PATH="$STUBS:$PATH" PD_BB=1 python3 -I "$WORK/hangup.py" "$hmode" "$C/r" "$SH" "$ROOT/module/play-detach" "$@") >"$C/out" 2>"$C/err"
+    hrc=$?
+}
+# list_change <command>: a phone with com.example.old on its list; sets $change
+# to a call of that command that changes it, $says to what it prints
+list_change() {
+    fresh
+    printf 'com.example.old\n' >"$PD_DATA_DIR/detach.list"
+    printf 'com.example.new\n' >"$C/in.txt"
+    case "$1" in
+        add) change="add com.example.new" says="Detached: com.example.new" ;;
+        remove) change="remove com.example.old" says="Re-attached: com.example.old" ;;
+        set) change="set com.example.new" says="Detached 1 package(s)" ;;
+        clear) change=clear says="All apps re-attached" ;;
+        import) change="import $C/in.txt" says="Imported 1 package(s)" ;;
+        restore) change="restore $C/in.txt" says="Restored 1 package(s) from $C/in.txt" ;;
+        scan)
+            ad_apps com.example.one
+            pd autodetach on
+            ad_apps com.example.one com.example.new
+            change=scan says="Detached automatically: com.example.new
+Scan done, auto-detach is on"
+            ;;
+    esac
+}
+
+if have python3; then
+    for c in add remove set clear import restore scan; do
+        list_change $c
+        # shellcheck disable=SC2086 # no space in the scratch folder's names
+        hangup_case terminal $change
+        check "$c in a terminal that closes when the command ends: the Play Store restart runs to its end" \
+            done_lines "force-stop com.android.vending"
+        check "$c in a terminal that closes when the command ends: exit 0, its own messages only" \
+            sh -c '[ "$1" = 0 ] && [ "$(cat "$2")" = "$3" ] && [ ! -s "$4" ]' sh $hrc "$C/out" "$says" "$C/err"
+        check "$c in a terminal: at its end no lock or temporary file is left, the terminal is free, no file in the current folder" \
+            sh -c '[ -e "$1.left" ] && [ ! -s "$1.left" ] && [ -e "$1.free" ] && [ -z "$(ls -A "$2")" ]' sh "$C/r" "$C/cwd"
+    done
+    for m in group session; do
+        list_change add
+        # shellcheck disable=SC2086
+        hangup_case $m $change
+        check "hangup to the $m of an ended command: the running Play Store restart goes on to its end" \
+            sh -c '[ "$1" = 0 ] && [ "$(cat "$2" 2>/dev/null)" = "force-stop com.android.vending" ]' sh $hrc "$C/r.done"
+        check "hangup to the $m of an ended command: its messages, its output closed before the restart ends" \
+            sh -c '[ "$(cat "$1")" = "$2" ] && [ -e "$3.free" ] && [ ! -s "$3.left" ]' sh "$C/out" "$says" "$C/r"
+    done
+    # On a busy phone a helper program can need a moment to start: the hangup
+    # comes before it has done anything
+    mkdir -p "$STUBS/slow-start"
+    for t in setsid nohup; do
+        have $t || continue
+        # (mksh has an alias nohup: the path is wanted)
+        printf '#!/bin/sh\nsleep 0.5\nexec %s "$@"\n' "$(unalias -a; command -v $t)" >"$STUBS/slow-start/$t"
+        "$REAL_CHMOD" 755 "$STUBS/slow-start/$t"
+    done
+    list_change add
+    # shellcheck disable=SC2086
+    PATH="$STUBS/slow-start:$PATH" hangup_case early $change
+    check "hangup right at the end of the command, on a slow phone: the Play Store restart runs to its end" \
+        sh -c '[ "$1" = 0 ] && [ "$(cat "$2" 2>/dev/null)" = "force-stop com.android.vending" ]' sh $hrc "$C/r.done"
+else
+    skipped "Play Store restart after a hangup (needs python3)"
+fi
+
+# am that does not end (a busy system server): the command returns, and its
+# output is closed, while am still runs (the WebUI and the installer read until
+# then). Nothing is locked meanwhile: the next change works and has its own
+# restart. A lock another command makes is not removed when am ends.
+held() { PATH="$STUBS:$PATH" PD_BB=1 PD_TEST_AM_FLAG=$C/r "$SH" "$ROOT/module/play-detach" "$@"; }
+for c in add remove set clear import restore scan; do
+    list_change $c
+    # shellcheck disable=SC2086
+    got=$(held $change 2>&1)
+    rc=$?
+    check "$c while am hangs: returns with its output closed, exit 0, its own messages only" \
+        sh -c '[ "$1" = 0 ] && [ "$2" = "$3" ] && [ ! -e "$4" ]' sh $rc "$got" "$says" "$C/r.done"
+    check "$c while am hangs: no lock or temporary file left" no_leftover
+    # it ends before the next case empties the folder
+    [ $c = scan ] || { : >"$C/r.go"; until_ok done_lines "force-stop com.android.vending"; }
+done
+# (the am of the scan above still hangs)
+got=$(held add com.example.next 2>&1)
+check "a change while the am of the last one hangs: works" \
+    sh -c '[ "$1" = 0 ] && [ "$2" = "Detached: com.example.next" ] && [ ! -e "$3" ]' sh $? "$got" "$C/r.done"
+got=$(held scan 2>&1)
+check "scan while the am of the last one hangs: works" sh -c '[ "$1" = 0 ] && [ "$2" = "Scan done, auto-detach is on" ]' sh $? "$got"
+mkdir "$PD_DATA_DIR/list.lock" "$PD_DATA_DIR/scan.lock"
+: >"$C/r.go"
+until_ok done_lines "force-stop com.android.vending
+force-stop com.android.vending"
+check "two changes, am hanging: one restart each, both run to their end" [ $? = 0 ]
+sleep 0.5
+check "am ends after its command: the locks of other commands are left alone" \
+    sh -c '[ -d "$1/list.lock" ] && [ -d "$1/scan.lock" ]' sh "$PD_DATA_DIR"
+rmdir "$PD_DATA_DIR/list.lock" "$PD_DATA_DIR/scan.lock"
+
+# am that fails: the change is made, nothing of it is shown
+fresh
+(PD_TEST_AM_FAIL=1; export PD_TEST_AM_FAIL; pd add com.example.a)
+check "am fails: exit 0, the list changed, its error is not shown" \
+    sh -c '[ "$1" = 0 ] && [ "$(cat "$2")" = "Detached: com.example.a" ] && [ ! -s "$3" ] && [ "$(cat "$4")" = com.example.a ]' \
+    sh $? "$C/out" "$C/err" "$PD_DATA_DIR/detach.list"
+until_ok am_calls_from 1
+sleep 0.5
+check "am fails: it is not called a second time" [ "$(am_calls)" = 1 ]
+
+# setsid and nohup of a phone: busybox and toybox know no option -f (busybox
+# setsid has only -c, which takes the terminal), so a call with one does not
+# start am there, also when the setsid of this computer would
+mkdir -p "$STUBS/phone-tools"
+for t in setsid nohup; do
+    have $t || continue
+    # (mksh has an alias nohup: the path is wanted)
+    printf '#!/bin/sh\ncase "$1" in -*) echo "%s: unknown option $1" >&2; exit 1 ;; esac\nexec %s "$@"\n' \
+        $t "$(unalias -a; command -v $t)" >"$STUBS/phone-tools/$t"
+    "$REAL_CHMOD" 755 "$STUBS/phone-tools/$t"
+done
+fresh
+PATH="$STUBS/phone-tools:$PATH" pd add com.example.a
+rc=$?
+until_ok am_calls_from 1
+check "add with the setsid and nohup of a phone: exit 0, its message, the Play Store restarted" \
+    sh -c '[ "$1$2" = 00 ] && [ "$(cat "$3")" = "Detached: com.example.a" ] && [ ! -s "$4" ]' sh $rc $? "$C/out" "$C/err"
+
+# Exactly one restart for each change (a second one would come within the
+# second waited at the end), none for the same list
+fresh
+ad_apps com.example.one
+pd autodetach on
+: >"$WORK/calls.log"
+printf 'com.example.c\n' >"$C/in.txt"
+n=0
+missing=
+for c in "add com.example.a com.example.b" "remove com.example.a" "set com.example.d" "import $C/in.txt" \
+    "restore $C/in.txt" clear scan; do
+    ad_apps com.example.one com.example.new
+    # shellcheck disable=SC2086
+    pd $c || missing="$missing exit:${c%% *}"
+    n=$((n + 1))
+    until_ok am_calls_from $n || { missing="$missing ${c%% *}"; break; }
+done
+check "add, remove, set, import, restore, clear, scan: each restarts the Play Store${missing:+ (not:$missing)}" [ -z "$missing" ]
+pd set com.example.new
+pd scan
+sleep 1
+check "seven changes, then the same list again: seven restarts, no other call of am" \
+    sh -c '[ "$1" = 7 ] && [ "$(grep -c "^am " "$2")" = 7 ]' sh "$(am_calls)" "$WORK/calls.log"
+
+# Two changes at the same moment: none is lost, one restart each
+fresh
+for p in a b; do
+    PATH="$STUBS:$PATH" PD_BB=1 "$SH" "$ROOT/module/play-detach" add com.example.$p >"$C/$p.out" 2>&1 &
+    eval "${p}pid=\$!"
+done
+wait "$apid"
+arc=$?
+wait "$bpid"
+check "two changes at the same moment: both exit 0 with their own message" \
+    sh -c '[ "$1$2" = 00 ] && [ "$(cat "$3/a.out" "$3/b.out")" = "$(printf "Detached: com.example.a\nDetached: com.example.b")" ]' sh $arc $? "$C"
+check "two changes at the same moment: none lost" list_is "com.example.a
+com.example.b"
+until_ok am_calls_from 2
+sleep 0.5
+check "two changes at the same moment: two restarts" [ "$(am_calls)" = 2 ]
+
+# The scan as the background watcher starts it: in the background, no input,
+# no output
+list_change scan
+(
+    PATH="$STUBS:$PATH" PD_BB=1 "$SH" "$ROOT/module/play-detach" scan >/dev/null 2>&1
+    echo $? >"$C/rc"
+) </dev/null &
+wait $!
+until_ok am_calls_from 1
+check "scan started by the background watcher: exit 0, the app detached, the Play Store restarted" \
+    sh -c '[ "$1" = 0 ] && [ "$(cat "$2")" = 0 ] && grep -qx com.example.new "$3"' sh $? "$C/rc" "$PD_DATA_DIR/detach.list"
+
+# A hangup still ends a command that is not finished: exit 1 from its own
+# handling of the signal (bash cleans up without it too, the shells of a phone
+# do not), no lock and no temporary file left, and the next one works. Before
+# the restart (in the sort of the new list) and after it (in the notification
+# of a scan).
+"$SH" -c 'trap "exit 7" HUP; kill -HUP $$; exit 0'
+if [ $? = 7 ]; then
+    fresh
+    : >"$C/h.wait"
+    PATH="$STUBS:$PATH" PD_BB=1 PD_TEST_SORT_FLAG=$C/h "$SH" "$ROOT/module/play-detach" add com.example.a >"$C/h.out" 2>&1 &
+    echo $! >"$C/h.pid"
+    kill_at "$C/h" HUP "$C/h.pid"
+    killer=$!
+    wait "$(cat "$C/h.pid")"
+    src=$?
+    wait "$killer"
+    check "add ended by a hangup in its change: exit 1, no lock or temporary file left" \
+        sh -c '[ "$1" = 1 ] && [ -e "$2" ] && [ "$3" = 0 ]' sh $src "$C/h.reached" "$(no_leftover; echo $?)"
+    pd add com.example.b
+    check "add ended by a hangup in its change: the next change works" \
+        sh -c '[ "$1" = 0 ] && grep -qx com.example.b "$2"' sh $? "$PD_DATA_DIR/detach.list"
+
+    mkdir -p "$STUBS/hold-su"
+    {
+        echo '#!/bin/sh'
+        hold | sed 's/\$1/$PD_TEST_SU_FLAG/g'
+    } >"$STUBS/hold-su/su"
+    "$REAL_CHMOD" 755 "$STUBS/hold-su/su"
+    list_change scan
+    : >"$C/h.wait"
+    PATH="$STUBS/hold-su:$STUBS:$PATH" PD_BB=1 PD_TEST_SU_FLAG=$C/h "$SH" "$ROOT/module/play-detach" scan >"$C/h.out" 2>&1 &
+    echo $! >"$C/h.pid"
+    kill_at "$C/h" HUP "$C/h.pid"
+    killer=$!
+    wait "$(cat "$C/h.pid")"
+    src=$?
+    wait "$killer"
+    check "scan ended by a hangup after its restart: exit 1, no lock or temporary file left" \
+        sh -c '[ "$1" = 1 ] && [ -e "$2" ] && [ "$3" = 0 ]' sh $src "$C/h.reached" "$(no_leftover; echo $?)"
+    until_ok am_calls_from 1
+    check "scan ended by a hangup after its restart: the app detached, the Play Store restarted" \
+        sh -c '[ "$1" = 0 ] && grep -qx com.example.new "$2"' sh $? "$PD_DATA_DIR/detach.list"
+else
+    skipped "a command ended by a hangup (HUP is ignored here)"
+fi
+
+# Started with hangups ignored (nohup): works as always
+fresh
+(trap '' HUP; pd add com.example.a)
+rc=$?
+until_ok am_calls_from 1
+check "add started with hangups ignored: exit 0, its message, the Play Store restarted" \
+    sh -c '[ "$1$2" = 00 ] && [ "$(cat "$3")" = "Detached: com.example.a" ] && [ ! -s "$4" ]' sh $rc $? "$C/out" "$C/err"
+
+# ---------------------------------------------------------------------------
+# restore of a file that was cut off. The first line of a backup says how many
+# packages it holds. A file with 0 bytes, or one that holds fewer and whose
+# last line has no line end, is refused: exit 1, an error, the list, the
+# history, the automatic backup and the Play Store left alone. A file that
+# holds fewer but ends with a whole line is restored, with a warning that
+# names both numbers. Every other file is restored as it always was.
+# ---------------------------------------------------------------------------
+
+# bk_line <n>: the first line of a backup of n packages, without its line end
+bk_line() { printf '# Play Detach backup, 2001-02-03 04:05, %s package(s)' "$1"; }
+# bk_names <n>: n package names in sorted order, one per line
+bk_names() { awk -v n="$1" 'BEGIN { for (i = 1; i <= n; i++) printf "com.example.n%04d\n", i }'; }
+# bk_state: the list, the history and the automatic backup, with the list
+# file's inode and time; bk_reset: a list of two apps and its automatic
+# backup, made without a restart of the Play Store
+bk_state() {
+    stat -c %i.%Y "$PD_DATA_DIR/detach.list"
+    for bk_f in "$PD_DATA_DIR/detach.list" "$PD_DATA_DIR/history.log" "$AB"; do
+        echo "== $bk_f"
+        cat "$bk_f" 2>/dev/null
+    done
+}
+bk_reset() {
+    printf 'com.example.keep\ncom.example.stay\n' >"$PD_DATA_DIR/detach.list"
+    { bk_line 2 && printf '\ncom.example.keep\ncom.example.stay\n'; } >"$AB"
+    "$REAL_RM" -f "$PD_DATA_DIR/history.log"
+}
+# bk_refused <what the file is> [file]: restores it and checks the refusal
+bk_refused() {
+    bk_what=$1
+    shift
+    bk_before=$(bk_state)
+    pd restore "$@"
+    check "restore of $bk_what: exit 1 with an error, nothing restored" \
+        sh -c '[ "$1" = 1 ] && grep -q "^Error: ." "$2" && ! grep -q "^Restored" "$3"' sh $? "$C/err" "$C/out"
+    check "restore of $bk_what: list, history and automatic backup untouched" [ "$(bk_state)" = "$bk_before" ]
+    bk_reset
+}
+# bk_restored <what> <file> <list wanted> [quiet]: exit 0, the list and the
+# line as always; with quiet also nothing on stderr
+bk_restored() {
+    pd restore "$2"
+    bk_rc=$?
+    bk_n=0
+    [ -z "$3" ] || bk_n=$(printf '%s\n' "$3" | wc -l)
+    if [ $bk_rc = 0 ] && list_is "$3" && [ "$(cat "$C/out")" = "Restored $((bk_n)) package(s) from $2" ] &&
+        { [ "$4" != quiet ] || [ ! -s "$C/err" ]; }; then
+        ok "restore of $1"
+    else
+        no "restore of $1"
+    fi
+}
+# bk_warned <said> <held>: stderr names both numbers (the scratch path left out)
+bk_warned() {
+    for bk_n in "$1" "$2"; do
+        sed "s|$C||g" "$C/err" | grep -Eq "(^|[^0-9A-Za-z])$bk_n([^0-9A-Za-z]|\$)" || return 1
+    done
+}
+
+# Refused
+fresh
+AB=$PD_STORAGE/Play-Detach/play-detach-auto.txt
+F=$PD_STORAGE/Download/copy.txt
+bk_reset
+: >"$F"
+bk_refused "an empty file" "$F"
+{ bk_line 4 && printf '\ncom.example.a\ncom.example.b\ncom.exa'; } >"$F"
+bk_refused "a backup cut off inside a name" "$F"
+{ bk_line 4 && printf '\ncom.example.a\ncom.example.b\ncom.example.c'; } >"$F"
+bk_refused "a backup cut off right after a name, before its line end" "$F"
+{ bk_line 10 && echo && bk_names 8 && printf com.example.n0009; } >"$F"
+bk_refused "a backup of ten apps cut off in the ninth" "$F"
+{ bk_line 4 && printf '\r\ncom.example.a\r\ncom.example.b\r\ncom.exa'; } >"$F"
+bk_refused "a backup with CR line ends cut off inside a name" "$F"
+{ bk_line 4 && printf '\r\ncom.example.a\r\ncom.example.b\r'; } >"$F"
+bk_refused "a backup with CR line ends cut off between a CR and its line feed" "$F"
+{ bk_line 4 && printf '\n\n# my apps\ncom.example.a\n\n# more\ncom.example.b\ncom.exa'; } >"$F"
+bk_refused "a cut off backup with blank lines and comments" "$F"
+bk_line 4 >"$F"
+bk_refused "a backup cut off at the end of its first line" "$F"
+printf '# Play Detach backup, 2001-02-03 04:05, 1' >"$F"
+bk_refused "a backup cut off inside the number of its first line" "$F"
+printf '# Play Detach backup, 2001-02-03 04:05, 0 pack' >"$F"
+bk_refused "a backup of no app cut off after the number of its first line" "$F"
+printf '# Play Detach backup, 2001-0' >"$F"
+bk_refused "a backup cut off inside the date of its first line" "$F"
+printf '# Play Det' >"$F"
+bk_refused "a backup cut off inside the name in its first line" "$F"
+{ bk_line 4 && printf '\ncom.example.a\ncom.exa'; } >"$PD_STORAGE/Play-Detach/play-detach-backup.txt"
+bk_refused "the default backup, cut off"
+{ bk_line 4 && printf '\ncom.example.a\ncom.exa'; } >"$AB"
+bk_refused "the automatic backup, cut off" "$AB"
+# (restart_store runs am in the background)
+sleep 1
+check "restore of a file that was cut off: the Play Store is not restarted" not grep -q '^am force-stop' "$WORK/calls.log"
+
+# Fewer names than the first line says, whole lines: restored, with a warning
+{ bk_line 12 && echo && bk_names 11; } >"$F"
+bk_restored "a backup with one line taken out: the names it holds" "$F" "$(bk_names 11)"
+check "restore of a backup with one line taken out: a warning names both numbers" bk_warned 12 11
+{ bk_line 14 && echo && bk_names 9; } | sed "s/\$/$(printf '\r')/" >"$F"
+bk_restored "a backup with CR line ends and lines taken out: the names it holds" "$F" "$(bk_names 9)"
+check "restore of a backup with CR line ends and lines taken out: a warning names both numbers" bk_warned 14 9
+bk_reset
+{ bk_line 12 && echo; } >"$F"
+bk_restored "a backup cut off right after its first line: the list is emptied" "$F" ""
+check "restore of a backup cut off right after its first line: a warning names both numbers" bk_warned 12 0
+check "restore of a backup cut off right after its first line: the automatic backup is kept" grep -qx com.example.keep "$AB"
+
+# Restored in full, as always, without a warning
+fresh
+AB=$PD_STORAGE/Play-Detach/play-detach-auto.txt
+F=$PD_STORAGE/Download/copy.txt
+bk_reset
+abc="com.example.a
+com.example.b
+com.example.c"
+: >"$WORK/calls.log"
+{ bk_line 3 && printf '\n%s\n' "$abc"; } >"$F"
+bk_restored "a whole backup of an earlier version: all names, no warning" "$F" "$abc" quiet
+sleep 1
+check "restore of a whole backup: history, automatic backup and Play Store restart" \
+    sh -c 'grep -q " detach restore com.example.c\$" "$1" && [ "$(grep -v "^#" "$2")" = "$3" ] && grep -q "^am force-stop com.android.vending" "$4"' \
+    sh "$PD_DATA_DIR/history.log" "$AB" "$abc" "$WORK/calls.log"
+bk_restored "a whole backup when the list is the same already: no warning" "$F" "$abc" quiet
+{ bk_line 1 && printf '\ncom.example.a\n'; } >"$F"
+bk_restored "a backup of one app: no warning" "$F" com.example.a quiet
+{ bk_line 0 && echo; } >"$F"
+bk_restored "a backup of no app: the list is emptied, no warning" "$F" "" quiet
+check "restore of a backup of no app: the automatic backup is kept" grep -qx com.example.a "$AB"
+bk_restored "the automatic backup after the list was emptied: no warning" "$AB" com.example.a quiet
+bk_names 2048 >"$PD_DATA_DIR/detach.list"
+pd backup "$F"
+pd clear
+bk_restored "a backup of as many apps as the list can hold: all names, no warning" "$F" "$(bk_names 2048)" quiet
+bk_reset
+{ bk_line 2049 && echo && bk_names 2049; } >"$F"
+pd restore "$F"
+check "restore of a backup of one app too many: its own error, exit 1, list kept" \
+    sh -c '[ "$1" = 1 ] && grep -q "^Error: too many packages: 2049 " "$2" && grep -qx com.example.keep "$3"' sh $? "$C/err" "$PD_DATA_DIR/detach.list"
+{ bk_line 3 && printf '\ncom.example.a\ncom.example.b com.example.c\ncom.example.d\n'; } >"$F"
+pd restore "$F"
+check "restore of a backup with two names on a line: its own error, exit 1, list kept" \
+    sh -c '[ "$1" = 1 ] && grep -qF "invalid package name" "$2" && grep -qx com.example.keep "$3"' sh $? "$C/err" "$PD_DATA_DIR/detach.list"
+
+# Edited by hand, or through another program
+{ bk_line 2 && printf '\n%s\n' "$abc"; } >"$F"
+bk_restored "a backup with a name added by hand: no warning" "$F" "$abc" quiet
+{ bk_line 2 && printf '\n%s' "$abc"; } >"$F"
+bk_restored "a backup with a name added by hand without a line end: no warning" "$F" "$abc" quiet
+{ bk_line 9 && echo && bk_names 10; } >"$F"
+bk_restored "a backup of nine apps with a tenth added by hand: no warning" "$F" "$(bk_names 10)" quiet
+{ bk_line 3 && printf '\n%s' "$abc"; } >"$F"
+bk_restored "a backup with all names whose last line end is gone" "$F" "$abc"
+check "restore of a backup with all names whose last line end is gone: a warning names the last one" grep -q '^Warning: .*com\.example\.c$' "$C/err"
+{ bk_line 1 && printf '\ncom.example.sing'; } >"$F"
+bk_restored "a backup of one app cut off inside its name" "$F" com.example.sing
+check "restore of a backup of one app cut off inside its name: a warning names it" grep -q '^Warning: .*com\.example\.sing$' "$C/err"
+{ bk_line 3 && printf '\n%s\n  ' "$abc"; } >"$F"
+bk_restored "a whole backup with spaces after its last line: no warning" "$F" "$abc" quiet
+{ bk_line 3 && printf '\ncom.example.a\ncom.example.b\ncom.example.b\n'; } >"$F"
+bk_restored "a backup with a name twice" "$F" "com.example.a
+com.example.b"
+{ bk_line 3 && printf '\ncom.example.a\ncom.example.b\ncom.example.b'; } >"$F"
+bk_restored "a backup with a name twice whose last line end is gone" "$F" "com.example.a
+com.example.b"
+{ bk_line 3 && printf '\n%s\n' "$abc"; } | sed "s/\$/$(printf '\r')/" >"$F"
+bk_restored "a whole backup with CR line ends: no warning" "$F" "$abc" quiet
+{ bk_line 3 && printf '\n\n# my apps\n  com.example.a  \n\ncom.example.b\n\tcom.example.c\n\n# the end'; } >"$F"
+bk_restored "a whole backup with blank lines, spaces and comments: no warning" "$F" "$abc" quiet
+{ echo '# from my old phone' && bk_line 3 && printf '\n%s\n' "$abc"; } >"$F"
+bk_restored "a whole backup with a comment above its first line: no warning" "$F" "$abc" quiet
+F2="$PD_STORAGE/Download/my list (copy).txt"
+{ bk_line 3 && printf '\n%s\n' "$abc"; } >"$F2"
+bk_restored "a whole backup whose file name has spaces: no warning" "$F2" "$abc" quiet
+bk_reset
+cp "$F2" "$PD_STORAGE/Download/-copy.txt"
+bk_here=$(pwd)
+cd "$PD_STORAGE/Download" || exit 2
+bk_restored "a whole backup whose file name starts with a dash: no warning" -copy.txt "$abc" quiet
+cd "$bk_here" || exit 2
+
+# Files without the first line of a backup
+bk_reset
+printf '%s\n' "$abc" >"$F"
+bk_restored "a plain list: no warning" "$F" "$abc" quiet
+bk_reset
+printf '%s' "$abc" >"$F"
+bk_restored "a plain list without a line end at its end: no warning" "$F" "$abc" quiet
+printf com.example.a >"$F"
+bk_restored "a single name without a line end: no warning" "$F" com.example.a quiet
+printf '# Play Detach backup of my old phone\n%s\n' "$abc" >"$F"
+bk_restored "a plain list whose comment only looks like a first line: no warning" "$F" "$abc" quiet
+printf '# Play Detach list, 3 package(s)\n%s\n' "$abc" >"$F"
+bk_restored "a list copied from the WebUI: no warning" "$F" "$abc" quiet
+bk_reset
+printf '# Play Detach list, 3 package(s)\n%s' "$abc" >"$F"
+bk_restored "a list copied from the WebUI, saved without a line end: no warning" "$F" "$abc" quiet
+echo >"$F"
+bk_restored "a file with only a line end: the list is emptied, no warning" "$F" "" quiet
+bk_reset
+echo '# no apps' >"$F"
+bk_restored "a file with only a comment: the list is emptied, no warning" "$F" "" quiet
+bk_reset
+printf '# no apps' >"$F"
+bk_restored "a file with only a comment and no line end: the list is emptied, no warning" "$F" "" quiet
+
+# A list edited by hand, backed up and restored: its comments, blank lines,
+# repeated names or missing last line end never make the backup look cut off
+printf '# my apps\r\n\r\n  com.example.a\r\ncom.example.b\n\n# more\ncom.example.c\ncom.example.c\n' >"$PD_DATA_DIR/detach.list"
+pd backup "$F"
+pd clear
+bk_restored "the backup of a list with comments, blank lines and a name twice" "$F" "$abc"
+printf '# my apps\n\ncom.example.a\n\n# more\ncom.example.b\ncom.example.c\n' >"$PD_DATA_DIR/detach.list"
+pd backup "$F"
+pd clear
+bk_restored "the backup of a list with comments and blank lines: no warning" "$F" "$abc" quiet
+printf '%s' "$abc" >"$PD_DATA_DIR/detach.list"
+pd backup "$F"
+pd clear
+bk_restored "the backup of a list without a line end at its end: no warning" "$F" "$abc" quiet
+printf com.example.a >"$PD_DATA_DIR/detach.list"
+pd backup "$F"
+pd clear
+bk_restored "the backup of a single name without a line end: no warning" "$F" com.example.a quiet
+
+# import adds the names a file holds, whatever its first line says
+bk_reset
+{ bk_line 4 && printf '\ncom.example.a\ncom.exa'; } >"$F"
+pd import "$F"
+check "import of a backup that was cut off: its names are added, no warning" \
+    sh -c '[ "$1" = 0 ] && [ "$(cat "$2")" = "Imported 2 package(s)" ] && [ ! -s "$3" ] && [ "$(cat "$4")" = "$5" ]' \
+    sh $? "$C/out" "$C/err" "$PD_DATA_DIR/detach.list" "com.exa
+com.example.a
+com.example.keep
+com.example.stay"
+: >"$F"
+pd import "$F"
+check "import of an empty file: its own error, exit 1" \
+    sh -c '[ "$1" = 1 ] && [ "$(cat "$2")" = "Error: no packages in $3" ]' sh $? "$C/err" "$F"
+
+# A restore of a cut off file, then a change: no lock or temporary file is in
+# the way. A restore ended by a signal (while it makes the list lock) changes
+# nothing, and the same restore then works. A change in the same moment as a
+# restore waits for it, and neither is lost.
+fresh
+AB=$PD_STORAGE/Play-Detach/play-detach-auto.txt
+F=$PD_STORAGE/Download/copy.txt
+bk_reset
+{ bk_line 4 && printf '\ncom.example.a\ncom.exa'; } >"$F"
+pd restore "$F"
+pd add com.example.new
+check "add after a restore of a cut off file: works, no lock or temporary file left" \
+    sh -c '[ "$1" = 0 ] && grep -qx com.example.new "$2/detach.list" && ! ls -A "$2" | grep -q -e "lock" -e "[.]tmp[.]"' sh $? "$PD_DATA_DIR"
+bk_reset
+{ bk_line 3 && printf '\n%s\n' "$abc"; } >"$F"
+bk_before=$(bk_state)
+: >"$C/r.wait"
+PATH="$STUBS:$PATH" PD_BB=1 PD_TEST_MKDIR_FLAG=$C/r "$SH" "$ROOT/module/play-detach" restore "$F" >"$C/r.out" 2>&1 &
+echo $! >"$C/r.pid"
+kill_at "$C/r" TERM "$C/r.pid"
+killer=$!
+wait "$(cat "$C/r.pid")"
+src=$?
+wait "$killer"
+check "restore ended by TERM: exit not 0, list, history and automatic backup untouched, no lock left" \
+    sh -c '[ -e "$1.reached" ] && [ "$2" != 0 ] && [ "$3" = "$4" ] && [ ! -e "$5/list.lock" ]' \
+    sh "$C/r" "$src" "$(bk_state)" "$bk_before" "$PD_DATA_DIR"
+bk_restored "the same backup after a restore that was ended: no warning" "$F" "$abc" quiet
+bk_reset
+"$REAL_RM" -f "$C/r.reached"
+: >"$C/r.wait"
+PATH="$STUBS:$PATH" PD_BB=1 PD_TEST_MKDIR_FLAG=$C/r "$SH" "$ROOT/module/play-detach" restore "$F" >"$C/r.out" 2>&1 &
+bk_rpid=$!
+i=0
+while [ ! -e "$C/r.reached" ] && [ $i -lt 100 ]; do sleep 0.1; i=$((i + 1)); done
+PATH="$STUBS:$PATH" PD_BB=1 "$SH" "$ROOT/module/play-detach" add com.example.new >"$C/a.out" 2>&1 &
+bk_apid=$!
+"$REAL_RM" -f "$C/r.wait"
+wait "$bk_rpid"
+src=$?
+wait "$bk_apid"
+check "restore and add in the same moment: both work, no app is lost" \
+    sh -c '[ "$1" = 0 ] && [ "$2" = 0 ] && [ "$(cat "$3")" = "$4" ]' sh $src $? "$PD_DATA_DIR/detach.list" "$abc
+com.example.new"
+
+# ---------------------------------------------------------------------------
+# A change of the list, its automatic backup and the restart of the Play
+# Store. The running Play Store keeps the list it read when it started, so a
+# change that is on the list is in force only after a restart that came after
+# it, also when the command is ended while it makes the backup. Every change
+# restarts the Play Store once and has its backup complete when it ends.
+# Each case has its own folder: data, storage, out, err, rc, am.log (one line
+# per call, with the list as it was then) and at-end (the automatic backup
+# right after the command ended).
+# ---------------------------------------------------------------------------
+
+RS=$WORK/restart
+RS_AUTO=Play-Detach/play-detach-auto.txt
+mkdir -p "$RS/bin" "$RS/noam"
+# PD_TEST_AM_FLAG: an am that does not come back: it waits (hold), and after
+# 10 s it leaves <flag>.late and ends
+cat >"$RS/bin/am" <<'EOF'
+#!/bin/sh
+echo "am $* [$(tr '\n' ' ' <"$PD_DATA_DIR/detach.list" 2>/dev/null)]" >>"${PD_DATA_DIR%/data}/am.log"
+[ -n "$PD_TEST_AM_FLAG" ] || exit 0
+i=0
+while [ -e "$PD_TEST_AM_FLAG.wait" ] && [ $i -lt 100 ]; do sleep 0.1; i=$((i + 1)); done
+[ $i -lt 100 ] || : >"$PD_TEST_AM_FLAG.late"
+EOF
+# an am without a running system: what cmd prints and returns then
+cat >"$RS/noam/am" <<'EOF'
+#!/bin/sh
+echo "cmd: Can't find service: activity" >&2
+exit 20
+EOF
+# mv that stops (PD_TEST_AUTO_FLAG, as the hold of the other stubs) or takes
+# a second (PD_TEST_AUTO_SLOW) when it puts the automatic backup in place,
+# and fails when it puts the list in place (PD_TEST_LIST_FAIL)
+cat >"$RS/bin/mv" <<EOF
+#!/bin/sh
+for a; do :; done
+case "\$a" in */play-detach-auto.txt)
+    [ -z "\$PD_TEST_AUTO_SLOW" ] || sleep 1
+    if [ -n "\$PD_TEST_AUTO_FLAG" ]; then
+        : >"\$PD_TEST_AUTO_FLAG.reached"; i=0
+        while [ -e "\$PD_TEST_AUTO_FLAG.wait" ] && [ \$i -lt 300 ]; do sleep 0.1; i=\$((i + 1)); done
+    fi ;;
+*/detach.list) [ -z "\$PD_TEST_LIST_FAIL" ] || exit 1 ;;
+esac
+exec $REAL_MV "\$@"
+EOF
+"$REAL_CHMOD" 755 "$RS/bin/am" "$RS/bin/mv" "$RS/noam/am"
+
+# rs_phone <case>: com.example.old and com.example.two are on the list
+rs_phone() {
+    D=$RS/$1
+    mkdir -p "$D/data" "$D/storage/Download" "$D/storage/Play-Detach"
+    : >"$D/am.log"
+    printf 'com.example.old\ncom.example.two\n' >"$D/data/detach.list"
+}
+# rs_start [VAR=value...] <command...>: play-detach for the case in $D, in
+# the background; RS_SETSID=setsid: as the first process of its own group
+rs_start() {
+    (
+        while :; do case "$1" in [A-Z]*=*) export "$1"; shift ;; *) break ;; esac; done
+        exec env PATH="${RS_PRE:+$RS_PRE:}$RS/bin:$STUBS:$PATH" PD_BB=1 PD_DATA_DIR="$D/data" PD_STORAGE="$D/storage" \
+            PD_TEST_PM="$D/pm.txt" $RS_SETSID "$SH" "$ROOT/module/play-detach" "$@" >"$D/out" 2>"$D/err"
+    ) &
+    echo $! >"$D/pid"
+}
+# rs_wait <case>: until its command ended; keeps the exit status and the
+# automatic backup as it is at that moment
+rs_wait() {
+    wait "$(cat "$RS/$1/pid")" 2>/dev/null
+    echo $? >"$RS/$1/rc"
+    cp "$RS/$1/storage/$RS_AUTO" "$RS/$1/at-end" 2>/dev/null
+}
+rs_run() {
+    rs_start "$@"
+    rs_wait "${D##*/}"
+}
+# rs_change <kind> [VAR=value]: one change of each kind; rs_new <kind>: the
+# list after it
+rs_change() {
+    rs_k=$1
+    shift
+    printf 'com.example.new\ncom.example.old\n' >"$D/file.txt"
+    case "$rs_k" in
+        add) rs_start "$@" add com.example.new ;;
+        remove) rs_start "$@" remove com.example.two ;;
+        set) rs_start "$@" set com.example.old com.example.new ;;
+        import | restore) rs_start "$@" "$rs_k" "$D/file.txt" ;;
+        scan)
+            rs_sideloaded new
+            rs_start "$@" scan
+            ;;
+    esac
+}
+rs_new() {
+    case "$1" in
+        remove) echo "com.example.old " ;;
+        set | restore) echo "com.example.new com.example.old " ;;
+        *) echo "com.example.new com.example.old com.example.two " ;;
+    esac
+}
+# rs_sideloaded <name...>: automatic detach is on, com.example.<name> are new
+rs_sideloaded() {
+    : >"$D/data/auto-detach"
+    echo com.example.old >"$D/data/seen.list"
+    echo "package:com.example.old  installer=com.android.vending" >"$D/pm.txt"
+    for a; do echo "package:com.example.$a  installer=com.google.android.packageinstaller"; done >>"$D/pm.txt"
+}
+rs_list() { tr '\n' ' ' <"$RS/$1/data/detach.list"; }
+rs_rc() { [ "$(cat "$RS/$1/rc")" = "$2" ]; }
+rs_restarts() { [ "$(grep -c '^am force-stop com\.android\.vending' "$RS/$1/am.log")" = "$2" ]; }
+# rs_in_force <case> <list before>: the last restart came after the list got
+# as it is now, or the command left the list as it was
+rs_in_force() {
+    now=$(rs_list "$1")
+    [ "$now" != "$2" ] || return 0
+    case "$(grep '^am force-stop com\.android\.vending' "$RS/$1/am.log" | tail -n 1)" in *" [$now]") return 0 ;; esac
+    return 1
+}
+# rs_once <case> <list>: one restart, and it came with that list in place
+rs_once() { rs_restarts "$1" 1 && rs_in_force "$1" none && [ "$(rs_list "$1")" = "$2" ]; }
+# rs_saved <case> <list>: the automatic backup had that list when the command ended
+rs_saved() { [ "$(grep -v '^#' "$RS/$1/at-end" 2>/dev/null | tr '\n' ' ')" = "$2" ]; }
+# rs_until <seconds> <command...>: until the command is true, or that long
+rs_until() {
+    rs_end=$(($(date +%s) + $1))
+    shift
+    until "$@"; do
+        [ "$(date +%s)" -lt "$rs_end" ] || return 1
+        sleep 0.1
+    done
+}
+rs_clean() { [ -z "$(ls -A "$RS/$1/data" | grep -e lock -e '\.tmp\.')" ] && [ -z "$(ls -A "$RS/$1/storage/Play-Detach" | grep '^\.')" ]; }
+
+# Changes ended while the automatic backup is made: killed (each kind of
+# change), ended by a signal, and by the hangup a closed terminal sends to
+# all processes of the command. All are stopped there at the same time.
+# "whole" is killed with all its processes, and its backup is not let go
+# before the check: nothing of the command is left to restart anything.
+RS_OLD="com.example.old com.example.two "
+RS_KINDS="add remove set import restore scan"
+RS_STOPPED="term hup"
+if have setsid; then RS_STOPPED="$RS_STOPPED group"; fi
+for k in $RS_KINDS; do
+    rs_phone "kill-$k"
+    : >"$D/hold.wait"
+    rs_change "$k" "PD_TEST_AUTO_FLAG=$D/hold"
+done
+for k in $RS_STOPPED whole; do
+    rs_phone "$k"
+    : >"$D/hold.wait"
+    RS_SETSID=
+    case "$k" in group | whole) if have setsid; then RS_SETSID=setsid; fi ;; esac
+    rs_change add "PD_TEST_AUTO_FLAG=$D/hold"
+done
+RS_SETSID=
+rs_all_there() { for k in $RS_KINDS; do [ -e "$RS/kill-$k/hold.reached" ] || return 1; done; for k in $RS_STOPPED whole; do [ -e "$RS/$k/hold.reached" ] || return 1; done; }
+rs_until 15 rs_all_there
+check "change ended during its automatic backup: every command was stopped there" rs_all_there
+rs_kills_in_force() { for k in $RS_KINDS; do rs_in_force "kill-$k" "$RS_OLD" || return 1; done; }
+rs_stops_in_force() { for k in $RS_STOPPED; do rs_in_force "$k" "$RS_OLD" || return 1; done; }
+# (a shell may name the killed jobs on stderr)
+{
+    for k in $RS_KINDS; do
+        kill -9 "$(cat "$RS/kill-$k/pid")"
+        "$REAL_RM" -f "$RS/kill-$k/hold.wait"
+        rs_wait "kill-$k"
+    done
+} 2>/dev/null
+# a restart that was asked for before the terminal is closed gets this time too
+rs_until 3 eval 'rs_kills_in_force && rs_stops_in_force && rs_in_force whole "$RS_OLD"'
+{
+    if have setsid; then kill -9 "-$(cat "$RS/whole/pid")"; else kill -9 "$(cat "$RS/whole/pid")"; fi
+    rs_wait whole
+} 2>/dev/null
+kill -TERM "$(cat "$RS/term/pid")"
+kill -HUP "$(cat "$RS/hup/pid")"
+if have setsid; then kill -HUP "-$(cat "$RS/group/pid")"; fi
+for k in $RS_STOPPED; do
+    "$REAL_RM" -f "$RS/$k/hold.wait"
+    rs_wait "$k"
+done
+rs_until 3 rs_stops_in_force
+check "add killed with all its processes during its automatic backup: the Play Store is restarted with the new list" rs_in_force whole "$RS_OLD"
+"$REAL_RM" -f "$RS/whole/hold.wait"
+for k in $RS_KINDS; do
+    check "$k killed during its automatic backup: the Play Store is restarted with the new list" rs_in_force "kill-$k" "$RS_OLD"
+done
+check "add ended by a signal during its automatic backup: the Play Store is restarted with the new list" rs_in_force term "$RS_OLD"
+check "add ended by a hangup during its automatic backup: the Play Store is restarted with the new list" rs_in_force hup "$RS_OLD"
+if have setsid; then
+    check "add in a terminal closed during its automatic backup: the Play Store is restarted with the new list" rs_in_force group "$RS_OLD"
+else
+    skipped "add in a terminal closed during its automatic backup (no setsid)"
+fi
+rs_ended() { rs_rc "$1" 1 && rs_clean "$1"; }
+check "add ended by a signal during its automatic backup: exit 1, no lock or temporary file left" rs_ended term
+# started with hangups ignored (nohup) no shell can catch one: the add goes on
+"$SH" -c 'trap "exit 7" HUP; kill -HUP $$; exit 0'
+if [ $? = 7 ]; then
+    check "add ended by a hangup during its automatic backup: exit 1, no lock or temporary file left" rs_ended hup
+    if have setsid; then
+        check "add in a terminal closed during its automatic backup: exit 1, no lock or temporary file left" rs_ended group
+    fi
+else
+    skipped "add ended by a hangup during its automatic backup, its exit (HUP is ignored here)"
+fi
+# the same command again, then another change
+D=$RS/term
+rs_run add com.example.new
+check "the same add after a stopped one: exit 0, the app is on the list" \
+    sh -c '[ "$1" = 0 ] && grep -qx com.example.new "$2"' sh "$(cat "$D/rc")" "$D/data/detach.list"
+rs_until 2 rs_in_force term "$RS_OLD"
+check "the same add after a stopped one: the Play Store was restarted with the new list by then" rs_in_force term "$RS_OLD"
+rs_run add com.example.more
+rs_until 5 rs_in_force term none
+rs_more="com.example.more $(rs_new add)"
+check "another change after a stopped one: backed up with both, the Play Store restarted" \
+    sh -c '[ "$1" = 0 ] && [ "$2" = "$3" ]' sh "$(cat "$D/rc")" "$(rs_list term)" "$rs_more"
+check "another change after a stopped one: its automatic backup has both, the restart too" \
+    eval 'rs_saved term "$rs_more" && rs_in_force term none'
+
+# Changes that run to their end. All are started first; the restarts are
+# counted once every one came and a second more for one too many.
+for k in $RS_KINDS; do
+    rs_phone "end-$k"
+    rs_change "$k"
+    rs_wait "end-$k"
+done
+rs_phone clear
+printf '# a backup\ncom.example.old\ncom.example.two\n' >"$D/storage/$RS_AUTO"
+rs_run clear
+rs_phone last
+printf 'com.example.old\n' >"$D/data/detach.list"
+printf '# a backup\ncom.example.old\n' >"$D/storage/$RS_AUTO"
+rs_run remove com.example.old
+rs_phone first
+"$REAL_RM" -f "$D/data/detach.list"
+rs_run add com.example.new
+rs_phone off
+: >"$D/data/no-auto-backup"
+rs_run add com.example.new
+rs_phone nofolder
+rmdir "$D/storage/Play-Detach"
+rs_run add com.example.new
+rs_phone unsaved
+mkdir "$D/storage/$RS_AUTO"
+rs_run add com.example.new
+rs_phone slow
+rs_run PD_TEST_AUTO_SLOW=1 add com.example.new
+rs_phone noam
+RS_PRE=$RS/noam
+rs_run add com.example.new
+RS_PRE=
+# an am that does not come back
+rs_phone stuckam
+: >"$D/hold.wait"
+rs_run "PD_TEST_AM_FLAG=$D/hold" add com.example.new
+rs_kept_waiting=
+[ ! -e "$D/hold.late" ] || rs_kept_waiting=1
+"$REAL_RM" -f "$D/hold.wait"
+# a backup without a change of the list
+rs_phone turnon
+: >"$D/data/no-auto-backup"
+rs_run autobackup on
+rs_phone copy
+rs_run backup
+# a list as an older version or a hand left it: comment, blank line, CR, not sorted
+rs_phone older
+printf '# my apps\r\ncom.example.two\r\n\r\ncom.example.old\r\n' >"$D/data/detach.list"
+rs_run add com.example.old
+# the automatic detach takes five new apps at once, not six
+rs_phone five
+rs_sideloaded a b c d e
+rs_run scan
+rs_phone six
+rs_sideloaded a b c d e f
+rs_run scan
+# the list holds 2048 apps, not 2049
+awk 'BEGIN { for (i = 1; i <= 2049; i++) print "com.example.n" i }' >"$RS/names.txt"
+rs_phone full
+sed 2049d "$RS/names.txt" >"$D/file.txt"
+rs_run restore "$D/file.txt"
+rs_phone overfull
+rs_run restore "$RS/names.txt"
+rs_phone unwritten
+rs_run PD_TEST_SORT_FAIL=1 add com.example.new
+rs_phone unplaced
+rs_run PD_TEST_LIST_FAIL=1 add com.example.new
+# ended before the list is written (while the list lock is made)
+rs_phone early
+: >"$D/hold.wait"
+rs_start "PD_TEST_MKDIR_FLAG=$D/hold" add com.example.new
+rs_until 10 [ -e "$D/hold.reached" ]
+kill -TERM "$(cat "$D/pid")"
+"$REAL_RM" -f "$D/hold.wait"
+rs_wait early
+# two changes at once: the second comes while the first makes its backup
+rs_phone both
+: >"$D/hold.wait"
+rs_start "PD_TEST_AUTO_FLAG=$D/hold" add com.example.a
+rs_until 10 [ -e "$D/hold.reached" ]
+rs_first=$(cat "$D/pid")
+rs_start add com.example.b
+rs_second=$(cat "$D/pid")
+rs_gone() { ! kill -0 "$1" 2>/dev/null; }
+rs_until 1 rs_gone "$rs_second"
+"$REAL_RM" -f "$D/hold.wait"
+wait "$rs_first"
+rs_first=$?
+rs_wait both
+
+rs_all_restarted() {
+    for k in end-add end-remove end-set end-import end-restore end-scan clear last first off nofolder unsaved slow stuckam older five full; do
+        rs_restarts "$k" 0 && return 1
+    done
+    ! rs_restarts both 0 && ! rs_restarts both 1
+}
+rs_until 5 rs_all_restarted
+sleep 1
+rs_done() { rs_rc "$1" 0 && [ "$(cat "$RS/$1/out")" = "$2" ] && [ ! -s "$RS/$1/err" ]; }
+for k in $RS_KINDS; do
+    check "$k: exit 0, the automatic backup has the new list when it ends" \
+        eval 'rs_rc "end-$k" 0 && rs_saved "end-$k" "$(rs_new "$k")"'
+    check "$k: the Play Store is restarted once, with the new list in place" rs_once "end-$k" "$(rs_new "$k")"
+done
+check "clear: exit 0, the automatic backup keeps the old list" eval 'rs_done clear "All apps re-attached" && rs_saved clear "$RS_OLD"'
+check "clear: the Play Store is restarted once, with the empty list in place" rs_once clear ""
+check "remove of the last app: exit 0, the automatic backup keeps the old list" \
+    eval 'rs_done last "Re-attached: com.example.old" && rs_saved last "com.example.old "'
+check "remove of the last app: the Play Store is restarted once, with the empty list in place" rs_once last ""
+check "add of the first app: backed up, the Play Store restarted once with it" \
+    eval 'rs_done first "Detached: com.example.new" && rs_saved first "com.example.new " && rs_once first "com.example.new "'
+check "add with the automatic backup off: no backup, no warning, the Play Store restarted once" \
+    eval 'rs_done off "Detached: com.example.new" && [ ! -e "$RS/off/storage/$RS_AUTO" ] && rs_once off "$(rs_new add)"'
+check "add without the Play-Detach folder: backed up to Download, the Play Store restarted once" \
+    eval 'rs_done nofolder "Detached: com.example.new" && grep -qx com.example.new "$RS/nofolder/storage/Download/play-detach-auto.txt" && rs_once nofolder "$(rs_new add)"'
+check "add, the automatic backup not saved: exit 0, its message, the warning on stderr" \
+    eval 'rs_rc unsaved 0 && [ "$(cat "$RS/unsaved/out")" = "Detached: com.example.new" ] &&
+        [ "$(cat "$RS/unsaved/err")" = "Warning: the automatic backup could not be saved to $RS/unsaved/storage/$RS_AUTO" ]'
+check "add, the automatic backup not saved: the Play Store is restarted once" rs_once unsaved "$(rs_new add)"
+check "add, a backup that takes its time: complete when the command ends" \
+    eval 'rs_done slow "Detached: com.example.new" && rs_saved slow "$(rs_new add)" && rs_once slow "$(rs_new add)"'
+check "add, the Play Store cannot be restarted: exit 0, its message, no error of am" \
+    eval 'rs_done noam "Detached: com.example.new" && rs_saved noam "$(rs_new add)"'
+check "add, the restart of the Play Store does not come back: the command does not wait for it, backed up" \
+    eval '[ -z "$rs_kept_waiting" ] && rs_done stuckam "Detached: com.example.new" && rs_saved stuckam "$(rs_new add)" && rs_once stuckam "$(rs_new add)"'
+check "autobackup on: the list is saved, the Play Store is not restarted" \
+    eval 'rs_done turnon "Automatic backup: on, $RS/turnon/storage/$RS_AUTO" && rs_saved turnon "$RS_OLD" && rs_restarts turnon 0'
+check "backup: the list is saved, the Play Store is not restarted" \
+    eval 'rs_rc copy 0 && grep -qx com.example.two "$RS/copy/storage/Play-Detach/play-detach-backup.txt" && rs_restarts copy 0'
+check "add of a listed app to a list of an older version: the list written clean, backed up, the Play Store restarted once" \
+    eval 'rs_done older "Already detached: com.example.old" && rs_saved older "$RS_OLD" && rs_once older "$RS_OLD"'
+check "scan, as many new apps as are detached at once: backed up, the Play Store restarted once" \
+    eval 'rs_rc five 0 && rs_saved five "$(rs_list five)" && grep -qx com.example.e "$RS/five/data/detach.list" && rs_once five "$(rs_list five)"'
+check "scan, one new app more than that: the list stays, no backup, no restart" \
+    eval 'rs_rc six 0 && [ "$(rs_list six)" = "$RS_OLD" ] && [ ! -e "$RS/six/at-end" ] && rs_restarts six 0'
+check "restore of as many apps as the list holds: backed up, the Play Store restarted once" \
+    eval 'rs_rc full 0 && rs_saved full "$(rs_list full)" && [ "$(wc -l <"$RS/full/data/detach.list")" = 2048 ] && rs_once full "$(rs_list full)"'
+check "restore of one app more than that: exit 1, the list stays, no backup, no restart" \
+    eval 'rs_rc overfull 1 && [ "$(rs_list overfull)" = "$RS_OLD" ] && [ ! -e "$RS/overfull/at-end" ] && rs_restarts overfull 0'
+check "add, the list cannot be written: exit 1, the list stays, no backup, no restart" \
+    eval 'rs_rc unwritten 1 && [ "$(rs_list unwritten)" = "$RS_OLD" ] && [ ! -e "$RS/unwritten/at-end" ] && rs_restarts unwritten 0'
+check "add, the new list cannot be put in place: exit 1, the list stays, no backup, no restart" \
+    eval 'rs_rc unplaced 1 && rs_clean unplaced && [ "$(rs_list unplaced)" = "$RS_OLD" ] && [ ! -e "$RS/unplaced/at-end" ] && rs_restarts unplaced 0'
+check "add ended by a signal before the list is written: exit 1, the list stays, no backup, no restart" \
+    eval 'rs_rc early 1 && rs_clean early && [ "$(rs_list early)" = "$RS_OLD" ] && [ ! -e "$RS/early/at-end" ] && rs_restarts early 0'
+check "two changes at once: both exit 0, both on the list and in the automatic backup" \
+    eval '[ "$rs_first" = 0 ] && rs_rc both 0 && [ "$(rs_list both)" = "com.example.a com.example.b $RS_OLD" ] && rs_saved both "$(rs_list both)"'
+check "two changes at once: one restart each, the last with both on the list" eval 'rs_restarts both 2 && rs_in_force both none'
+"$REAL_RM" -rf "$RS"

@@ -653,6 +653,160 @@ async function main() {
     hv.sent === "CLI version" && hv.version === "v1.5.3-ci21" && hv.shown === 1);
   hv = await headerVersion({ errno: 1, stdout: "", stderr: "Error: cannot read the version from /mod/module.prop" });
   check("version: play-detach version fails, no version shown", hv.version === "" && hv.shown === 0);
+
+  // The commands the page sends, run by the real play-detach (with stand-ins
+  // for the Android commands, a data folder and a storage folder of its own):
+  // every call the page makes with arguments is taken and does its work
+  const rc = path.join(work, "real-command");
+  const rcData = path.join(rc, "data");
+  const rcStorage = path.join(rc, "storage");
+  const rcBackups = path.join(rcStorage, "Play-Detach");
+  [path.join(rc, "stubs"), rcData, rcBackups].forEach((d) => fs.mkdirSync(d, { recursive: true }));
+  const script = (file, text) => fs.writeFileSync(file, `#!/bin/sh\n${text}\n`, { mode: 0o755 });
+  const rcStubs = { id: "echo 0", pidof: "exit 1", pm: "echo 'package:com.example.alpha  installer=com.example.store'" };
+  for (const c of ["id", "am", "cmd", "su", "magisk", "logcat", "dumpsys", "pidof", "pm"]) script(path.join(rc, "stubs", c), rcStubs[c] || "exit 0");
+  const rcCli = path.join(rc, "play-detach");
+  script(rcCli, `PATH="${rc}/stubs:$PATH" PD_BB=1 PD_DATA_DIR="${rcData}" PD_STORAGE="${rcStorage}" \\\n` +
+    `  exec "${process.env.SH || "sh"}" "${root}/module/play-detach" "$@"`);
+  const rcLines = (file) => {
+    const f = path.join(rcData, file);
+    return fs.existsSync(f) ? fs.readFileSync(f, "utf8").split("\n").filter(Boolean).join(" ") : "";
+  };
+  const rcApps = listOf();
+  for (const a of rcApps.values()) a.detached = false;
+  const rcToasts = [];
+  const rcEls = { "picker-name": { value: "" } };
+  const rcPage = new Function(
+    "$", "exec", "change", "CLI", "STORAGE", "apps", "toast", "t", "confirmAsk", "localStorage",
+    [
+      constLine("PKG_RE"), constLine("sq"), constLine("lines"),
+      `const picker = { dir: "${rcBackups}" }; const st = null; const AUTO_SEEN_KEY = "k"; const selected = new Set();`,
+      "let autoLog = [], changes = [], skipSet = null;",
+      "const niceDir = (x) => x, installerName = (x) => x;",
+      "const render = () => {}, refreshStatus = async () => {}, updateCounts = () => 0, stopSelect = () => {}, renderSkip = () => {}, showAutoNote = () => {};",
+      ...["toggle", "bulk", "reattachAll", "cleanName", "saveBackup", "loadAutoBackup", "setAutoBackup", "loadDetached", "restore", "loadAutoLog",
+        "loadHistory", "askClear", "loadSkip", "setSkip", "setAutoDetach"].map(fn),
+      "return { toggle, bulk, reattachAll, saveBackup, loadAutoBackup, setAutoBackup, restore, loadAutoLog, loadHistory, askClear, loadSkip, setSkip,",
+      "  setAutoDetach, autoLog: () => autoLog, changes: () => changes, skip: () => [...skipSet].join(\" \") };",
+    ].join("\n")
+  )(
+    (id) => (rcEls[id] ||= { hidden: false, checked: false, disabled: false }), shExec, shExec, rcCli, rcStorage, rcApps,
+    (msg, bad) => rcToasts.push(`${bad ? "error" : "info"}:${msg}`), (k) => k, (a, b, c, action) => (rcEls.pending = action()),
+    { getItem: () => null, setItem: () => {} }
+  );
+  // the messages since the last call, none of them an error
+  const rcFine = () => rcToasts.length > 0 && rcToasts.splice(0).every((m) => m.startsWith("info:"));
+  const rcRow = { classList: { toggle() {} }, remove() {} };
+
+  await rcPage.toggle(rcApps.get("com.example.alpha"), { checked: true }, rcRow);
+  check("real command: one app detached", rcFine() && rcLines("detach.list") === "com.example.alpha");
+  let rcGood = await rcPage.bulk(["com.example.beta", "com.example.zeta", "com.android.sys"], true);
+  check("real command: several apps detached at once",
+    rcGood && rcLines("detach.list") === "com.android.sys com.example.alpha com.example.beta com.example.zeta");
+  await rcPage.toggle(rcApps.get("com.example.zeta"), { checked: false }, rcRow);
+  rcGood = await rcPage.bulk(["com.android.sys", "com.example.alpha"], false);
+  check("real command: one app and several apps re-attached", rcFine() && rcGood && rcLines("detach.list") === "com.example.beta");
+
+  rcEls["picker-name"].value = "My list, it's $HOME";
+  await rcPage.saveBackup();
+  const rcFile = path.join(rcBackups, "My list, it's $HOME.txt");
+  check("real command: a backup under a name with spaces, a quote and a dollar sign",
+    rcFine() && fs.existsSync(rcFile) && /^com\.example\.beta$/m.test(fs.readFileSync(rcFile, "utf8")));
+  await rcPage.reattachAll();
+  check("real command: all apps re-attached", rcFine() && rcLines("detach.list") === "");
+  await rcPage.toggle(rcApps.get("com.example.alpha"), { checked: true }, rcRow);
+  await rcPage.restore(rcFile, true);
+  check("real command: the apps of that backup added to the list", rcFine() && rcLines("detach.list") === "com.example.alpha com.example.beta");
+  await rcPage.restore(rcFile);
+  check("real command: that backup restored", rcFine() && rcLines("detach.list") === "com.example.beta");
+
+  await rcPage.setAutoBackup(false, {});
+  await rcPage.loadAutoBackup();
+  rcGood = rcFine() && rcEls["auto-switch"].checked === false && fs.existsSync(path.join(rcData, "no-auto-backup"));
+  await rcPage.setAutoBackup(true, {});
+  await rcPage.loadAutoBackup();
+  check("real command: the automatic backup switched off and on",
+    rcGood && rcFine() && rcEls["auto-switch"].checked === true && !fs.existsSync(path.join(rcData, "no-auto-backup")));
+  await rcPage.setAutoDetach(true);
+  rcGood = rcFine() && fs.existsSync(path.join(rcData, "auto-detach"));
+  await rcPage.setAutoDetach(false);
+  check("real command: auto-detach switched on and off", rcGood && rcFine() && !fs.existsSync(path.join(rcData, "auto-detach")));
+  await rcPage.setSkip("com.example.store", { checked: true });
+  await rcPage.loadSkip();
+  rcGood = rcFine() && rcPage.skip() === "com.example.store" && rcLines("auto-skip") === "com.example.store";
+  await rcPage.setSkip("com.example.store", { checked: false });
+  check("real command: an installer excluded and included again", rcGood && rcFine() && rcPage.skip() === "" && rcLines("auto-skip") === "");
+
+  fs.writeFileSync(path.join(rcData, "auto.log"), "1700000000 com.example.beta\n");
+  await rcPage.loadHistory();
+  await rcPage.loadAutoLog();
+  rcGood = rcPage.changes().length === rcLines("history.log").split(" detach ").length + rcLines("history.log").split(" reattach ").length - 2 &&
+    rcPage.changes().length > 0 && rcPage.autoLog().length === 1;
+  rcPage.askClear("hist");
+  await rcEls.pending;
+  rcPage.askClear("auto");
+  await rcEls.pending;
+  check("real command: the history and the log of auto-detached apps read, then cleared",
+    rcGood && rcFine() && rcLines("history.log") === "" && rcLines("auto.log") === "" && rcPage.changes().length === 0 && rcPage.autoLog().length === 0);
+
+  // Restore and Add to list with the real play-detach command (root and the
+  // Play Store are stand-ins) and backup files that are whole, cut off, empty
+  // or have a line taken out
+  const rw = path.join(work, "restore");
+  for (const d of ["bin", "data", "storage/Play-Detach", "storage/Download"]) fs.mkdirSync(path.join(rw, d), { recursive: true });
+  fs.writeFileSync(path.join(rw, "bin/id"), "#!/bin/sh\necho 0\n", { mode: 0o755 });
+  fs.writeFileSync(path.join(rw, "bin/am"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+  const rs = `${rw}/storage`;
+  const rsList = path.join(rw, "data/detach.list");
+  const rsFile = `${rs}/Download/copy.txt`;
+  const rsEnv = { ...process.env, PATH: `${rw}/bin:${process.env.PATH}`, PD_BB: "1", PD_DATA_DIR: `${rw}/data`, PD_STORAGE: rs };
+  const rsExec = async (cmd) => {
+    const r = cp.spawnSync("sh", ["-c", cmd], { cwd: work, encoding: "utf8", env: rsEnv });
+    return { errno: r.status, stdout: r.stdout || "", stderr: r.stderr || "" };
+  };
+  const restoreFile = async (text, merge) => {
+    fs.writeFileSync(rsList, "com.example.keep\ncom.example.stay\n");
+    fs.writeFileSync(rsFile, text);
+    const shownApps = new Map(["keep", "stay", "a", "b"].map((n) => [`com.example.${n}`,
+      { pkg: `com.example.${n}`, installed: true, detached: n === "keep" || n === "stay" }]));
+    const marked = () => [...shownApps.values()].filter((a) => a.detached).map((a) => a.pkg).sort().join(" ");
+    const said = [];
+    const run = new Function(
+      "$", "change", "exec", "CLI", "toast", "STORAGE", "t", "apps", "lines", "render", "refreshStatus", "updateCounts",
+      [constLine("PKG_RE"), constLine("sq"), fn("loadDetached"), fn("restore"), "return restore;"].join("\n")
+    )(
+      el$, rsExec, rsExec, `${sq(process.env.SH || "sh")} ${sq(path.join(root, "module/play-detach"))}`,
+      (msg, bad) => said.push(`${bad ? "error" : "info"}:${msg}`), rs, (k, ...a) => `${k}:${a.join(",")}`,
+      shownApps, (x) => x.split("\n").map((l) => l.trim()).filter(Boolean), () => {}, () => {},
+      () => marked().split(" ").filter(Boolean).length
+    );
+    await run(rsFile, merge);
+    return { said, marked: marked(), list: fs.readFileSync(rsList, "utf8").trim().split("\n").join(" ") };
+  };
+  const bkHead = (n) => `# Play Detach backup, 2001-02-03 04:05, ${n} package(s)\n`;
+  const kept = "com.example.keep com.example.stay";
+  // the command's own error, not the general text for a command that says nothing
+  const refused = (r) => r.said.length === 1 && r.said[0].startsWith("error:") && !r.said[0].startsWith("error:e_restore_backup") &&
+    r.marked === kept && r.list === kept;
+  check("restore of a backup that was cut off: the error is shown, the list and its marks stay",
+    refused(await restoreFile(`${bkHead(4)}com.example.a\ncom.exa`)));
+  check("restore of an empty file: the error is shown, the list and its marks stay", refused(await restoreFile("")));
+  let rf = await restoreFile(`${bkHead(2)}com.example.a\ncom.example.b\n`);
+  check("restore of a whole backup: its apps are marked, only Restored 2 is shown",
+    rf.said.join("|") === "info:t_restored:2" && rf.marked === "com.example.a com.example.b" && rf.list === rf.marked);
+  rf = await restoreFile(`${bkHead(3)}com.example.a\ncom.example.b\n`);
+  check("restore of a backup with a line taken out: its apps are marked, Restored 2 is shown, no error",
+    rf.said.includes("info:t_restored:2") && !rf.said.some((m) => m.startsWith("error:")) &&
+    rf.marked === "com.example.a com.example.b" && rf.list === rf.marked);
+  rf = await restoreFile("com.example.a\ncom.example.b");
+  check("restore of a plain list without a line end: its apps are marked, only Restored 2 is shown",
+    rf.said.join("|") === "info:t_restored:2" && rf.marked === "com.example.a com.example.b" && rf.list === rf.marked);
+  rf = await restoreFile(`${bkHead(4)}com.example.a\ncom.example.b`, true);
+  check("Add to list with a backup that was cut off: its apps are added, only Added 2 is shown",
+    rf.said.join("|") === "info:t_added:2" && rf.marked === `com.example.a com.example.b ${kept}` && rf.list === rf.marked);
+  rf = await restoreFile("", true);
+  check("Add to list with an empty file: the error is shown, the list and its marks stay",
+    rf.said.length === 1 && rf.said[0].startsWith("error:Error: no packages in ") && rf.marked === kept && rf.list === kept);
 }
 
 main().then(

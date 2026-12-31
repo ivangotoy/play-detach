@@ -291,7 +291,9 @@ write_list() {
     # A failed sort and a failed write are both reported on fd 3: cat reports
     # a failed write (busybox sort does not for one line), and the text never
     # becomes a command argument (too long for an external printf).
-    st=$({ { { [ "$2" != merge ] || read_list 2>/dev/null || echo read >&3; cat; } | sort -u || echo sort >&3; } |
+    # The current list comes last: edited by hand, it can lack the line end
+    # after its last name (sort adds it), and stdin would be joined to that.
+    st=$({ { { cat; [ "$2" != merge ] || read_list 2>/dev/null || echo read >&3; } | sort -u || echo sort >&3; } |
         cat >"$tmp" || echo write >&3; } 3>&1)
     [ -z "$st" ] || {
         rm -f "$tmp"
@@ -319,14 +321,16 @@ write_list() {
     }
 }
 
-# applied <status of write_list> [nobackup]: after a change of the list, the
-# automatic backup and a Play Store restart; a list that came out the same
+# applied <status of write_list> [nobackup]: after a change of the list, a
+# Play Store restart and the automatic backup; a list that came out the same
 # (3) needs neither; any other status ends the command
 applied() {
     case "$1" in
         0)
-            [ "$2" = nobackup ] || auto_backup
+            # restarted first: a command ended during the backup leaves no
+            # changed list that the running Play Store does not have
             restart_store
+            [ "$2" = nobackup ] || auto_backup
             ;;
         3) ;;
         *) exit 1 ;;
@@ -455,8 +459,10 @@ auto_backup() {
 }
 
 # Runs in the background so the caller (WebUI or terminal) is not kept waiting.
+# The signals are ignored before am starts: su can close the terminal of this
+# command the moment it ends, which would end am too.
 restart_store() {
-    am force-stop "$STORE" >/dev/null 2>&1 &
+    (trap '' INT TERM HUP; am force-stop "$STORE" >/dev/null 2>&1 &)
 }
 
 # Prints a variable line by line without passing it as a command argument
@@ -1008,6 +1014,8 @@ check_hook() {
 cmd="$1"
 [ $# -gt 0 ] && shift
 
+# A command that changes something refuses arguments it would drop, before it
+# does anything: "clear <app>" must not re-attach every app
 case "$cmd" in
     list)
         read_list
@@ -1061,13 +1069,14 @@ $p
         echo "Detached $(read_list | wc -l) package(s)"
         ;;
     clear)
+        [ -z "$*" ] || die "use: clear"
         list_lock
         : | write_list user
         applied $? nobackup
         echo "All apps re-attached"
         ;;
     import)
-        [ -n "$1" ] || die "use: import <file>"
+        [ $# = 1 ] && [ -n "$1" ] || die "use: import <file>"
         [ -f "$1" ] || die "file not found: $1"
         pkgs=$(read_pkg_file "$1") || exit 1
         [ -n "$pkgs" ] || die "no packages in $1"
@@ -1129,11 +1138,13 @@ $p
         [ -z "$read_failed" ] || exit 1
         ;;
     backup)
+        [ $# -le 1 ] || die "use: backup [file]"
         file="${1:-$(backup_dir)/play-detach-backup.txt}"
         save_backup "$file" || exit 1
         echo "Saved $(read_list | wc -l) package(s) to $file"
         ;;
     restore)
+        [ $# -le 1 ] || die "use: restore [file]"
         file="${1:-$(backup_dir)/play-detach-backup.txt}"
         if [ ! -f "$file" ]; then
             # no file given and no default backup: name the automatic one
@@ -1142,13 +1153,48 @@ $p
                 die "backup not found: $file (automatic backup: $auto; restore it with: play-detach restore $auto)"
             die "backup not found: $file"
         fi
+        [ -s "$file" ] || die "$file is empty (0 bytes), nothing was restored"
         pkgs=$(read_pkg_file "$file") || exit 1
+        # The first line of a backup says how many packages it holds. A file
+        # without that line is a plain list and is never checked.
+        mark="# Play Detach backup, "
+        said=0
+        # read fails when the file has no line end at all: a part of that line
+        # alone is a cut off file too, whatever number it said
+        IFS= read -r first <"$file" || case "$first" in
+            "$mark"*) said=1 ;;
+            *) case "$mark" in "$first"*) said=1 ;; esac ;;
+        esac
+        case "$first" in
+            "$mark"*" package(s)"*)
+                said=${first%%" package(s)"*}
+                said=${said##* }
+                # mksh would evaluate anything but digits as an expression
+                case "$said" in '' | *[!0-9]*) said=0 ;; esac
+                ;;
+        esac
+        held=0
+        [ -z "$pkgs" ] || held=$(lines_of "$pkgs" | wc -l)
+        if [ "$held" -lt "$said" ]; then
+            # A copy that broke off ends inside a line. Whole lines can also
+            # be taken out on purpose, so that is only a warning.
+            [ -z "$(tail -c 1 <"$file")" ] || die "$file is cut off in the middle of a line, nothing was restored"
+            echo "Warning: $file holds $held package(s), but its first line says $said" >&2
+        elif [ "$held" = "$said" ] && [ -n "$(tail -c 1 <"$file")" ]; then
+            # Cut off inside its last name, or only the line end is gone
+            last=$(tail -n 1 <"$file")
+            case "$last" in
+                *'#'*) ;;
+                *[A-Za-z]*) echo "Warning: $file has no line end after its last name, check that this name is whole: $last" >&2 ;;
+            esac
+        fi
         list_lock
         { [ -z "$pkgs" ] || printf '%s\n' "$pkgs"; } | write_list restore
         applied $?
         echo "Restored $(read_list | wc -l) package(s) from $file"
         ;;
     autobackup)
+        [ $# -le 1 ] || die "use: autobackup [on|off]"
         case "$1" in
             on)
                 rm -f "$DATA_DIR/no-auto-backup" || die "autobackup on: cannot remove $DATA_DIR/no-auto-backup"
@@ -1165,6 +1211,7 @@ $p
         fi
         ;;
     autodetach)
+        [ $# -le 1 ] || die "use: autodetach [on|off]"
         case "$1" in
             on)
                 # Remember the apps installed now: only apps installed from
@@ -1187,6 +1234,7 @@ $p
         fi
         ;;
     history)
+        [ $# -le 1 ] || die "use: history [count|clear]"
         if [ "$1" = clear ]; then
             # list changes append to the history under the list lock
             list_lock
@@ -1199,6 +1247,7 @@ $p
         [ ! -f "$HISTORY" ] || tail -n "$n" "$HISTORY"
         ;;
     autolog)
+        [ $# -le 1 ] || die "use: autolog [clear]"
         case "$1" in
             clear)
                 # a scan writes the log under the scan lock
@@ -1213,14 +1262,15 @@ $p
     autoskip)
         case "$1" in
             add | remove)
-                [ -n "$2" ] || die "use: autoskip [list|add|remove <installer>]"
+                [ $# = 2 ] && [ -n "$2" ] || die "use: autoskip [list|add|remove <installer>]"
                 valid_pkg "$2" || die "invalid installer name: '$2'"
                 take_lock "$DATA_DIR/skip.lock" 50 30 || die "busy, try again"
                 # a failed stage is reported on fd 3 (the next one cannot see
-                # it); grep's 1 (no line left) is a legal result
+                # it); grep's 1 (no line left) is a legal result. The file comes
+                # last: edited by hand, it can lack the line end at its end
                 st=$({ {
-                    [ ! -f "$SKIP_FILE" ] || cat "$SKIP_FILE" || echo read >&3
                     [ "$1" = add ] && echo "$2"
+                    [ ! -f "$SKIP_FILE" ] || cat "$SKIP_FILE" || echo read >&3
                 } | { sed '/^$/d' || echo sed >&3; } | { sort -u || echo sort >&3; } |
                     { if [ "$1" = remove ]; then grep -vxF "$2"; [ $? -lt 2 ] || echo grep >&3; else cat; fi; } |
                     cat >"$SKIP_FILE.tmp.$$" || echo write >&3; } 3>&1)
@@ -1235,6 +1285,7 @@ $p
                 [ -z "$new" ] || printf '%s\n' "$new"
                 ;;
             '' | list)
+                [ $# -le 1 ] || die "use: autoskip [list|add|remove <installer>]"
                 [ ! -f "$SKIP_FILE" ] || cat "$SKIP_FILE" 2>/dev/null || die "cannot read $SKIP_FILE"
                 ;;
             *) die "use: autoskip [list|add|remove <installer>]" ;;
@@ -1242,6 +1293,7 @@ $p
         exit 0
         ;;
     scan)
+        [ -z "$*" ] || die "use: scan"
         mkdir -p "$DATA_DIR"
         scan_lock || die "a scan is already running"
         scan_store
