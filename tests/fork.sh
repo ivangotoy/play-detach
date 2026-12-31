@@ -4639,3 +4639,592 @@ for n in Papers download; do
     PD_FS_ROOT=$CW pd backup "$CW/sdcard/$n/x.txt"
     check "backup to a folder that is a link in /data/media ($n): nothing written behind it" [ -z "$(ls -A "$C/behind")" ]
 done
+
+# ---------------------------------------------------------------------------
+# An update of the module and its removal, each as a root manager does them.
+#   - an update with a detach.list that holds no app leaves the automatic
+#     backup alone; with one app or more the list is saved, as before
+#   - the module is removed while the phone starts, before the first unlock:
+#     nothing in the folder of Termux can be found by its name then. Once the
+#     phone was unlocked the command play-detach in Termux is gone, or it takes
+#     itself away at its first use and says so. A command of something else and
+#     the one of a newer installation stay, and the start is not held up
+# The real customize.sh and uninstall.sh run from a copy of module/ in which
+# only the fixed folders of the phone point into the case folder.
+# ---------------------------------------------------------------------------
+
+UP_C=$WORK/case
+UP_ROOT=$WORK/updown
+UP_BIN=$UP_C/dd/com.termux/files/usr/bin
+UP_CMD=$UP_BIN/play-detach
+UP_NOKEY=3vGkLmQ2pXwZ,a8TfR0bYc # a name as it looks without the key
+# (a shell can have a sleep of its own: the program is looked up in PATH)
+UP_SLEEP=sleep
+old_ifs=$IFS
+IFS=:
+for d in $PATH; do [ -x "$d/sleep" ] && UP_SLEEP=$d/sleep && break; done
+IFS=$old_ifs
+
+mkdir -p "$UP_ROOT"
+cp -R "$ROOT/module" "$UP_ROOT/module"
+for f in customize.sh uninstall.sh; do
+    sed -e "s|/data/adb|$UP_C/adb|g" -e "s|/data/data|$UP_C/dd|g" -e "s|/data/user/0|$UP_C/dd|g" \
+        -e "s|/data/media/0|$UP_C/storage|g" "$ROOT/module/$f" >"$UP_ROOT/module/$f"
+done
+# reached only when the script neither ended the installer nor set -e in it
+printf '%s\n' 'case $- in *e*) ;; *) ui_print "the installer goes on" ;; esac' >>"$UP_ROOT/module/customize.sh"
+# a pause of uninstall.sh is the stand-in below, also where sleep is built in
+{
+    echo '#!/system/bin/sh'
+    echo "sleep() { \"$UP_C/bin/sleep\" \"\$@\"; }"
+    sed 1d "$UP_ROOT/module/uninstall.sh"
+} >"$UP_ROOT/un.sh"
+mv "$UP_ROOT/un.sh" "$UP_ROOT/module/uninstall.sh"
+# the command of the module: the real one, each start is noted
+printf '#!/bin/sh\necho "$*" >>"%s/starts"\nexec %s "%s/module/play-detach" "$@"\n' "$UP_C" "$SH" "$ROOT" \
+    >"$UP_ROOT/module/play-detach"
+"$REAL_CHMOD" 755 "$UP_ROOT/module/play-detach"
+
+# what uninstall.sh left running (its environment has the mark; a process that
+# starts another program has none for a moment, so none is left after two looks)
+up_look() { cat /proc/[0-9]*/environ 2>/dev/null | tr '\0' '\n' | grep -qxF "PD_TEST_UNINSTALL=$WORK"; }
+up_left() { up_look || { "$UP_SLEEP" 0.02; up_look; }; }
+up_kill() {
+    up_left || return 0
+    for p in /proc/[0-9]*; do
+        tr '\0' '\n' 2>/dev/null <"$p/environ" | grep -qxF "PD_TEST_UNINSTALL=$WORK" && kill -9 "${p#/proc/}" 2>/dev/null
+    done
+    return 0
+}
+
+# An unlocked phone without Termux and without the module. Files in the case
+# folder say how far it is: booted (the start is complete), open (unlocked).
+up_phone() {
+    up_kill
+    [ ! -d "$UP_C/adb" ] || "$REAL_CHMOD" 700 "$UP_C/adb"
+    fresh
+    rmdir "${C:?}/data"
+    mkdir -p "$C/adb/modules" "$C/dd" "$C/bin" "$C/storage/Android"
+    PD_DATA_DIR=$C/adb/play-detach
+    : >"$C/booted"
+    : >"$C/open"
+    # Android: this property is set once the storage of the user is open
+    cat >"$C/bin/getprop" <<STUB
+#!/bin/sh
+case "\$1" in
+    sys.boot_completed | dev.bootcomplete) [ -e "$C/booted" ] && echo 1 || echo ;;
+    sys.user.0.ce_available) [ -e "$C/open" ] && echo true || echo ;;
+    ro.crypto.state) echo encrypted ;;
+    ro.crypto.type) echo file ;;
+    *) echo ;;
+esac
+STUB
+    cat >"$C/bin/am" <<STUB
+#!/bin/sh
+[ -e "$C/booted" ] || { echo "cmd: Can't find service: activity" >&2; exit 20; }
+[ "\$1" = get-started-user-state ] || exit 0
+[ -e "$C/open" ] && echo RUNNING_UNLOCKED || echo RUNNING_LOCKED
+STUB
+    # any pause is short, but lasts while ticks.hold is there (at most 20 s)
+    cat >"$C/bin/sleep" <<STUB
+#!/bin/sh
+echo tick >>"$C/ticks"
+i=0
+while [ -e "$C/ticks.hold" ] && [ \$i -lt 400 ]; do "$UP_SLEEP" 0.05; i=\$((i + 1)); done
+exec "$UP_SLEEP" 0.01
+STUB
+    # su as in Termux: root's sh gets the words after -c as one line. Only it
+    # sees /data/adb. A request that is refused, a phone without su: the
+    # words and the status of the real ones
+    cat >"$C/bin/su" <<STUB
+#!/bin/sh
+case "\$(cat "$C/su.no" 2>/dev/null)" in
+    refused) echo "Permission denied" >&2; exit 13 ;;
+    none) echo "No su program found on this device. Termux"; exit 1 ;;
+esac
+[ "\$1" = -c ] || exit 9
+shift
+"$REAL_CHMOD" 700 "$C/adb"
+sh -c "\$*"
+rc=\$?
+"$REAL_CHMOD" 000 "$C/adb"
+exit \$rc
+STUB
+    "$REAL_CHMOD" 755 "$C/bin/getprop" "$C/bin/am" "$C/bin/sleep" "$C/bin/su"
+    : >"$C/ticks"
+    : >"$C/starts"
+}
+up_termux() {
+    mkdir -p "$UP_BIN"
+    echo 'echo another tool' >"$UP_BIN/other"
+}
+# The phone starts again: locked, and without the key the names in the
+# storage of the user are not the real ones
+up_start() {
+    rm -f "$C/booted" "$C/open"
+    mkdir -p "$C/closed/dd" "$C/closed/storage"
+    for d in dd storage; do
+        for f in "$C/$d"/*; do [ ! -e "$f" ] || mv "$f" "$C/closed/$d/"; done
+        mkdir "$C/$d/$UP_NOKEY"
+    done
+}
+up_booted() {
+    : >"$C/booted"
+    # scripts of the root manager's service.d run at every start
+    for f in "$C/adb/service.d"/*; do
+        [ -x "$f" ] || continue
+        rm -f "$C/service.on"
+        PATH="$C/bin:$STUBS:$PATH" PD_TEST_UNINSTALL=$WORK \
+            sh -c ': >"$1"; exec "$2" "$3"' sh "$C/service.on" "$SH" "$f" </dev/null >/dev/null 2>&1 &
+        i=0
+        while [ ! -e "$C/service.on" ] && [ $i -lt 100 ]; do "$UP_SLEEP" 0.05; i=$((i + 1)); done
+    done
+}
+up_unlock() {
+    for d in dd storage; do
+        rmdir "${C:?}/${d:?}/${UP_NOKEY:?}"
+        for f in "$C/closed/$d"/*; do [ ! -e "$f" ] || mv "$f" "$C/$d/"; done
+    done
+    : >"$C/open"
+}
+# what is left running has looked at the locked phone a few times (or 2 s)
+up_looks() {
+    n=$(($(wc -l <"$C/ticks") + 3))
+    i=0
+    while [ "$(wc -l <"$C/ticks")" -lt "$n" ] && [ $i -lt 40 ] && up_left; do "$UP_SLEEP" 0.05; i=$((i + 1)); done
+}
+# from here on what is left running stands still in a pause, until ticks.hold
+# goes: a pause that began after the file was made keeps it (or 2 s)
+up_hold() {
+    : >"$C/ticks.hold"
+    n=$(wc -l <"$C/ticks")
+    i=0
+    while [ "$(wc -l <"$C/ticks")" -le "$n" ] && [ $i -lt 40 ] && up_left; do "$UP_SLEEP" 0.05; i=$((i + 1)); done
+}
+# nothing of uninstall.sh runs any more (at most 15 s)
+up_settled() {
+    i=0
+    while up_left; do
+        [ $i -lt 300 ] || { echo "     still running 15 s after the unlock"; return 1; }
+        "$UP_SLEEP" 0.05
+        i=$((i + 1))
+    done
+}
+
+# The installation, and what the root manager does before and after it: the
+# new module lies in modules_update until the next start, and modules has only
+# its module.prop and a mark
+up_unpack() {
+    mkdir -p "$C/adb/modules_update"
+    rm -rf "${C:?}/adb/modules_update/play-detach"
+    cp -R "$UP_ROOT/module" "$C/adb/modules_update/play-detach"
+    (
+        ROOT=$UP_ROOT TBIN=$UP_BIN
+        install_module
+    )
+}
+up_marked() {
+    mkdir -p "$C/adb/modules/play-detach"
+    cp "$C/adb/modules_update/play-detach/module.prop" "$C/adb/modules/play-detach/module.prop"
+    : >"$C/adb/modules/play-detach/update"
+    rm -f "$C/adb/modules/play-detach/remove"
+}
+up_install() { up_unpack && up_marked; }
+# at the next start the new module is put in place
+up_placed() {
+    rm -rf "${C:?}/adb/modules/play-detach"
+    mv "$C/adb/modules_update/play-detach" "$C/adb/modules/play-detach"
+}
+up_ended() { ! grep -q ABORT "$C/install.log" && grep -q 'Manage apps from' "$C/install.log" && grep -qx 'the installer goes on' "$C/install.log"; }
+# The module goes: its uninstall.sh runs in its folder, the root manager waits
+# for it (here 8 s), then the folder is deleted
+up_remove() {
+    : >"$C/adb/modules/play-detach/remove"
+    (
+        cd "$C/adb/modules/play-detach" || exit 1
+        PATH=$C/bin:$STUBS:$PATH PD_TEST_UNINSTALL=$WORK PD_TERMUX_BIN=$UP_BIN
+        export PATH PD_TEST_UNINSTALL PD_TERMUX_BIN
+        timeout 8 "$SH" "$C/adb/modules/play-detach/uninstall.sh" </dev/null >"$C/un.out" 2>&1
+    )
+    rc=$?
+    rm -rf "${C:?}/adb/modules/play-detach"
+}
+# play-detach typed in Termux, which cannot look into /data/adb itself
+up_use() {
+    "$REAL_CHMOD" 000 "$C/adb"
+    PATH="$C/bin:$STUBS:$PATH" sh "$UP_CMD" "$@" </dev/null >"$C/out" 2>"$C/err"
+    rc=$?
+    "$REAL_CHMOD" 700 "$C/adb"
+}
+up_there() { [ -e "$UP_CMD" ] || [ -L "$UP_CMD" ]; }
+# the command is gone, or goes at its first use: an error status and a line
+# that is not just the one of the shell about the missing file of the module
+up_goes() {
+    i=0
+    while up_there && up_left && [ $i -lt 300 ]; do "$UP_SLEEP" 0.05; i=$((i + 1)); done
+    if up_there; then
+        up_use list
+        [ "$rc" != 0 ] || { echo "     used after the removal: exit 0"; return 1; }
+        cat "$C/out" "$C/err" | grep -vE 'modules/play-detach/play-detach.*(not found|No such file)' | grep -q '[A-Za-z][A-Za-z]* .*[A-Za-z]' ||
+            { echo "     used after the removal: no message but the one of the shell"; return 1; }
+    fi
+    ! up_there || { echo "     the command is still in Termux"; return 1; }
+    [ "$(ls -A "$UP_BIN")" = other ] || { echo "     in Termux: $(ls -A "$UP_BIN" | tr '\n' ' ')"; return 1; }
+}
+# a phone with Termux and the module, installed and started, with two apps
+up_module() {
+    up_phone
+    up_termux
+    up_install
+    up_placed
+    printf '%s\n' "$AB2" >"$PD_DATA_DIR/detach.list"
+}
+
+# --- an update and the automatic backup ---
+
+UP_AUTO=$UP_C/storage/Play-Detach/play-detach-auto.txt
+UP_LINE="- Detached apps saved to Play-Detach/play-detach-auto.txt"
+# up_list <text>: the module is there with this list (printf %b) and an
+# automatic backup of two apps
+up_list() {
+    up_phone
+    up_install
+    up_placed
+    printf '%b' "$1" >"$PD_DATA_DIR/detach.list"
+    { bk_line 2 && printf '\n%s\n' "$AB2"; } >"$UP_AUTO"
+    cp "$UP_AUTO" "$C/before.txt"
+    up_was=$(stat -c %i.%Y "$UP_AUTO")
+    : >"$C/starts"
+}
+# the file is still that one, and nothing says that it was saved
+up_kept() {
+    up_ended || { echo "     the installer did not end well"; return 1; }
+    cmp -s "$C/before.txt" "$UP_AUTO" && [ "$(stat -c %i.%Y "$UP_AUTO")" = "$up_was" ] ||
+        { echo "     the backup now: $(tr '\n' ';' <"$UP_AUTO")"; return 1; }
+    not grep -qF "play-detach-auto.txt" "$C/install.log"
+}
+up_saved() { # up_saved <names>: saved with these, and said once
+    up_ended && [ "$(grep -v '^#' "$UP_AUTO")" = "$1" ] && [ "$(grep -cxF -- "$UP_LINE" "$C/install.log")" = 1 ]
+}
+
+for e in "one empty line=\\n" "three empty lines=\\n\\n\\n" "empty lines with CR line ends=\\r\\n\\r\\n" "only spaces and a tab=  \\t" \
+    "every app commented out=# com.example.a\\n# com.example.b\\n" "a comment without a line end=#com.example.a" \
+    "a comment after spaces and an empty line=  # com.example.a\\n\\n" "only a byte order mark=$mark_" \
+    "a byte order mark before a comment, CR line ends=$mark_# my apps\\r\\n"; do
+    up_list "${e#*=}"
+    up_install
+    check "update with a list that holds ${e%%=*}: the automatic backup stays as it is" up_kept
+done
+up_list '# com.example.a\n'
+rm -f "$UP_AUTO"
+up_install
+check "update with every app commented out and no automatic backup: none without an app is made" all up_ended '[ ! -e "$UP_AUTO" ]'
+
+up_list ''
+up_install
+check "update with an empty list file: the automatic backup stays as it is" up_kept
+up_list ''
+rm -f "$PD_DATA_DIR/detach.list"
+up_install
+check "update without a list file: the automatic backup stays as it is" up_kept
+for e in "one app=com.example.own\\n" "one app without a line end=com.example.own" \
+    "one app between comments and empty lines=# my apps\\n\\n  com.example.own \\n# com.example.a\\n" \
+    "a byte order mark and one app, CR line ends=${mark_}com.example.own\\r\\n"; do
+    up_list "${e#*=}"
+    up_install
+    check "update with a list that holds ${e%%=*}: saved as the automatic backup, with the line on the screen" up_saved com.example.own
+done
+check "update with one app: the backup says how many it holds, mode 664, no staging folder left" \
+    all 'grep -qF ", 1 package(s)" "$UP_AUTO"' '[ "$(stat -c %a "$UP_AUTO")" = 664 ]' \
+    '[ "$(ls -A "$PD_STORAGE/Play-Detach")" = play-detach-auto.txt ]'
+up_list 'com.example.dot.\n'
+up_install
+check "update with only a name with a dot at its end, from an earlier version: saved as the automatic backup" up_saved com.example.dot.
+up_list '# com.example.a\n'
+printf 'com.example.zip\n' >"$C/detach.txt"
+up_install
+rm -f "$C/detach.txt"
+check "update with every app commented out and a detach.txt: the app of that file is saved" up_saved com.example.zip
+
+# The time of an update: no pause, and the command is started at most twice
+up_quick() { [ ! -s "$C/ticks" ] && [ "$(wc -l <"$C/starts")" -le 2 ]; }
+for e in "an app=com.example.own\\n" "no app=# com.example.a\\n"; do
+    up_list "${e#*=}"
+    cp "$C/bin/sleep" "$STUBS/sleep"
+    up_install
+    rm -f "${STUBS:?}/sleep"
+    check "update with ${e%%=*} on the list: no pause, the command is started twice at most" all up_ended up_quick
+done
+# Another command changes the list in the same moment and holds its lock
+up_list 'com.example.own\n'
+mkdir "$PD_DATA_DIR/list.lock"
+up_install
+check "update while another command holds the list: saved all the same, the lock of that command stays" \
+    all 'up_saved com.example.own' '[ -d "$PD_DATA_DIR/list.lock" ]'
+
+for e in "an app=com.example.own\\n" "no app=# com.example.a\\n"; do
+    up_list "${e#*=}"
+    : >"$PD_DATA_DIR/no-auto-backup"
+    up_install
+    check "update with the automatic backup off and ${e%%=*} on the list: the old backup stays, off stays off" \
+        all up_kept '[ -e "$PD_DATA_DIR/no-auto-backup" ]'
+done
+up_list 'com.example.own\n'
+mv "$PD_STORAGE/Play-Detach" "$C/behind"
+ln -s "$C/behind" "$PD_STORAGE/Play-Detach"
+up_install
+check "update with Play-Detach as a link: no backup behind it, none in Download, no line about one" \
+    all up_ended 'cmp -s "$C/before.txt" "$C/behind/play-detach-auto.txt"' '[ -z "$(ls -A "$PD_STORAGE/Download")" ]' \
+    'not grep -qF play-detach-auto.txt "$C/install.log"'
+up_list 'com.example.own\n'
+mv "$PD_STORAGE" "$C/away"
+up_install
+check "update without shared storage: no copy, no line about one, the list stays" \
+    all up_ended '[ ! -e "$PD_STORAGE" ]' 'not grep -qF play-detach-auto.txt "$C/install.log"' 'list_is com.example.own'
+
+# A backup that cannot be made
+up_list 'com.example.own\n'
+rm -f "$UP_AUTO"
+mkdir "$UP_AUTO"
+up_install
+check "update, a folder has the name of the automatic backup: the installer goes on, no line about a backup" \
+    all up_ended '[ -d "$UP_AUTO" ]' '[ -z "$(ls -A "$UP_AUTO")" ]' 'not grep -qF play-detach-auto.txt "$C/install.log"'
+failing up-tr tr
+up_list 'com.example.own\n'
+(
+    PATH=$STUBS/up-tr:$PATH
+    up_install
+)
+check "update while the list cannot be read: the installer goes on, the old backup stays" up_kept
+
+# --- the module is removed ---
+
+up_module
+up_start
+up_remove
+up_booted
+up_looks
+up_unlock
+check "module removed while the phone is locked: after the unlock the command in Termux is gone, or goes at its first use with a message" up_goes
+up_module
+up_start
+up_remove
+up_unlock
+up_booted
+check "module removed, a phone without a screen lock: the command in Termux is gone, or goes at its first use with a message" up_goes
+up_module
+up_start
+up_remove
+up_booted
+up_unlock
+up_settled
+up_install
+up_start
+up_placed
+up_booted
+up_unlock
+up_start
+up_remove
+up_booted
+up_looks
+up_unlock
+check "module removed, installed again and removed again: the command in Termux is gone, or goes at its first use with a message" up_goes
+
+# removed on an unlocked phone (a root manager can remove all modules so)
+up_module
+up_remove
+check "module removed on an unlocked phone: the command in Termux is gone" all up_settled 'not up_there' '[ "$(ls -A "$UP_BIN")" = other ]'
+up_module
+up_first() { # the command as the first version wrote it
+    printf '%s\n' '#!/data/data/com.termux/files/usr/bin/sh' "exec su -c $C/adb/modules/play-detach/play-detach \"\$@\"" >"$UP_CMD"
+}
+up_first
+up_remove
+check "module removed on an unlocked phone, the command in Termux is of the first version: gone too" all up_settled 'not up_there'
+
+# the start of the phone: each pause lasts until uninstall.sh has ended
+up_module
+echo com.example.kept >"$UP_AUTO"
+up_start
+: >"$C/ticks.hold"
+up_remove
+check "module removed while the phone is locked: uninstall.sh ends, it does not wait for the unlock" [ "$rc" -lt 124 ]
+check "module removed while the phone is locked: its data folder is gone at once" [ ! -e "$PD_DATA_DIR" ]
+rm -f "$C/ticks.hold"
+up_booted
+up_unlock
+up_settled
+check "module removed: the backups in Play-Detach stay" sh -c '[ "$(cat "$1")" = com.example.kept ]' sh "$UP_AUTO"
+check "module removed: nothing is left running after the unlock, and nothing in the folders of the root manager" \
+    all up_settled '[ -z "$(find "$C/adb" ! -type d)" ]'
+
+# no Termux, or one without the command
+for e in "without Termux" "with a Termux that never had the command"; do
+    up_module
+    rm -rf "${C:?}/dd/com.termux"
+    [ "$e" = "without Termux" ] || up_termux
+    find "$C/dd" | sort >"$C/dd.before"
+    up_start
+    up_remove
+    up_booted
+    up_looks
+    up_unlock
+    check "module removed on a phone $e: nothing is made there, nothing waits on after the unlock" \
+        all up_settled 'find "$C/dd" | sort | cmp -s - "$C/dd.before"'
+done
+
+# a command of that name that is not ours
+up_foreign() {
+    [ "$(cat "$UP_CMD" 2>/dev/null)" = 'echo my own command' ] && [ "$(stat -c %a "$UP_CMD")" = 700 ]
+}
+up_own_file() {
+    rm -f "$UP_CMD"
+    echo 'echo my own command' >"$UP_CMD"
+    "$REAL_CHMOD" 700 "$UP_CMD"
+}
+up_module
+up_own_file
+up_remove
+up_settled
+check "module removed on an unlocked phone: another command named play-detach stays" up_foreign
+up_module
+up_own_file
+up_start
+up_remove
+up_booted
+up_looks
+up_unlock
+up_settled
+up_use
+check "module removed while the phone is locked: another command named play-detach stays and works" \
+    all up_foreign 'rc_is 0' 'out_is "my own command"'
+up_module
+rm -f "$UP_CMD"
+echo 'echo my own command' >"$C/dd/com.termux/files/mine"
+ln -s ../../mine "$UP_CMD"
+up_start
+up_remove
+up_booted
+up_looks
+up_unlock
+up_settled
+check "module removed while the phone is locked: a link named play-detach to another command stays, and what it points to" \
+    all '[ -L "$UP_CMD" ]' '[ "$(cat "$UP_CMD")" = "echo my own command" ]'
+
+# --- removed and installed again ---
+
+# the command of the new installation is there, before the restart also after
+# it was used (the module is not in place yet, so it cannot work)
+up_new_stays() {
+    up_there || { echo "     the command is gone"; return 1; }
+    up_use list
+    up_there || { echo "     the command is gone after its use before the restart"; return 1; }
+    grep -qF modules/play-detach/play-detach "$UP_CMD"
+}
+up_new_data() { # the data folder of the new installation, with its list
+    printf 'com.example.new\n' >"$PD_DATA_DIR/detach.list"
+}
+# after the restart it works
+up_new_works() {
+    up_start
+    up_placed
+    up_booted
+    up_unlock
+    up_settled || return 1
+    up_new_data
+    up_use list
+    rc_is 0 && out_is com.example.new && up_there
+}
+up_phone
+up_termux
+up_install
+check "module installed, not restarted yet: a command used too early stays in Termux" up_new_stays
+check "module installed and restarted: the command in Termux works" up_new_works
+
+up_module
+up_start
+up_remove
+up_booted
+up_looks
+up_install
+up_new_data
+up_unlock
+up_settled
+check "module removed and installed again before the unlock: the command in Termux stays" up_new_stays
+check "module removed and installed again before the unlock: the new list stays" list_is com.example.new
+check "module removed and installed again before the unlock: the command works after the restart" up_new_works
+
+# the storage opens and the module is installed again between two looks of
+# whatever uninstall.sh left running
+up_module
+up_start
+up_remove
+up_booted
+up_looks
+up_hold
+up_unlock
+up_install
+up_new_data
+rm -f "$C/ticks.hold"
+up_settled
+check "module installed again in the moment of the unlock: the command in Termux and the new list stay" \
+    all up_new_stays 'list_is com.example.new'
+check "module installed again in the moment of the unlock: the command works after the restart" up_new_works
+
+# the same while the root manager has the new module only in modules_update
+up_module
+up_start
+up_remove
+up_booted
+up_looks
+up_hold
+up_unlock
+up_unpack
+rm -f "$C/ticks.hold"
+up_settled
+up_marked
+check "module installed again in the moment of the unlock, the root manager not done with it: the command in Termux stays" up_new_stays
+
+# --- the command in Termux while the module is there ---
+
+# up_answers <status>: the module's command prints its arguments, one a line,
+# an error, and ends with that status
+up_answers() {
+    printf '#!/bin/sh\nfor a in "$@"; do printf "[%%s]\\n" "$a"; done\necho "Error: a test" >&2\nexit %s\n' "$1" \
+        >"$C/adb/modules/play-detach/play-detach"
+    "$REAL_CHMOD" 755 "$C/adb/modules/play-detach/play-detach"
+}
+up_passes() {
+    for up_s in 0 1 2 13 126 127 255; do
+        up_answers "$up_s"
+        up_use backup "$@"
+        rc_is "$up_s" && err_has "Error: a test" && [ "$(sed -n 1p "$C/out")" = "[backup]" ] &&
+            [ "$(wc -l <"$C/out")" = $(($# + 1)) ] && up_there || { echo "     status $up_s: exit $rc"; return 1; }
+    done
+}
+up_module
+check "Termux command: its caller sees the exit status, the output and the error of the module's command, whatever they are" \
+    up_passes "/sdcard/My list.txt" "it's" '$HOME;*' ''
+up_module
+for e in "refused=13" "none=1"; do
+    echo "${e%%=*}" >"$C/su.no"
+    up_use list
+    check "Termux command, su ${e%%=*}: its message and its status, the command stays" \
+        all "rc_is ${e#*=}" 'cat "$C/out" "$C/err" | grep -q -e "^Permission denied" -e "^No su program found"' up_there
+done
+rm -f "$C/su.no"
+up_use list
+check "Termux command after a refused su: works again" all 'rc_is 0' 'out_is "$AB2"' up_there
+
+# the command as the first version wrote it, with the module of now
+up_first
+up_use add com.example.c com.example.d
+check "Termux command of the first version: its arguments arrive, the apps are on the list" all 'rc_is 0' 'list_is "$AB2
+com.example.c
+com.example.d"'
+up_use import
+check "Termux command of the first version: exit status and error arrive" all 'rc_is 1' 'err_has "Error: use: import <file>"' up_there
+
+up_kill
+"$REAL_CHMOD" 700 "$C/adb"
+rm -rf "${UP_ROOT:?}"
