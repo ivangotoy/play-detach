@@ -808,6 +808,73 @@ async function main() {
   check("Add to list with an empty file: the error is shown, the list and its marks stay",
     rf.said.length === 1 && rf.said[0].startsWith("error:Error: no packages in ") && rf.marked === kept && rf.list === kept);
 
+  // The status line after a reboot, from the output of the real play-detach
+  // (root, pidof and the log are stand-ins): a report from before the boot is
+  // not "Active", the list waits for the Play Store; a report of this boot is,
+  // also with a clock corrected by a few seconds since
+  const aw = path.join(work, "after-boot");
+  for (const d of ["bin", "data", "storage", "noproc"]) fs.mkdirSync(path.join(aw, d), { recursive: true });
+  const awBin = { id: 'echo "${AW_UID:-0}"', pidof: '[ -n "$AW_PID" ] && echo "$AW_PID"', logcat: '[ -z "$AW_LOG" ] || echo "$AW_LOG"', magisk: "exit 1" };
+  for (const [c, text] of Object.entries(awBin)) fs.writeFileSync(path.join(aw, "bin", c), `#!/bin/sh\n${text}\n`, { mode: 0o755 });
+  const awFile = (n) => path.join(aw, "data", n);
+  // one status read of a page: rep = the last report in seconds after the
+  // boot (null: none), its step (null: no saved self-check), env, the detached
+  // apps the page knows, and the store file; the list is a minute older
+  const awPage = () => {
+    const env = { ...process.env, PATH: `${aw}/bin:${process.env.PATH}`, PD_BB: "1", PD_DATA_DIR: `${aw}/data`,
+      PD_STORAGE: `${aw}/storage`, PD_PROC: `${aw}/noproc`, PD_FS_ROOT: aw };
+    const now = {};
+    const read = new Function("exec", "CLI", "updateCounts", stateBody)(
+      async (cmd) => {
+        const r = cp.spawnSync("sh", ["-c", cmd], { cwd: work, encoding: "utf8", env: { ...env, ...now.env } });
+        return { errno: r.status, stdout: r.stdout || "", stderr: r.stderr || "" };
+      }, `${sq(process.env.SH || "sh")} ${sq(path.join(root, "module/play-detach"))}`, () => now.count);
+    return async (rep, { step = "ok", env: e = {}, count = 1, store = "" } = {}) => {
+      const boot = Math.floor(Date.now() / 1000) - Math.floor(Number(fs.readFileSync("/proc/uptime", "utf8").split(" ")[0]));
+      const at = rep === null ? 0 : boot + rep;
+      for (const n of ["status", "hook", "store"]) fs.rmSync(awFile(n), { force: true });
+      fs.writeFileSync(awFile("detach.list"), "com.example.app\n");
+      fs.utimesSync(awFile("detach.list"), (at || boot) - 60, (at || boot) - 60);
+      if (at) fs.writeFileSync(awFile("status"), `loaded=${at} packages=1\n`);
+      if (at && step) fs.writeFileSync(awFile("hook"), `hook=${step} api=36 at=${at}\n`);
+      if (store) fs.writeFileSync(awFile("store"), store);
+      Object.assign(now, { env: e, count });
+      return { s: await read(), at };
+    };
+  };
+  const awRead = (...a) => awPage()(...a);
+  check("status after a reboot, the last report is an hour older than the boot = pending", is(await awRead(-3600), "warn", "pending"));
+  check("status after a reboot, the last report is two minutes older than the boot = pending", is(await awRead(-120), "warn", "pending"));
+  check("status after a reboot, the last report has no saved self-check = pending", is(await awRead(-3600, { step: null }), "warn", "pending"));
+  for (const [n, s] of [["3 s before the boot by a clock corrected since", -3], ["in the second of the boot", 0], ["3 s after the boot", 3]]) {
+    check(`status, a report ${n} = ok`, is(await awRead(s), "ok", "ok"));
+  }
+  r = await awRead(-3600);
+  check("status after a reboot, before the Play Store reports: the time and the self-check of the last report stay",
+    r.s.loaded === r.at && r.s.hook === "ok" && r.s.api === 36 && r.s.detached === 1);
+  for (const step of ["plt", "reverted"]) {
+    check(`status after a reboot, step ${step} of the last start = error`, is(await awRead(-3600, { step }), "error", "fail"));
+  }
+  check("status after a reboot, the Play Store runs without the module = error",
+    is(await awRead(-3600, { env: { AW_PID: String(process.pid) } }), "error", "notloaded"));
+  check("status after a reboot, the Play Store was updated since = warn",
+    is(await awRead(-3600, { store: `code=84021 name=44.1 changed=${now}\n` }), "warn", "store"));
+  check("status after a reboot, no detached app = idle", is(await awRead(-3600, { count: 0 }), "idle", "none"));
+  check("status, no report saved but active in the log = ok",
+    is(await awRead(null, { env: { AW_LOG: `${now}.1 root 1 1 I PlayDetach: active in Play Store, 1 package(s) detached, API 36` } }), "ok", "ok"));
+  {
+    // one page that stays open
+    const page = awPage();
+    const { at } = await page(-3600);
+    r = await page(-3600, { env: { AW_UID: "2000" } });
+    check("status after a reboot, then a status that cannot be read = error, the values of the last read stay",
+      is(r, "error", "log") && r.s.logError.startsWith("Error: root is required") && r.s.loaded === at);
+    r = await page(3);
+    check("status after a reboot, once the Play Store reported = ok", is(r, "ok", "ok"));
+    r = await page(3, { env: { AW_UID: "2000" } });
+    check("status, a report of this boot, then a status that cannot be read = error, not ok", is(r, "error", "log"));
+  }
+
   await pageRows();
 }
 
@@ -1979,73 +2046,6 @@ async function pageRows() {
     await p.wait(1000);
     return alike(["seen", seen, "off,off,on; 2 selected; example; gamma alpha beta delta; 0"], ["on the list", phone.listed(), listed(ALPHA, BETA, GAMMA)]);
   });
-
-  // The status line after a reboot, from the output of the real play-detach
-  // (root, pidof and the log are stand-ins): a report from before the boot is
-  // not "Active", the list waits for the Play Store; a report of this boot is,
-  // also with a clock corrected by a few seconds since
-  const aw = path.join(work, "after-boot");
-  for (const d of ["bin", "data", "storage", "noproc"]) fs.mkdirSync(path.join(aw, d), { recursive: true });
-  const awBin = { id: 'echo "${AW_UID:-0}"', pidof: '[ -n "$AW_PID" ] && echo "$AW_PID"', logcat: '[ -z "$AW_LOG" ] || echo "$AW_LOG"', magisk: "exit 1" };
-  for (const [c, text] of Object.entries(awBin)) fs.writeFileSync(path.join(aw, "bin", c), `#!/bin/sh\n${text}\n`, { mode: 0o755 });
-  const awFile = (n) => path.join(aw, "data", n);
-  // one status read of a page: rep = the last report in seconds after the
-  // boot (null: none), its step (null: no saved self-check), env, the detached
-  // apps the page knows, and the store file; the list is a minute older
-  const awPage = () => {
-    const env = { ...process.env, PATH: `${aw}/bin:${process.env.PATH}`, PD_BB: "1", PD_DATA_DIR: `${aw}/data`,
-      PD_STORAGE: `${aw}/storage`, PD_PROC: `${aw}/noproc`, PD_FS_ROOT: aw };
-    const now = {};
-    const read = new Function("exec", "CLI", "updateCounts", stateBody)(
-      async (cmd) => {
-        const r = cp.spawnSync("sh", ["-c", cmd], { cwd: work, encoding: "utf8", env: { ...env, ...now.env } });
-        return { errno: r.status, stdout: r.stdout || "", stderr: r.stderr || "" };
-      }, `${sq(process.env.SH || "sh")} ${sq(path.join(root, "module/play-detach"))}`, () => now.count);
-    return async (rep, { step = "ok", env: e = {}, count = 1, store = "" } = {}) => {
-      const boot = Math.floor(Date.now() / 1000) - Math.floor(Number(fs.readFileSync("/proc/uptime", "utf8").split(" ")[0]));
-      const at = rep === null ? 0 : boot + rep;
-      for (const n of ["status", "hook", "store"]) fs.rmSync(awFile(n), { force: true });
-      fs.writeFileSync(awFile("detach.list"), "com.example.app\n");
-      fs.utimesSync(awFile("detach.list"), (at || boot) - 60, (at || boot) - 60);
-      if (at) fs.writeFileSync(awFile("status"), `loaded=${at} packages=1\n`);
-      if (at && step) fs.writeFileSync(awFile("hook"), `hook=${step} api=36 at=${at}\n`);
-      if (store) fs.writeFileSync(awFile("store"), store);
-      Object.assign(now, { env: e, count });
-      return { s: await read(), at };
-    };
-  };
-  const awRead = (...a) => awPage()(...a);
-  check("status after a reboot, the last report is an hour older than the boot = pending", is(await awRead(-3600), "warn", "pending"));
-  check("status after a reboot, the last report is two minutes older than the boot = pending", is(await awRead(-120), "warn", "pending"));
-  check("status after a reboot, the last report has no saved self-check = pending", is(await awRead(-3600, { step: null }), "warn", "pending"));
-  for (const [n, s] of [["3 s before the boot by a clock corrected since", -3], ["in the second of the boot", 0], ["3 s after the boot", 3]]) {
-    check(`status, a report ${n} = ok`, is(await awRead(s), "ok", "ok"));
-  }
-  r = await awRead(-3600);
-  check("status after a reboot, before the Play Store reports: the time and the self-check of the last report stay",
-    r.s.loaded === r.at && r.s.hook === "ok" && r.s.api === 36 && r.s.detached === 1);
-  for (const step of ["plt", "reverted"]) {
-    check(`status after a reboot, step ${step} of the last start = error`, is(await awRead(-3600, { step }), "error", "fail"));
-  }
-  check("status after a reboot, the Play Store runs without the module = error",
-    is(await awRead(-3600, { env: { AW_PID: String(process.pid) } }), "error", "notloaded"));
-  check("status after a reboot, the Play Store was updated since = warn",
-    is(await awRead(-3600, { store: `code=84021 name=44.1 changed=${now}\n` }), "warn", "store"));
-  check("status after a reboot, no detached app = idle", is(await awRead(-3600, { count: 0 }), "idle", "none"));
-  check("status, no report saved but active in the log = ok",
-    is(await awRead(null, { env: { AW_LOG: `${now}.1 root 1 1 I PlayDetach: active in Play Store, 1 package(s) detached, API 36` } }), "ok", "ok"));
-  {
-    // one page that stays open
-    const page = awPage();
-    const { at } = await page(-3600);
-    r = await page(-3600, { env: { AW_UID: "2000" } });
-    check("status after a reboot, then a status that cannot be read = error, the values of the last read stay",
-      is(r, "error", "log") && r.s.logError.startsWith("Error: root is required") && r.s.loaded === at);
-    r = await page(3);
-    check("status after a reboot, once the Play Store reported = ok", is(r, "ok", "ok"));
-    r = await page(3, { env: { AW_UID: "2000" } });
-    check("status, a report of this boot, then a status that cannot be read = error, not ok", is(r, "error", "log"));
-  }
 }
 
 main().then(
