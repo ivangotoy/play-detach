@@ -1917,6 +1917,22 @@ async function pageRows() {
     return alike(["switches", states(p), "off,on,off"]);
   });
 
+  await pageRow("page: restore of a backup with the apps of the list, the list cannot be read right after it: the switches are right once it can", async () => {
+    const p = await openPage({ list: [ALPHA] });
+    phone.cli("backup");
+    await p.wait(7000);
+    p.tap("restore");
+    await p.wait(1000);
+    p.$("picker-list").children.find((b) => b.textContent.includes("play-detach-backup.txt")).click();
+    const works = p.answer(/play-detach list/, answerOf(1, "", "Error: cannot read /data/adb/play-detach/detach.list\n"));
+    const m = p.mark();
+    p.tap("confirm-yes");
+    await p.wait(1000);
+    works();
+    await p.wait(7000);
+    return alike(["restored", p.since(m).filter((c) => c.startsWith("play-detach restore ")).length, 1], ["switches", states(p), "on,off,off"], ["Detached", p.count("n-detached"), 1], ["on the list", phone.listed(), ALPHA]);
+  });
+
   // --- what stays: the look at the status every few seconds -----------------------
   await pageRow("page: nothing changes: each look reads only the status, no row is drawn again", async () => {
     const p = await openPage({ list: [ALPHA, GONE] });

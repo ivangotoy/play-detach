@@ -3502,6 +3502,12 @@ sd_do_log() {
         [ "$(sed 's/^[0-9]* //' "$D/data/auto.log")" = com.example.other ]
 }
 sd_case log "an automatically detached app removed from an SD card: it leaves the log, the others stay"
+sd_do_logaway() {
+    sd_on && sd_install card new && sd_install inside other && sd_scan && sd_is new other && cp "$D/data/auto.log" "$D/log" &&
+        sd_out && sd_scan && cmp -s "$D/data/auto.log" "$D/log" && sd_in && sd_scan && cmp -s "$D/data/auto.log" "$D/log" &&
+        sd_out && sd_remove new && sd_scan && [ "$(sed 's/^[0-9]* //' "$D/data/auto.log")" = com.example.other ]
+}
+sd_case logaway "an automatically detached app on an SD card that is away: it stays in the log, and leaves it when it is removed"
 sd_do_ended() {
     sd_on && sd_out && : >"$D/hold.wait" || return 1
     (
