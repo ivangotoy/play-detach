@@ -6751,3 +6751,78 @@ EOF2
 else
     skipped "native start (no c++)"
 fi
+
+# ---------------------------------------------------------------------------
+# play-detach backup with an empty list (what stays as it is): the command saves
+# the list it is told to save, also an empty one and over another file, and says so.
+# Only the automatic backup is never replaced by an empty list, and a list that
+# cannot be read is not an empty one. The WebUI's rows are in tests/webui.js.
+# ---------------------------------------------------------------------------
+
+# bk_saved <file> <number of apps> <names>: exit 0, only the line that tells it, and
+# the file has a first line with that number and then the names, nothing else
+bk_saved() {
+    rc_is 0 && out_is "Saved $2 package(s) to $1" && [ ! -s "$C/err" ] &&
+        sed -n 1p "$1" | grep -q "^# Play Detach backup, .*, $2 package(s)\$" && [ "$(sed 1d "$1")" = "$3" ]
+}
+bk_old='# Play Detach backup, 2001-02-03 04:05, 2 package(s)
+com.example.old
+com.example.older'
+for bk_how in "cleared" "never made" "only comments and empty lines"; do
+    fresh
+    bk_f="$PD_STORAGE/Download/My list.txt"
+    case "$bk_how" in
+        cleared)
+            pd add com.example.app
+            pd clear
+            ;;
+        only*) printf '# com.example.app\r\n\n  \n' >"$PD_DATA_DIR/detach.list" ;;
+    esac
+    pd backup "$bk_f"
+    rc=$?
+    check "backup, empty list ($bk_how), a new file: saved with 0 packages, exit 0" bk_saved "$bk_f" 0 ""
+    printf '%s\n' "$bk_old" >"$bk_f"
+    pd backup "$bk_f"
+    rc=$?
+    check "backup, empty list ($bk_how), over a file: saved with 0 packages, exit 0" bk_saved "$bk_f" 0 ""
+done
+bk_f=$PD_STORAGE/Play-Detach/play-detach-backup.txt
+pd backup
+rc=$?
+check "backup without a file, empty list: the default backup is saved with 0 packages, exit 0" bk_saved "$bk_f" 0 ""
+pd add com.example.one
+pd backup
+rc=$?
+check "backup without a file, one app: replaces the one with 0 packages, exit 0" bk_saved "$bk_f" 1 com.example.one
+pd add com.example.two
+pd backup
+rc=$?
+check "backup without a file, two apps: replaces the one with 1 package, exit 0" bk_saved "$bk_f" 2 "com.example.one
+com.example.two"
+
+# the automatic backup, by each command that leaves an empty list or finds one
+fresh
+bk_a=$PD_STORAGE/Play-Detach/play-detach-auto.txt
+bk_kept() { rc_is 0 && [ "$(cat "$bk_a")" = "$bk_old" ] && [ ! -s "$C/err" ]; }
+for bk_how in clear set "remove com.example.app" "autobackup on"; do
+    printf 'com.example.app\n' >"$PD_DATA_DIR/detach.list"
+    [ "$bk_how" != "autobackup on" ] || : >"$PD_DATA_DIR/detach.list"
+    printf '%s\n' "$bk_old" >"$bk_a"
+    # shellcheck disable=SC2086 # a command and its argument
+    pd $bk_how
+    rc=$?
+    check "$bk_how, the list is empty then: the automatic backup stays" all bk_kept '[ -z "$(cat "$PD_DATA_DIR/detach.list")" ]'
+done
+
+# a list that cannot be read (tr fails) is not an empty one
+printf 'com.example.app\n' >"$PD_DATA_DIR/detach.list"
+bk_f=$PD_STORAGE/Download/b.txt
+printf '%s\n' "$bk_old" >"$bk_f"
+for bk_to in "$bk_f" "$PD_STORAGE/Download/new.txt"; do
+    PATH="$STUBS/fail-tr:$PATH" pd backup "$bk_to"
+    rc=$?
+    case "$bk_to" in */b.txt) bk_how="over a file: it stays" ;; *) bk_how="a new file: none is made" ;; esac
+    check "backup, the list cannot be read, $bk_how, exit 1, only an error" \
+        all 'rc_is 1' '[ ! -s "$C/out" ]' 'err_has "Error: cannot read $PD_DATA_DIR/detach.list"' \
+        '[ "$(cat "$bk_f")" = "$bk_old" ]' '[ "$(ls -A "$PD_STORAGE/Download")" = b.txt ]'
+done

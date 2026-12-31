@@ -3659,6 +3659,306 @@ async function pageRows() {
     await p.wait(8000);
     return alike(["at first", first, AH_OK], ["later", p.$("status").dataset.state, "ok"]);
   });
+
+  // --- the list becomes empty while the save window is open -------------------------
+  // The page offers no backup of an empty list: Back up is off then. The same holds
+  // for a window that was opened before: Save here changes no file and the page says
+  // that nothing is on the list. Every command is run by the real play-detach on real
+  // files. What the page says is looked for in its message and in what is new in the
+  // open windows, in any words that tell it.
+  const TELLS = {
+    en: (x) => /\bempty\b|\bnothing\b|\bno (detached )?apps?\b/i.test(x),
+    ru: (x) => /пуст|ничего|нечего|(^|[^а-яё])(нет|ни одного)([^а-яё]|$)/i.test(x),
+    zh: (x) => /空|没有|尚未|暂无|无应用/.test(x),
+  };
+  const oldBackup = (...names) => `# Play Detach backup, 2001-02-03 04:05, ${names.length} package(s)\n${names.map((n) => `${n}\n`).join("")}`;
+  const KEPT = oldBackup(DELTA, GAMMA);
+  // the texts a person sees in the open windows
+  const windowTexts = (p) => {
+    const seen = (n) => (n.hidden ? [] : n.childNodes.flatMap((c) => (c instanceof PageElement ? seen(c) : [c.textContent.trim()])));
+    return ["picker", "confirm"].flatMap((id) => seen(p.$(id))).filter(Boolean);
+  };
+  // the files of the storage folder with what is in them, the folders as they are
+  const allFiles = () => {
+    const all = {};
+    const walk = (dir) => fs.readdirSync(path.join(phone.dir, "storage", dir), { withFileTypes: true }).forEach((e) => {
+      const name = path.join(dir, e.name);
+      if (e.isDirectory()) walk(name);
+      else all[name] = fs.readFileSync(path.join(phone.dir, "storage", name), "utf8");
+    });
+    walk("");
+    return JSON.stringify(Object.entries(all).sort());
+  };
+  // The save window with this name typed; files: name -> text. p.told: what the page
+  // said since p.listen(), each text once
+  const savePage = async (files, name, o = {}) => {
+    const told = new Set();
+    let before = null;
+    const p = await withFiles([], { ...o, each: (q) => {
+      if (!before) return;
+      if (q.toast()) told.add(q.toast());
+      windowTexts(q).filter((x) => !before.has(x)).forEach((x) => told.add(x));
+    } });
+    for (const [f, text] of Object.entries(files)) fs.writeFileSync(stored(f), text);
+    // what only reads the module's folder is answered as in the other rows: once for the same files
+    const works = p.answers[0].give;
+    p.answers[0].give = (cmd) => (/play-detach (status|list|autolog|version)$/.test(cmd) && !p.fails ? phone.run(cmd) : works(cmd));
+    Object.assign(p, {
+      told: () => [...told].join(" | "),
+      listen: () => { told.clear(); before = new Set([...windowTexts(p), p.toast()]); },
+      // a person can tap only what is there
+      save: async () => { if (!p.$("picker").hidden) p.tap("picker-ok"); await p.wait(1000); },
+      openSave: async (n) => { p.tap("backup"); await p.wait(1000); if (n) await p.type(n); },
+    });
+    await p.openSave(name);
+    p.listen();
+    return p;
+  };
+  const tells = (p, lang = "en") => (TELLS[lang](p.told()) ? "nothing is on the list" : p.told() || "no message");
+  const refusal = (p, files, lang) => [["the files", allFiles(), files], ["the page says", tells(p, lang), "nothing is on the list"]];
+
+  for (const [lang, which] of [["en", "English"], ["ru", "Russian"], ["zh", "Chinese"]]) {
+    await pageRow(`page: Save backup, the list was cleared from a terminal while the window is open: the backup stays, the page says in ${which} that nothing is on the list`, async () => {
+      const p = await savePage({ "Phone.txt": KEPT }, "Phone.txt", { lang });
+      const files = allFiles();
+      phone.cli("clear");
+      await p.save();
+      return alike(...refusal(p, files, lang));
+    });
+  }
+  await pageRow("page: Save backup, the list was cleared from a terminal and the page has seen it: the backup stays, the page says that nothing is on the list", async () => {
+    const p = await savePage({ "Phone.txt": KEPT }, "Phone.txt");
+    const files = allFiles();
+    phone.cli("clear");
+    await p.wait(4000);
+    await p.save();
+    return alike(["Detached", p.count("n-detached"), 0], ...refusal(p, files));
+  });
+  await pageRow("page: Save backup, a manager without the package calls, the list was cleared from a terminal: the backup stays, the page says that nothing is on the list", async () => {
+    const p = await savePage({ "Phone.txt": KEPT }, "Phone.txt", { api: false });
+    const files = allFiles();
+    phone.cli("clear");
+    await p.save();
+    return alike(...refusal(p, files));
+  });
+  for (const [what, change] of [
+    ["its last app was taken off from a terminal", () => { phone.cli(`remove ${ALPHA}`); phone.cli(`remove ${BETA}`); }],
+    ["only comments and empty lines are left in it", () => phone.put("detach.list", `# ${ALPHA}\n\n  \r\n#${BETA}\n`)],
+    ["its file is gone", () => phone.drop("detach.list")],
+  ]) {
+    await pageRow(`page: Save backup, the list became empty, ${what}: the backup stays, the page says that nothing is on the list`, async () => {
+      const p = await savePage({ "Phone.txt": KEPT }, "Phone.txt");
+      const files = allFiles();
+      change();
+      await p.save();
+      return alike(...refusal(p, files));
+    });
+  }
+  await pageRow("page: Save backup, the list was cleared, the answers to the page's looks come late: the backup stays, the page says that nothing is on the list", async () => {
+    const p = await savePage({ "Phone.txt": KEPT }, "Phone.txt");
+    const files = allFiles();
+    const late = p.hold(/play-detach (status|list)\b/);
+    await p.wait(3500); // a look is on its way
+    phone.cli("clear");
+    await p.save();
+    late.open();
+    await p.wait(1000);
+    return alike(["looks that were late", late.waiting.length, 0], ...refusal(p, files));
+  });
+  await pageRow("page: Save backup, the list was cleared: backups of every kind and name stay, with an app on the list again each can be replaced", async () => {
+    const kinds = { "My list, it's $HOME.txt": KEPT, "Телефон.txt": `${GAMMA}\r\n${DELTA}\r\n`, "play-detach-auto.txt": oldBackup(ALPHA), "one.TXT": GAMMA };
+    const p = await savePage(kinds, "one.TXT");
+    const bad = [];
+    for (const name of Object.keys(kinds)) {
+      await p.type(name);
+      p.listen();
+      const files = allFiles();
+      phone.cli("clear");
+      await p.save();
+      const r = alike(...refusal(p, files));
+      if (r !== true) bad.push(`${name}: ${r}`);
+      if (!p.$("picker").hidden) p.tap("picker-cancel");
+      phone.cli(`set ${ALPHA}`);
+      await p.wait(4000);
+      await p.openSave(name);
+      p.listen();
+      await p.save();
+      const again = alike(["with one app", inFile(name), ALPHA], ["the message", p.toast(), `Saved 1 app to Internal storage/Play-Detach/${name}`]);
+      if (again !== true) bad.push(`${name}: ${again}`);
+      await p.openSave();
+    }
+    return bad.length === 0 || bad.join("; ");
+  });
+  await pageRow("page: Save backup in another folder, the list was cleared: the backup there and the one of the same name in the first folder stay", async () => {
+    const p = await savePage({ "Phone.txt": KEPT, "Play-Detach/Old/Phone.txt": oldBackup(ALPHA) }, "Phone.txt");
+    await p.go("Old");
+    p.listen();
+    const files = allFiles();
+    phone.cli("clear");
+    await p.save();
+    return alike(...refusal(p, files));
+  });
+  await pageRow("page: Save backup, a backup got the typed name after the folder was read, then the list was cleared: it stays, the page says that nothing is on the list", async () => {
+    const p = await savePage({}, "Phone.txt");
+    fs.writeFileSync(stored("Phone.txt"), KEPT);
+    const files = allFiles();
+    phone.cli("clear");
+    await p.save();
+    return alike(...refusal(p, files));
+  });
+  for (const [when, ms] of [["", 0], [" and the page has seen it", 4000]]) {
+    await pageRow(`page: Save backup under a new name, the list was cleared from a terminal${when}: as with Back up, no backup of an empty list is made, the page says that nothing is on the list`, async () => {
+      const p = await savePage({ "Phone.txt": KEPT }, "Tablet.txt");
+      const files = allFiles();
+      phone.cli("clear");
+      await p.wait(ms);
+      await p.save();
+      return alike(...refusal(p, files));
+    });
+  }
+
+  // --- what stays: saving with apps on the list, errors, the other parts of the window ---
+  const failed = (p) => [p.$("toast").classList.contains("error") && p.toast() !== "", /Saved/.test(p.told()), TELLS.en(p.told())].join();
+  await pageRow("page: Save backup, the list went down to one app from a terminal: it is saved over the backup, after the warning, and under a new name", async () => {
+    const seen = [];
+    for (const name of ["Phone.txt", "Tablet.txt"]) {
+      const p = await savePage({ "Phone.txt": KEPT }, name);
+      const warned = p.warning();
+      phone.cli(`remove ${BETA}`);
+      await p.wait(4000);
+      await p.save();
+      seen.push([warned, p.toast(), inFile(name)].join());
+    }
+    return alike(["over a backup", seen[0], `replaced,Saved 1 app to Internal storage/Play-Detach/Phone.txt,${ALPHA}`],
+      ["a new name", seen[1], `none,Saved 1 app to Internal storage/Play-Detach/Tablet.txt,${ALPHA}`]);
+  });
+  await pageRow("page: Save backup, the list was cleared and filled again while the window is open: the list of now is saved", async () => {
+    const seen = [];
+    for (const looked of [0, 4000]) {
+      const p = await savePage({ "Phone.txt": KEPT }, "Phone.txt");
+      phone.cli("clear");
+      await p.wait(looked);
+      phone.cli(`set ${ALPHA} ${BETA} ${DELTA}`);
+      await p.wait(4000);
+      await p.save();
+      seen.push([p.toast(), inFile("Phone.txt")].join());
+    }
+    const want = `Saved 3 apps to Internal storage/Play-Detach/Phone.txt,${listed(ALPHA, BETA, DELTA)}`;
+    return alike(["before a look", seen[0], want], ["after a look", seen[1], want]);
+  });
+  await pageRow("page: Save backup, the list was filled again a moment ago, the page has not seen it: its apps are saved", async () => {
+    const p = await savePage({ "Phone.txt": KEPT }, "Phone.txt");
+    phone.cli("clear");
+    phone.cli(`set ${DELTA}`);
+    await p.save();
+    return alike(["in the file", inFile("Phone.txt"), DELTA], ["saved", /^Saved \d+ apps? to /.test(p.toast()), true]);
+  });
+  await pageRow("page: Save backup, the list is cleared in the moment after Save here: the backup holds the old apps or those of the list, never none", async () => {
+    const p = await savePage({ "Phone.txt": KEPT }, "Phone.txt");
+    const works = p.answers[0].give;
+    let first = true;
+    p.answers[0].give = (cmd) => {
+      const r = works(cmd);
+      if (first) phone.cli("clear");
+      first = false;
+      return r;
+    };
+    await p.save();
+    const kept = fs.readFileSync(stored("Phone.txt"), "utf8") === KEPT;
+    return alike(["a command was sent", first, false], ["in the file", kept || inFile("Phone.txt"), kept || listed(ALPHA, BETA)],
+      ["the message", kept ? tells(p) : p.toast(), kept ? "nothing is on the list" : "Saved 2 apps to Internal storage/Play-Detach/Phone.txt"]);
+  });
+  // as for the play-detach rows of a list that cannot be read: tr fails
+  for (const [when, ms] of [["", 0], [", also at the page's looks", 4000]]) {
+    await pageRow(`page: Save backup, the list cannot be read${when}: the error is shown, not that nothing is on the list, no file is changed`, async () => {
+      const p = await savePage({ "Phone.txt": KEPT }, "Phone.txt");
+      const files = allFiles(), tr = path.join(phone.dir, "bin/tr");
+      fs.writeFileSync(tr, "#!/bin/sh\nexit 1\n", { mode: 0o755 });
+      try {
+        p.fails = true; // no answer from before
+        await p.wait(ms);
+        p.listen();
+        await p.save();
+      } finally {
+        fs.rmSync(tr);
+      }
+      return alike(["an error, saved, nothing on the list", failed(p), "true,false,false"], ["the files", allFiles(), files]);
+    });
+  }
+  await pageRow("page: Save backup, the file cannot be written or the command is ended: the error is shown, no file is changed, the next try saves", async () => {
+    const p = await savePage({ "Phone.txt": KEPT }, "Phone.txt");
+    const files = allFiles(), seen = [];
+    phone.put("disk-full", "");
+    await p.save();
+    seen.push([failed(p), allFiles() === files].join());
+    phone.drop("disk-full");
+    await p.openSave("Phone.txt");
+    p.listen();
+    const works = p.answers[0].give;
+    p.answers[0].give = (cmd) => (/\bbackup\b/.test(cmd) ? { errno: 137, stdout: "", stderr: "" } : works(cmd));
+    await p.save();
+    p.answers[0].give = works;
+    seen.push([failed(p), allFiles() === files].join());
+    await p.openSave("Phone.txt");
+    await p.save();
+    return alike(["not written", seen[0], "true,false,false,true"], ["ended", seen[1], "true,false,false,true"], ["the next try", [p.toast(), inFile("Phone.txt")].join(), `Saved 2 apps to Internal storage/Play-Detach/Phone.txt,${listed(ALPHA, BETA)}`]);
+  });
+  await pageRow("page: opened with an empty list, and after Re-attach all: Back up is off and opens no window, with an app on the list it is on", async () => {
+    const state = (p) => { p.tap("backup"); const r = [p.$("backup").disabled, p.$("picker").hidden].join(); p.$("picker").hidden = true; return r; };
+    const p = await withFiles(["Phone.txt"], { list: [] });
+    const seen = [state(p)];
+    phone.cli(`set ${ALPHA}`);
+    await p.wait(4000);
+    seen.push(state(p));
+    p.tap("reattach-all");
+    p.tap("confirm-yes");
+    await p.wait(1000);
+    seen.push(state(p));
+    return alike(["Back up is off, no window", seen.join(" "), "true,true false,false true,true"], ["the backup", inFile("Phone.txt"), GAMMA]);
+  });
+  await pageRow("page: the save window with a list that was cleared: the automatic backup is switched off and on, its file stays", async () => {
+    const p = await savePage({ "play-detach-auto.txt": KEPT }, "Phone.txt", { files: { "no-auto-backup": "" } });
+    const files = allFiles(), seen = [];
+    phone.cli("clear");
+    await p.wait(4000);
+    for (let i = 0; i < 2; i++) {
+      p.tap("auto-switch");
+      await p.wait(500);
+      seen.push([p.toast(), p.$("auto-switch").checked, p.$("set-backup").checked, "data/no-auto-backup" in phone.files].join());
+    }
+    return alike(["the switch", seen.join(" / "), "Automatic backup on,true,true,false / Automatic backup off,false,false,true"], ["the files", allFiles(), files]);
+  });
+  await pageRow("page: the list was cleared while the window to restore is open: Restore and Add to list bring the apps of the backup, an empty backup too can be restored", async () => {
+    const seen = [];
+    for (const [button, file] of [["confirm-yes", "Phone.txt"], ["confirm-alt", "Phone.txt"], ["confirm-yes", "none.txt"]]) {
+      const p = await withFiles([]);
+      fs.writeFileSync(stored("Phone.txt"), KEPT);
+      fs.writeFileSync(stored("none.txt"), oldBackup());
+      p.tap("restore");
+      await p.wait(1000);
+      phone.cli("clear");
+      await p.wait(4000);
+      await p.go(file);
+      p.tap(button);
+      await p.wait(1000);
+      seen.push([p.toast(), phone.listed()].join());
+    }
+    return alike(["Restore", seen[0], `Restored 2 apps from backup,${listed(DELTA, GAMMA)}`], ["Add to list", seen[1], `Added 2 apps from backup,${listed(DELTA, GAMMA)}`], ["an empty backup", seen[2], "Restored 0 apps from backup,"]);
+  });
+  await pageRow("page: the save window is open: each look reads only the status, once more the list when it was cleared, no command for the storage", async () => {
+    const p = await savePage({ "Phone.txt": KEPT }, "Phone.txt");
+    await p.wait(4000);
+    const m = p.mark();
+    await p.wait(12000);
+    const quiet = p.since(m);
+    const n = p.mark();
+    phone.cli("clear");
+    await p.wait(12000);
+    const cleared = p.since(n);
+    const status = (sent) => sent.filter((c) => /^play-detach status\b/.test(c)).length;
+    return alike(["looks", status(quiet), 4], ["other commands", quiet.length - status(quiet), 0], ["looks at the cleared list", status(cleared), 4], ["readings of the list", reads(cleared), 1],
+      ["for the storage", [...quiet, ...cleared].filter((c) => /\/data\/media|play-detach backup/.test(c)).length, 0]);
+  });
 }
 
 main().then(
