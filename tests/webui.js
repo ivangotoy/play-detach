@@ -3616,6 +3616,49 @@ async function pageRows() {
     await p.wait(4000);
     return alike(["readings of the list", again, 0], ["the switches", states(p), "off,on,off"]);
   });
+
+  // The phone's logging is off (Developer options): the log has no line of the
+  // module. A process of the Play Store runs; the page that holds the module's
+  // hook has a pointer into its library, or no more once a Zygisk undid it.
+  const silentPage = async (hooked) => {
+    const p = await openPage({ list: [ALPHA] });
+    const dir = path.join(phone.dir, "proc", "1234");
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(path.join(dir, "cmdline"), "com.android.vending\0");
+    fs.writeFileSync(path.join(dir, "maps"), `00010000-00012000 r--p 00000000 fd:02 11 /system/lib64/libbinder.so
+00012000-00013000 r-xp 00002000 fd:02 11 /system/lib64/libbinder.so
+00013000-00014000 r--p 00000000 00:00 0
+00014000-00015000 rw-p 00004000 fd:02 11 /system/lib64/libbinder.so
+00020000-00022000 r-xp 00000000 fd:30 22 /data/adb/modules/play-detach/zygisk/arm64-v8a.so
+`);
+    const mem = Buffer.alloc(0x25000);
+    mem.writeUInt32LE(hooked ? 0x20a10 : 0x12500, 0x13760);
+    fs.writeFileSync(path.join(dir, "mem"), mem);
+    phone.known.clear();
+    phone.drop("hook"); // nothing is saved yet for the last start, some minutes ago
+    await p.wait(4000);
+    return p;
+  };
+  const silentRow = (name, f) => pageRow(name, async () => {
+    try {
+      return await f();
+    } finally {
+      fs.rmSync(path.join(phone.dir, "proc", "1234"), { recursive: true, force: true });
+      phone.known.clear();
+    }
+  });
+  await silentRow("page: logging is off and the hook was undone: the status line says that the Zygisk undid it", async () => {
+    const p = await silentPage(false);
+    const first = [p.$("status").dataset.state, p.$("status-text").textContent.includes("your Zygisk undid the hook")].join();
+    await p.wait(8000);
+    return alike(["at first", first, "error,true"], ["later", p.$("status").dataset.state, "error"]);
+  });
+  await silentRow("page: logging is off and the hook is in place: active", async () => {
+    const p = await silentPage(true);
+    const first = [p.$("status-text").textContent, p.$("status").dataset.state].join();
+    await p.wait(8000);
+    return alike(["at first", first, AH_OK], ["later", p.$("status").dataset.state, "ok"]);
+  });
 }
 
 main().then(

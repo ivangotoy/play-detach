@@ -1766,7 +1766,9 @@ check "autodetach on, installed apps unreadable: an app installed before is not 
 pd autodetach on
 ad_apps com.example.old com.example.new com.example.newer
 (PD_TEST_PM_FAIL=1; export PD_TEST_PM_FAIL; pd autodetach on)
-check "autodetach on again, installed apps unreadable: exit 1, stays on" sh -c '[ "$1" = 1 ] && [ -e "$2" ]' sh $? "$PD_DATA_DIR/auto-detach"
+check "autodetach on again, installed apps unreadable: stays on, what was remembered stays" \
+    sh -c '[ -e "$1/auto-detach" ] && [ "$(cat "$1/seen.list")" = "com.example.new
+com.example.old" ]' sh "$PD_DATA_DIR"
 # pm lists no user app (the package manager is not ready): no snapshot
 fresh
 "$REAL_RM" -f "$PD_TEST_PM"
