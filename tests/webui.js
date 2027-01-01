@@ -302,6 +302,13 @@ async function main() {
       logLooks(shell, STORE_LOG, ...[49, 50, 3000].map((n) => [`${n} lines`, [ul(" root", LIBBINDER), ...others(n)], ERROR])));
     await row("50 later lines of another app at the levels S and ? hide no error of the module", () =>
       logLooks(shell, STORE_LOG, ...["S", "?"].map((level) => [`level ${level}`, [ul(" root", LIBBINDER), ...others(50, level)], ERROR])));
+    // logcat prints a divider before the first line from another log buffer
+    // (https://android.googlesource.com/platform/system/logging/+/main/logcat/logcat.cpp)
+    await row("the divider before another log buffer is not the module's own line", async () => {
+      const look = (kv) => logLooks(shell, kv, ...[[LIBBINDER, ERROR], [`I ${ACTIVE}`, "ok,ok"]].map(([text, want]) =>
+        [text, ["--------- beginning of main", ul(" root", text), "--------- beginning of crash"], want]));
+      return alike(["the uid of the Play Store is known", await look(STORE_LOG), true], ["it is not known", await look({ ...STORE_LOG, store_uid: "" }), true]);
+    });
     await row("lines of root and of the Play Store in every user count, at every level", () =>
       logLooks(shell, STORE_LOG, ...[" root", "    0", "10123", "1010123"].flatMap((uid) => [
         [`an error of ${uid}`, [...others(3), ul(uid, LIBBINDER), ...others(3)], ERROR],
