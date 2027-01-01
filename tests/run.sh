@@ -2137,7 +2137,7 @@ check "remove from an empty list: not on the list" sh -c '[ "$1" = 0 ] && [ "$(c
 pd import
 check "import without a file: usage, exit 1" sh -c '[ "$1" = 1 ] && grep -qxF "Error: use: import <file>" "$2"' sh $? "$C/err"
 
-# Fork-only checks (release pipeline): tests/fork.sh
+# Fork-only checks (release pipeline, build and module): tests/fork.sh
 . "$ROOT/tests/fork.sh"
 
 echo "passed $pass, failed $fail, skipped $skip"

@@ -1,5 +1,5 @@
 // Host test of writeStatus() in src/zygisk/main.cpp, called by tests/run.sh.
-// tests/run.sh copies writeAll() and writeStatus() out of the real main.cpp
+// tests/run.sh copies writeAll() to writeStatus() out of the real main.cpp
 // into status_functions.inc (no Android headers needed) and builds this file
 // with the host compiler: native_status <scratch folder>
 // The status file is "status" in that folder. Prints "ok <name>" / "FAIL <name>".

@@ -1,8 +1,10 @@
 # Play Detach - fork-only tests, sourced by tests/run.sh at its end (uses its
 # check/ok/no/skipped/have helpers and its ROOT, WORK, STUBS). They cover the
-# fork's release pipeline (.forgejo/, tests/release.sh) and stay in this file
-# so tests/run.sh keeps upstream's text. Checks that need bash, git, python3,
-# unzip or sha256sum are skipped when the tool is missing.
+# fork's release pipeline (.forgejo/, tests/release.sh), build.sh and what the
+# fork changed in the module, and stay in this file so tests/run.sh keeps
+# nearly all of upstream's text. Checks that need a tool that is missing (bash,
+# git, python3, unzip, sha256sum, zip, node, c++, setsid, unshare, pgrep) are
+# skipped.
 
 # ---------------------------------------------------------------------------
 # Declared checks of the fork's files
@@ -23,8 +25,8 @@ if have python3; then
 fi
 
 # ---------------------------------------------------------------------------
-# service.sh self-check after a Play Store start, started here and checked at
-# the end of this file (the watcher's first scan comes 30 s after its start).
+# service.sh self-check after a Play Store start, started here and checked
+# after the help page rows (the watcher's first scan comes 30 s after its start).
 # Inotify: a status event runs `play-detach check` about 3 s later, again a
 # few seconds later while the result of that start is not saved, then no
 # more. Without inotifyd (3 s check): a changed status file runs `check`.

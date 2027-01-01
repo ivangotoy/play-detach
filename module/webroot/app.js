@@ -1206,8 +1206,8 @@ function autoSeen() {
   }
 }
 
-// Note at the top of the list: apps detached automatically since the page
-// was last opened (only the last 7 days, in case the storage was cleared).
+// Note at the top of the list: apps detached automatically since the note
+// was last closed with OK (only the last 7 days, in case the storage was cleared).
 function showAutoNote() {
   const since = Math.max(autoSeen(), Date.now() / 1000 - 7 * 86400);
   const fresh = autoLog.filter((e) => e.time > since);

@@ -388,10 +388,11 @@ exec env -u CURL_STATE "$REAL_GIT" "\$@"
 EOF
 chmod 755 "$STUBS/git"
 
-# release_case <name> <built version> [side|back|publishlost|draftlost|listfail]: a forge repo
+# release_case <name> <built version> [side|back|backsig|anonsig|publishlost|draftlost|listfail]: a forge repo
 # with a fork-owned module.prop (SYNC_ROOT_PROP), a built zip with that version (versionCode 5,
 # offset 0), one release run. With "side" the dispatched commit is on a branch other than
-# main; with "back" the asset downloaded back is corrupt (fails after the draft);
+# main; with "back" the asset downloaded back is corrupt (fails after the draft), with "backsig"
+# its signature, with "anonsig" the signature downloaded without a login (after the publish);
 # with "publishlost" or "draftlost" the publish or draft request gets no reply; with
 # "listfail" the release list cannot be read. SEED_FEED: an update.json committed on main
 # after the dispatched commit; RELEASES: the forge's release list (JSON). HISTORY: a function that
@@ -1387,7 +1388,7 @@ out_but_unfed() {
 }
 # the log names the status $1 (the folder of the case is in many lines: taken out first)
 log_names() { sed "s|$W||g" "$D/log" | grep -qw -e "$1"; }
-# asked again after a pause, given up within a minute or so (with room for other ways to count it)
+# asked again after a pause, given up within three minutes (with room for other ways to count it)
 gave_up_in_time() { [ "$(tries "$1")" -gt 1 ] && [ "$(waited)" -ge 1000 ] && [ "$(waited)" -le 180000 ]; }
 # the forge got every request that changes something once at most
 writes_once() {

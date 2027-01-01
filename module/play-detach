@@ -542,7 +542,8 @@ proc_own() {
 }
 
 # Self-check: the module logs one line in every Play Store process, either
-# "active in Play Store ... API <n>" or the step that failed. Right after the
+# "active in Play Store ... API <n>" or the step that failed (none when the
+# list is empty: it stays out of the Play Store then). Right after the
 # Play Store starts (status file changed) that line is read from the log and
 # the result is kept in $HOOK_FILE, so it does not depend on the log later
 # (the log drops old lines while the phone sleeps).
@@ -680,7 +681,7 @@ EOF
 }
 
 # Reads the one-line status file the module writes each time the Play Store
-# starts, and the self-check result for that start. Sets loaded, packages,
+# loads the list, and the self-check result for that start. Sets loaded, packages,
 # hook (ok | api | field | binder | plt | list | reverted | unknown) and api,
 # boot (the time of the boot), rep (the time of the report, both in the clock
 # of now) and rep_list (the list it read). "read_status log" also looks in the
@@ -1117,7 +1118,8 @@ zygisk_name() {
 }
 
 # Notifies once when the module stops working in the Play Store (for example
-# after a Play Store or Android update), and again only after it worked.
+# after a Play Store or Android update), and again only after it worked or
+# when another step fails.
 check_hook() {
     read_status log
     case "$hook" in
@@ -1225,7 +1227,7 @@ $p
         echo "Imported $(printf '%s\n' "$pkgs" | sort -u | wc -l) package(s)"
         ;;
     status)
-        # status is written by the module each time the Play Store starts
+        # status is written by the module each time the Play Store loads the list
         read_status
         read_store
         list_id=$(stat -L -c %i.%Y "$LIST" 2>/dev/null || echo 0)

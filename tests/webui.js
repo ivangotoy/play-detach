@@ -311,8 +311,8 @@ async function main() {
     restorers.length > 0 && restorers.length === builtin.size && restorers.every((x) => builtin.has(x)));
 
   // App menu: the installed version, from the root manager's package info
-  // (read with the labels when the list loads, and for apps pm finds later),
-  // shown for installed apps only
+  // (read with the labels when the list loads, for apps pm finds later, and
+  // again each time the menu opens), shown for installed apps only
   const elems = {};
   const el$ = (id) => (elems[id] = elems[id] || { id, hidden: true, textContent: "", replaceChildren() {} });
   const infos = {
