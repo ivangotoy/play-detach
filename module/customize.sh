@@ -98,10 +98,11 @@ if [ -d "$STORAGE/Download" ]; then
             chown "$(stat -c %u:%g "$STORAGE/Download")" Play-Detach 2>/dev/null
             chmod "$(stat -c %a "$STORAGE/Download")" Play-Detach 2>/dev/null
             set_ctx "$STORAGE/Download" Play-Detach
-            mv -T Play-Detach "$BDIR" 2>/dev/null
+            mv -T Play-Detach "$BDIR" 2>/dev/null || { rmdir Play-Detach 2>/dev/null; exit 1; }
         ) &&
             ui_print "$(m "- Backup folder created: Play-Detach" "- Создана папка для бэкапов: Play-Detach" "- 已创建备份文件夹：Play-Detach")"
-        rm -rf "$stage"
+        # only an empty folder: another app can put its own at this name
+        rmdir "$stage" 2>/dev/null
     elif [ -d "$BDIR" ] && [ ! -L "$BDIR" ]; then
         # Made by v1.1.0 - v1.5.0, whose label lost the Download categories
         # (busybox stat): give it and its own backup files the right one
