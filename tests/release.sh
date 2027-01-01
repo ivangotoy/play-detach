@@ -769,7 +769,7 @@ check "release: every git call has a stall limit" git_stall_limited "$W/token"
 check "failed release: every git call has a stall limit" git_stall_limited "$W/tokenfail"
 
 # Build step, offline. setpriv and chown are stubs: the build runs as the
-# tester (no uid change), and the stub records "kill -9 -1" and never runs it. build() in
+# tester (no uid change), and the stub records a kill, answers it and never runs it. build() in
 # module-ci.conf plays the untrusted build: it leaves files in $OUT the way
 # build code could. After the build root must follow no link in $OUT.
 # Build mode runs only inside a container and only when asked for
@@ -777,8 +777,21 @@ check "failed release: every git call has a stall limit" git_stall_limited "$W/t
 # process of the build uid, which on a workstation is the tester.
 cat >"$STUBS/setpriv" <<'EOF2'
 #!/bin/sh
-# setpriv stub: drops the options and runs the command as is, except kill
-case " $* " in *" kill "*) echo "kill-requested $*" >>"$SETPRIV_LOG"; exit 0 ;; esac
+# setpriv stub: drops the options and runs the command as is, except kill. That one is answered as
+# the kill of procps-ng 4.0.4 in the job's image does, and no signal is sent: "-9 -- -1" works,
+# "-9 -1" is an error. KILL_FAILS=1: the form that works fails too.
+case " $* " in
+    *" kill "*)
+        echo "kill-requested $*" >>"$SETPRIV_LOG"
+        case "$*" in
+            *" kill -9 -- -1")
+                [ "${KILL_FAILS:-}" = 1 ] || exit 0
+                echo "kill: (-1): Operation not permitted" >&2 ;;
+            *" kill -9 -1") echo "kill: failed to parse argument: '(null)'" >&2 ;;
+            *) echo "setpriv stub: no answer known for: $*" >&2 ;;
+        esac
+        exit 1 ;;
+esac
 while [ $# -gt 0 ]; do case "$1" in --*) shift ;; *) break ;; esac; done
 exec "$@"
 EOF2
@@ -802,13 +815,15 @@ fc_setup() {
 
 # build_case <name> <body of build()> [NAME=value...]: V in the body is a
 # folder outside the build with a file "file" (content: precious) and a file
-# "secret"; NAME=value are extra variables in the environment of the build step
+# "secret"; NAME=value are extra variables in the environment of the build step.
+# OLD_KILL=1: the script asks for the kill without the "--"
 build_case() {
     local d="$W/b-$1" body=$2
     shift 2
     rm -rf "$d"
     mkdir -p "$d/work/.forgejo" "$d/v"
     cp "$ROOT/.forgejo/module-ci.sh" "$d/work/.forgejo/module-ci.sh"
+    [ "${OLD_KILL:-}" != 1 ] || sed -i 's/ kill -9 -- -1/ kill -9 -1/' "$d/work/.forgejo/module-ci.sh"
     printf 'V=%s\nACT=%s\nbuild() { %s; }\n' "$d/v" "$d/act" "$body" >"$d/work/.forgejo/module-ci.conf"
     echo precious >"$d/v/file"
     echo "secret line" >"$d/v/secret"
@@ -852,12 +867,23 @@ elif [ "$(PATH="$STUBS:$PATH" command -v setpriv)" = "$STUBS/setpriv" ]; then
     check "build: the build user gets no git stall limit" not_in_env "$D" GIT_HTTP_LOW_SPEED_
     check "build: build() gets no git stall limit" sh -c '[ -s "$1" ] && ! grep -q "^GIT_HTTP_LOW_SPEED_" "$1"' sh "$D/work/.ci-out/env.build"
     check "build: desc from upstream-desc" [ "$(cat "$D/work/.ci-out/desc")" = "upstream 1.0" ]
-    check "build: the build user's processes are killed after the build" grep -q -e '^kill-requested .*--reuid=1000 .*kill -9 -1' "$D/setpriv.log"
+    check "build: the build user's processes are killed after the build" grep -q -e '^kill-requested .*--reuid=1000 .* kill -9 -- -1$' "$D/setpriv.log"
     # a failed build: whatever the build user started is killed before the script stops
     build_case failed 'echo "example build failure" >&2; return 1'
     check "build failed: exit non-zero with the build's error" \
         sh -c '[ "$1" != 0 ] && grep -q "example build failure" "$2" && ! grep -q "unbound variable" "$2"' sh "$RC" "$D/log"
-    check "build failed: the build user's processes are killed too" grep -q -e '^kill-requested .*--reuid=1000 .*kill -9 -1' "$D/setpriv.log"
+    check "build failed: the last line says so" [ "$(tail -n 1 "$D/log")" = "ERROR: build failed" ]
+    check "build failed: the build user's processes are killed too" grep -q -e '^kill-requested .*--reuid=1000 .* kill -9 -- -1$' "$D/setpriv.log"
+    # a kill that fails stops the step: the next one holds the token and the signing key
+    OLD_KILL=1 build_case killform 'printf x >"$OUT/module.zip"'
+    check "build, the kill in the form that procps-ng 4.0.4 refuses: the step fails and shows the error" \
+        sh -c '[ "$1" != 0 ] && grep -q "^kill: failed to parse argument" "$2" && grep -q "^ERROR: .*processes" "$2"' sh "$RC" "$D/log"
+    build_case killfails 'printf x >"$OUT/module.zip"' KILL_FAILS=1
+    check "build, the kill fails: the step fails and shows the error" \
+        sh -c '[ "$1" != 0 ] && grep -q "^kill: (-1): " "$2" && grep -q "^ERROR: .*processes" "$2"' sh "$RC" "$D/log"
+    build_case killfailsfc 'printf x >"$OUT/module.zip"; echo BASH_ENV=/planted >>"$ACT/envs.txt"' KILL_FAILS=1
+    check "build, the kill fails and the build wrote a file-command file: the step fails, the file emptied" \
+        sh -c '[ "$1" != 0 ] && grep -q "^kill: (-1): " "$2/log" && [ ! -s "$2/act/envs.txt" ]' sh "$RC" "$D"
     # The build step's own helper names must not let an exported variable
     # of the same name (or readonly SHELLOPTS) through to the build user
     build_case names 'printf x >"$OUT/module.zip"; tr "\\0" "\\n" </proc/$$/environ >"$OUT/env"' \
