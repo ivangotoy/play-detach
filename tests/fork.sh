@@ -5787,6 +5787,12 @@ st_phone app fails
 st_install
 check "install, Play-Detach cannot be moved into place and the staging folder was swapped: the other app's folder stays with all it holds" \
     all st_installed st_app_kept
+# an empty folder in it is the other app's too
+st_phone app
+"$REAL_RM" -f "$C/st/app/Play-Detach/play-detach-backup.txt"
+st_before=$(st_all "$C/st/app")
+st_install
+check "install, its staging folder was swapped for one that holds an empty folder Play-Detach: that one stays too" all st_installed st_app_kept
 # The owner tells that folder from root's own, as on a phone: not even a file with
 # the name of root's one is removed (root only, where chown works, as in run.sh)
 st_phone app fails

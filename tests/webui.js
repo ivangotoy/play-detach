@@ -253,6 +253,10 @@ async function main() {
   r = await state(st({ hook: "unknown", store_uid: 10123 }), 2,
     [ul(" root", "E PlayDetach: libbinder.so is not mapped"), ul("10999", "I PlayDetach: active in Play Store, 2 package(s) detached, API 36")].join("\n"));
   check("readState: a later active line of another app hides no error", is(r, "error", "log") && r.s.logError === "libbinder.so is not mapped");
+  for (const level of ["S", "?"]) {
+    r = await state(st({ hook: "unknown", loaded: 0, store_uid: 10123 }), 2, ul("10999", `${level} PlayDetach: active in Play Store, 2 package(s) detached, API 36`));
+    check(`readState: a line of another app at level ${level} that comes through is skipped by the page too`, is(r, "warn", "pending"));
+  }
   // The same with the page's own command, run by the shells of a phone; logcat is a
   // stand-in that gives the whole log. A level of 8 is printed as S, a higher one as ?
   // (https://android.googlesource.com/platform/system/logging/+/main/liblog/logprint.cpp)
@@ -299,7 +303,7 @@ async function main() {
         ])));
     }
     await row("50 and more later lines of another app hide no error of the module", () =>
-      logLooks(shell, STORE_LOG, ...[49, 50, 3000].map((n) => [`${n} lines`, [ul(" root", LIBBINDER), ...others(n)], ERROR])));
+      logLooks(shell, STORE_LOG, ...[49, 50, 30000].map((n) => [`${n} lines`, [ul(" root", LIBBINDER), ...others(n)], ERROR])));
     await row("50 later lines of another app at the levels S and ? hide no error of the module", () =>
       logLooks(shell, STORE_LOG, ...["S", "?"].map((level) => [`level ${level}`, [ul(" root", LIBBINDER), ...others(50, level)], ERROR])));
     // logcat prints a divider before the first line from another log buffer
@@ -2600,7 +2604,8 @@ async function pageRows() {
     });
     await row("5000 entries: all are read, no program is started for each", async () => {
       const big = path.join(work, "phone-folder/big");
-      const names = (kind) => Array.from({ length: 2500 }, (_, i) => `${kind} ${String(i).padStart(4, "0")}`);
+      // (long names: the whole list is more than the 128 KB one argument of a program can hold)
+      const names = (kind) => Array.from({ length: 2500 }, (_, i) => `${kind} ${"of a camera ".repeat(4)}${String(i).padStart(4, "0")}`);
       if (!fs.existsSync(big)) {
         fs.mkdirSync(big);
         for (const n of names("folder")) fs.mkdirSync(path.join(big, n));

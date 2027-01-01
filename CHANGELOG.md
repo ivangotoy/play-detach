@@ -58,6 +58,9 @@
 - A start of the Play Store in which the module got no list is now reported, not only written to the log
 - The status stays right when the clock is set after the Play Store started, or when the list was changed while the clock was ahead
 - WebUI: when an SD card comes back, the next scan also makes an open page show its apps as installed again
+- WebUI: log lines of other apps can no longer make the status say "Active", show a false error or hide a real one
+- WebUI: the folder window shows names with a backslash as they are and leaves out names with a line break, so a folder made by another app can no longer hide a backup or make up an entry
+- Clearing up after a backup or an install never deletes what another app put in place of the module's temporary folder in shared storage
 
 ### Fork changes after v1.5.3-ci23
 
