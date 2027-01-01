@@ -65,9 +65,9 @@ su -c '/data/adb/modules/play-detach/play-detach version'
 su -c '/data/adb/modules/play-detach/play-detach help'
 ```
 
-The list is stored in `/data/adb/play-detach/detach.list`, one package per line. Each time the Play Store starts, the module overwrites a one-line `status` file in the same folder with the time (the self-check result is saved next to it in `hook`), which `play-detach status` and the WebUI use to show whether the current list is active.
+The list is stored in `/data/adb/play-detach/detach.list`, one package per line. Each time the Play Store starts and loads the list, the module overwrites a one-line `status` file in the same folder with the time and the list it read (the self-check result is saved next to it in `hook`), which `play-detach status` and the WebUI use to show whether the current list is active.
 
-A small background script (`service.sh`) sleeps on Linux inotify events (busybox or toybox `inotifyd`, or a check every 3 seconds without it or when it keeps ending at once) and notices new apps and Play Store updates, so it does no work while nothing changes. With `autodetach on`, new apps installed from outside the Play Store are detached right away; apps restored by a backup app are left alone.
+A small background script (`service.sh`) sleeps on Linux inotify events (busybox or toybox `inotifyd`, or a check every 3 seconds without it or when it keeps ending at once) and notices new apps and Play Store updates, so it does no work while nothing changes, except for a full check once an hour. With `autodetach on`, new apps installed from outside the Play Store are detached right away; apps restored by Xiaomi Backup, Swift Backup or Neo Backup are left alone.
 
 Backups go to `/sdcard/Play-Detach`, which the installer creates (or to `Download` if that folder was deleted). After every change the list is also saved there as `play-detach-auto.txt` (an empty list never replaces it); when that copy cannot be saved, the command prints a warning (the change itself is kept).
 
@@ -99,7 +99,7 @@ ANDROID_NDK_HOME=/path/to/android-ndk-r30 ./build.sh
 
 The module zip is written to `out/`. Without `ANDROID_NDK_HOME`, `build.sh` looks for the NDK in `~/android-ndk-r30`.
 
-Tests: `sh tests/run.sh` runs the real scripts with stub Android commands and a fake data folder (no phone and no root needed). Set `SH` to another shell (for example `SH=mksh`) to test with the shell the phone uses. The native tests build the list parser and the companion with the host C++ compiler and are skipped without one. The tests are not part of the module zip.
+Tests: `sh tests/run.sh` runs the real scripts with stub Android commands and a fake data folder (no phone and no root needed). Set `SH` to another shell (for example `SH=mksh`) to test with the shell the phone uses. The native tests build the list parser, the companion and the hook with the host C++ compiler and are skipped without one. The tests are not part of the module zip.
 
 | Part | Source | Built with |
 |---|---|---|
@@ -139,4 +139,4 @@ It prints `Signature Verified Successfully` for a zip that was not changed. Root
 
 The text of a release on the Releases page comes from `CHANGELOG.md`: the release takes the one section whose heading ends in `after <last released version>`, the version that `.forgejo/update.json` on main names (for example `### Fork changes after v1.5.3-ci20`), up to the next heading or `---`. Only that one section is read, so every change of the next release goes under that heading; without such a heading the release text has no list of changes, and the release log says so in a `WARNING:` line (the release still goes ahead).
 
-The fork's own tests run as part of `sh tests/run.sh`: it ends by sourcing `tests/fork.sh`, which checks the release pipeline (`.forgejo/`, `tests/release.sh`), the build being reproducible, and a few fork changes of the command and the WebUI. `tests/release.sh` drives the release script against a fake forge and needs bash, git, python3, unzip and sha256sum; it is skipped when one is missing. `TMPDIR` sets where the scratch folder is made, `PD_TEST_KEEP=1` keeps it, and `PD_TEST_STUBS` sets the folder of the stub commands. Every release build runs `SH=bash sh tests/run.sh` first (`.forgejo/module-ci.conf`), and one failing check stops the release.
+The fork's own tests run as part of `sh tests/run.sh`: it ends by sourcing `tests/fork.sh`, which checks the release pipeline (`.forgejo/`, `tests/release.sh`), the build being reproducible, and what the fork changed in the command, the installer, the uninstaller, the background watcher, the Zygisk library and the WebUI. `tests/release.sh` drives the release script against a fake forge and needs bash, git, python3, unzip and sha256sum; it is skipped when one is missing. `TMPDIR` sets where the scratch folder is made, `PD_TEST_KEEP=1` keeps it, and `PD_TEST_STUBS` sets the folder of the stub commands. Every release build runs `SH=bash sh tests/run.sh` first (`.forgejo/module-ci.conf`), and one failing check stops the release.

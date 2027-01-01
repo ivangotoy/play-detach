@@ -16,20 +16,22 @@
 
 - The README and the help page name the Magisk version the installer needs (v26.1 or newer); the Chinese help page quotes the status line as the WebUI shows it
 - The README and `play-detach help` say that an empty list never replaces the automatic backup
-- Coming from zygisk-detach: its list is taken over once, so updates no longer detach apps again that you re-attached since (the first update after a move made with an earlier version, or after you switched zygisk-detach off yourself, still copies it one last time); an entry that is no package name is left out and named instead of stopping the whole list; the old module and its files are removed only when its list was copied; the automatic backup of the move lies in Play-Detach
+- The README and the help page say what the `status` file holds, that a full check runs once an hour, which backup apps the automatic detach leaves alone, and what to do when Zygisk could not pass the list
+- WebUI: Status and settings says when the Play Store last loaded the list; it called that its last start
+- Coming from zygisk-detach: once it is switched off or removed, its list is taken over once, so updates no longer detach apps again that you re-attached since (the first update after a move made with an earlier version, or after you switched zygisk-detach off yourself, still copies it one last time; while you keep it switched on, every update copies it again); an entry that is no package name is left out and named instead of stopping the whole list; the old module and its files are removed only when its list was copied; the automatic backup of the move lies in Play-Detach
 - The Play Store restart after a change also happens when the terminal closes as the command ends, or when the command is stopped while the automatic backup is saved
 - A list or auto-skip file edited by hand without a line end at its end keeps its last name when another one is added
 - `play-detach restore` refuses a backup file that is empty or was cut off with apps missing, and warns when it holds fewer packages than its first line says or when its last name may be cut off
 - Commands that change something refuse arguments they would drop: `play-detach clear com.example.app` no longer re-attaches every app
 - After a reboot the status no longer says "Active" because of a report from before it: until the Play Store opens again it says that the list is not loaded yet
 - The list is forced to storage before it replaces the old one, so a power loss right after a change no longer leaves an empty list
-- With the automatic detach on, apps on an adopted SD card that was away for a while are no longer taken for new ones and detached
+- With the automatic detach on, apps on an adopted SD card that was away for a while are no longer taken for new ones and detached, and they stay in the log of automatically detached apps
 - WebUI: installed system apps are no longer shown as "Not installed" when the root manager was just started and names no apps yet
 - WebUI: a switch keeps its new state when the app list is drawn again while the change is saved
 - WebUI: a change of the list from the command line shows up also when the number of detached apps stays the same
 - An old release run that is started again after a newer release stops instead of offering older code as an update
 - `restore` without a file names a backup that lies in Download because the folder Play-Detach was missing when it was made
-- List files, backups and the skip list that a PC editor saved with a byte order mark are read as they are meant
+- List files, backups and the skip list that a PC editor saved with a byte order mark are read as they are meant, and so is a skip list with Windows line ends
 - A package name with a dot at its end is refused; `remove` still takes one off the list, and older backups that hold one can still be restored
 - WebUI: the save window also warns when a backup with the same name in another case would be replaced
 - A release run gets over a forge that does not answer for a moment, and tries update.json again when a fetch fails

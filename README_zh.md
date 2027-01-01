@@ -65,9 +65,9 @@ su -c '/data/adb/modules/play-detach/play-detach version'
 su -c '/data/adb/modules/play-detach/play-detach help'
 ```
 
-列表保存在 `/data/adb/play-detach/detach.list`，每行一个包名。每次 Play 商店启动时，模块都会用时间覆盖同一文件夹下的单行 `status` 文件（自检结果保存在它旁边的 `hook` 文件中），`play-detach status` 和 WebUI 便据此显示当前列表是否已经生效。
+列表保存在 `/data/adb/play-detach/detach.list`，每行一个包名。每次 Play 商店启动并加载列表时，模块都会用时间和所读取列表的标识覆盖同一文件夹下的单行 `status` 文件（自检结果保存在它旁边的 `hook` 文件中），`play-detach status` 和 WebUI 便据此显示当前列表是否已经生效。
 
-一个很小的后台脚本（`service.sh`）会休眠等待 Linux inotify 事件（busybox 或 toybox 的 `inotifyd`，没有它或它反复启动后立即退出时，退化为每 3 秒检查一次），用来感知新应用和 Play 商店更新，因此在没有任何变化时它完全不工作。开启 `autodetach on` 后，从 Play 商店之外安装的新应用会立即被分离；由备份应用恢复的应用则不受影响。
+一个很小的后台脚本（`service.sh`）会休眠等待 Linux inotify 事件（busybox 或 toybox 的 `inotifyd`，没有它或它反复启动后立即退出时，退化为每 3 秒检查一次），用来感知新应用和 Play 商店更新，因此在没有任何变化时，除每小时一次的完整检查外，它不做任何工作。开启 `autodetach on` 后，从 Play 商店之外安装的新应用会立即被分离；由小米备份、Swift Backup 或 Neo Backup 恢复的应用则不受影响。
 
 备份保存在 `/sdcard/Play-Detach`，该文件夹由安装脚本创建（如果它被删除了，则改为 `Download`）。每次更改后，列表还会以 `play-detach-auto.txt` 的形式保存到那里（空列表永远不会覆盖它）；如果这份副本无法保存，命令会输出警告（更改本身仍然保留）。
 
@@ -99,7 +99,7 @@ ANDROID_NDK_HOME=/path/to/android-ndk-r30 ./build.sh
 
 模块 zip 会输出到 `out/` 目录。如果没有设置 `ANDROID_NDK_HOME`，`build.sh` 会在 `~/android-ndk-r30` 中查找 NDK。
 
-测试：`sh tests/run.sh` 会用模拟的 Android 命令和一个测试数据文件夹运行真实的脚本（不需要手机，也不需要 root）。把 `SH` 设为其他 shell（例如 `SH=mksh`），即可用手机使用的 shell 进行测试。原生测试会用电脑上的 C++ 编译器构建列表解析器和 companion，没有编译器时会跳过。测试不包含在模块 zip 中。
+测试：`sh tests/run.sh` 会用模拟的 Android 命令和一个测试数据文件夹运行真实的脚本（不需要手机，也不需要 root）。把 `SH` 设为其他 shell（例如 `SH=mksh`），即可用手机使用的 shell 进行测试。原生测试会用电脑上的 C++ 编译器构建列表解析器、companion 和 Hook，没有编译器时会跳过。测试不包含在模块 zip 中。
 
 | 部分 | 源码 | 构建方式 |
 |---|---|---|

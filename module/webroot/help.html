@@ -97,7 +97,7 @@
       <h2>Backup and restore</h2>
       <p>The module keeps its backups in its own folder, <strong>Play-Detach</strong> in internal storage (<code>/sdcard/Play-Detach</code>), created when the module is installed. If you delete that folder, backups go to <strong>Download</strong> instead; installing the module again creates the folder again.</p>
       <p>Open the <strong>Detached</strong> tab: a row of buttons appears right under the tabs. <strong>Back up</strong> opens the Play-Detach folder: change the file name if you like, or go to another folder, and tap <strong>Save here</strong>. <strong>Restore</strong> opens the same folder: tap the backup file. To keep your list and add the apps of the backup to it, tap <strong>Add to list</strong> instead of Restore when asked. <strong>Re-attach all</strong> clears the whole list after you confirm.</p>
-      <p><strong>Automatic backup.</strong> After every change the list is also saved to <code>play-detach-auto.txt</code> in the same folder, and Restore shows it first as <strong>Automatic backup</strong>. An empty list never replaces it, so after Re-attach all you can still get the old list back. Turn it off or on with the <strong>Automatic backup</strong> switch in the Back up and Restore windows, or with <code>su -c '/data/adb/modules/play-detach/play-detach autobackup off'</code> (<code>on</code> to turn it on again).</p>
+      <p><strong>Automatic backup.</strong> After every change the list is also saved to <code>play-detach-auto.txt</code> in the same folder, and Restore shows it first as <strong>Automatic backup</strong>. An empty list never replaces it, so after Re-attach all you can still get the old list back. Turn it off or on with the <strong>Automatic backup</strong> switch in the Back up and Restore windows or in Status and settings, or with <code>su -c '/data/adb/modules/play-detach/play-detach autobackup off'</code> (<code>on</code> to turn it on again).</p>
       <p><strong>Copy or share the list.</strong> The Back up window also has <strong>Copy list</strong> and <strong>Share</strong>: the list goes out as text in the same format as a backup file, for example to a messenger or to your other phone. Save it there as a <code>.txt</code> file and restore it.</p>
       <p>Restoring replaces the current list with the one in the file. Backups are plain text files with one package per line, so you can also edit them or use them as <code>detach.txt</code>. They stay on your storage when the module is removed.</p>
     </section>
@@ -108,17 +108,18 @@
         <li><strong>Active in Play Store</strong> - the module is working in the Play Store.</li>
         <li><strong>Applies when the Play Store opens</strong> - the list changed after the Play Store last started, or the phone was rebooted since; it is saved and loads the next time the Play Store opens.</li>
         <li><strong>Play Store updated</strong> - the Play Store was updated after its last start. The module is checked again the next time the Play Store opens.</li>
+        <li><strong>Problem</strong> - the status could not be read, or the module logged an error; the message is shown next to it.</li>
         <li><strong>Not working</strong> - the module could not start in the Play Store. The message names the reason; see Troubleshooting below.</li>
         <li><strong>Not working: Zygisk did not load the module</strong> - the Play Store that runs now started after the list was saved, but the module never reported from it. Usually Zygisk is off or broken.</li>
       </ul>
       <p><strong>Orange right after a change is normal.</strong> When you turn a switch on or off, the Play Store is closed and the new list is saved. The dot stays orange until the Play Store starts again and loads the new list, then it turns green. Open the Play Store once, or just wait until it starts in the background.</p>
-      <p>Tap the status line for <strong>Status and settings</strong>: the Play Store version and when it was last updated, when the Play Store last started, the result of the self-check, which Zygisk is active, and the <strong>Recent changes</strong> of the list (what was detached or re-attached, when, and by whom). The <strong>Clear</strong> button next to <strong>Recent changes</strong> or <strong>Detached automatically</strong> empties that log; your list of detached apps stays as it is.</p>
+      <p>Tap the status line for <strong>Status and settings</strong>: the Play Store version and when it was last updated, when the Play Store last loaded the list, the result of the self-check, which Zygisk is active, and the <strong>Recent changes</strong> of the list (what was detached or re-attached, when, and by whom). The <strong>Clear</strong> button next to <strong>Recent changes</strong> or <strong>Detached automatically</strong> empties that log; your list of detached apps stays as it is.</p>
     </section>
 
     <section>
       <h2>Self-check after a Play Store update</h2>
-      <p>Each time the Play Store starts, the module writes to its log whether it could hook into it. Play Detach reads that line within a few seconds and saves the result, so the status stays right even hours later, when the log no longer has the line.</p>
-      <p>The Play Store updates itself often, and a new version or a new Android version could change the call the module uses. When the Play Store is updated, the status line says so until the Play Store starts again and the module is checked. If the check fails, the status line turns red with the reason, and you get a notification once, so you know that detached apps could get updates again. You are notified again only after the module worked in between.</p>
+      <p>Each time the Play Store starts, the module writes to its log whether it could hook into it. Play Detach reads that line within a few seconds and saves the result, so the status stays right even hours later, when the log no longer has the line. A start in which the module got no list is found at the next check for new apps, which runs at least once an hour.</p>
+      <p>The Play Store updates itself often, and a new version or a new Android version could change the call the module uses. When the Play Store is updated, the status line says so until the Play Store starts again and the module is checked. If the check fails, the status line turns red with the reason, and you get a notification once, so you know that detached apps could get updates again. You are notified again only after the module worked in between, or when the reason changes.</p>
     </section>
 
     <section>
@@ -177,8 +178,8 @@
       <h2>Troubleshooting</h2>
       <p>If an app still shows up in the Play Store, close the Play Store, clear its cache in system settings and open it again. Then check the module log:</p>
       <pre>su -c 'logcat -d -v uid -s PlayDetach'</pre>
-      <p>A line with <strong>active in Play Store</strong> means the module works. Any other message names the step that failed, for example a missing Zygisk or a change in a new Android version. The module logs as root, so its lines show <strong>root</strong> in the column after the time. Any app can log with the same tag: a line with another user there (a number, or another name such as shell) comes from another app and says nothing about the module.</p>
-      <p>The self-check in Status and settings names the same step: <strong>the call the module uses changed</strong> (the Play Store or Android changed it), <strong>libbinder.so not found</strong> or <strong>the hook could not be placed</strong> (Android changed). These need a new version of the module.</p>
+      <p>A line with <strong>active in Play Store</strong> means the module works. Any other message names the step that failed, for example a change in a new Android version. No line at all can mean that Zygisk did not load the module, that the list is empty, or that the log no longer has the line. The module logs as root, so its lines show <strong>root</strong> in the column after the time. Any app can log with the same tag: a line with another user there (a number, or another name such as shell) comes from another app and says nothing about the module.</p>
+      <p>The self-check in Status and settings names the same step: <strong>the call the module uses changed</strong> (the Play Store or Android changed it), <strong>libbinder.so not found</strong> or <strong>the hook could not be placed</strong> (Android changed). These need a new version of the module. <strong>Zygisk could not pass the list to the Play Store</strong> does not: the module got no list at that start. Close the Play Store and open it again; if the message stays, reboot or update your Zygisk.</p>
       <p>If it says <strong>your Zygisk undid the hook</strong>, the module started, but your Zygisk removed its hook from the Play Store a moment later, so detached apps can get updates again. Some ReZygisk builds do this. Update ReZygisk, or use Zygisk Next instead, then reboot.</p>
       <p>If the status says <strong>Zygisk did not load the module</strong>, check that your Zygisk (ReZygisk, Zygisk Next, NeoZygisk, the SukiSU built-in Zygisk or Zygisk in Magisk) is installed and enabled, and that Play Detach is enabled, then reboot. Status and settings shows which Zygisk was found.</p>
       <p>If you get no notifications, check in system settings that notifications of the <strong>Shell</strong> app are allowed; Play Detach sends them through it.</p>
@@ -263,7 +264,7 @@
       <h2>Бэкап и восстановление</h2>
       <p>Модуль хранит бэкапы в своей папке <strong>Play-Detach</strong> во внутренней памяти (<code>/sdcard/Play-Detach</code>), она создаётся при установке модуля. Если удалить эту папку, бэкапы сохраняются в <strong>Download</strong>; повторная установка модуля создаёт папку снова.</p>
       <p>Откройте вкладку <strong>Откреплённые</strong>: прямо под вкладками появится ряд кнопок. <strong>Бэкап</strong> открывает папку Play-Detach: при желании измените имя файла или перейдите в другую папку и нажмите <strong>Сохранить сюда</strong>. <strong>Восстановить</strong> открывает ту же папку: нажмите на файл бэкапа. Чтобы сохранить ваш список и добавить в него приложения из бэкапа, в вопросе нажмите <strong>Добавить в список</strong> вместо «Восстановить». <strong>Прикрепить все</strong> очищает весь список после подтверждения.</p>
-      <p><strong>Автоматический бэкап.</strong> После каждого изменения список также сохраняется в <code>play-detach-auto.txt</code> в той же папке, и окно восстановления показывает его первым как <strong>Автоматический бэкап</strong>. Пустой список никогда его не заменяет, поэтому после «Прикрепить все» старый список можно вернуть. Включается и выключается переключателем <strong>Автоматический бэкап</strong> в окнах бэкапа и восстановления или командой <code>su -c '/data/adb/modules/play-detach/play-detach autobackup off'</code> (<code>on</code> - включить снова).</p>
+      <p><strong>Автоматический бэкап.</strong> После каждого изменения список также сохраняется в <code>play-detach-auto.txt</code> в той же папке, и окно восстановления показывает его первым как <strong>Автоматический бэкап</strong>. Пустой список никогда его не заменяет, поэтому после «Прикрепить все» старый список можно вернуть. Включается и выключается переключателем <strong>Автоматический бэкап</strong> в окнах бэкапа и восстановления, в окне «Статус и настройки» или командой <code>su -c '/data/adb/modules/play-detach/play-detach autobackup off'</code> (<code>on</code> - включить снова).</p>
       <p><strong>Копировать или отправить список.</strong> В окне бэкапа есть также <strong>Копировать список</strong> и <strong>Поделиться</strong>: список уходит текстом в том же формате, что и файл бэкапа, например в мессенджер или на ваш другой телефон. Сохраните его там как файл <code>.txt</code> и восстановите.</p>
       <p>Восстановление заменяет текущий список списком из файла. Бэкапы - это обычные текстовые файлы, по одному пакету на строку, поэтому их можно редактировать или использовать как <code>detach.txt</code>. При удалении модуля они остаются в памяти.</p>
     </section>
@@ -274,17 +275,18 @@
         <li><strong>Работает в Play Маркете</strong> - модуль работает в Play Маркете.</li>
         <li><strong>Применится при запуске Play Маркета</strong> - список изменился после последнего запуска Play Маркета, или телефон был с тех пор перезагружен; он сохранён и загрузится, когда Play Маркет откроется снова.</li>
         <li><strong>Play Маркет обновлён</strong> - Play Маркет обновился после последнего запуска. Модуль проверится снова, когда Play Маркет откроется.</li>
+        <li><strong>Проблема</strong> - статус не удалось прочитать или модуль записал в журнал ошибку; рядом показано сообщение.</li>
         <li><strong>Не работает</strong> - модуль не смог запуститься в Play Маркете. В сообщении указана причина; см. «Устранение неполадок» ниже.</li>
         <li><strong>Не работает: Zygisk не загрузил модуль</strong> - работающий сейчас Play Маркет запущен после сохранения списка, но модуль в нём не отозвался. Обычно Zygisk выключен или сломан.</li>
       </ul>
       <p><strong>Оранжевый цвет сразу после изменения - это нормально.</strong> Когда вы переключаете приложение, Play Маркет закрывается, а новый список сохраняется. Точка остаётся оранжевой, пока Play Маркет не запустится и не загрузит новый список, затем становится зелёной. Откройте Play Маркет один раз или просто подождите, пока он запустится в фоне.</p>
-      <p>Нажмите на строку статуса, чтобы открыть <strong>Статус и настройки</strong>: версия Play Маркета и когда он обновлялся, когда он последний раз запускался, результат самопроверки, какой Zygisk активен, и <strong>Последние изменения</strong> списка (что откреплено или прикреплено, когда и кем). Кнопка <strong>Очистить</strong> рядом с <strong>Последними изменениями</strong> или <strong>Откреплено автоматически</strong> очищает этот журнал; ваш список откреплённых приложений не меняется.</p>
+      <p>Нажмите на строку статуса, чтобы открыть <strong>Статус и настройки</strong>: версия Play Маркета и когда он обновлялся, когда он последний раз загрузил список, результат самопроверки, какой Zygisk активен, и <strong>Последние изменения</strong> списка (что откреплено или прикреплено, когда и кем). Кнопка <strong>Очистить</strong> рядом с <strong>Последними изменениями</strong> или <strong>Откреплено автоматически</strong> очищает этот журнал; ваш список откреплённых приложений не меняется.</p>
     </section>
 
     <section>
       <h2>Самопроверка после обновления Play Маркета</h2>
-      <p>При каждом запуске Play Маркета модуль пишет в журнал, удалось ли ему подключиться. Play Detach читает эту строку в течение нескольких секунд и сохраняет результат, поэтому статус остаётся верным и через много часов, когда в журнале этой строки уже нет.</p>
-      <p>Play Маркет часто обновляется сам, а новая версия Play Маркета или Android может изменить вызов, который использует модуль. После обновления Play Маркета строка статуса сообщает об этом, пока Play Маркет не запустится снова и модуль не проверится. Если проверка не пройдена, строка статуса становится красной с причиной, и один раз приходит уведомление, чтобы вы знали, что откреплённые приложения снова могут обновиться. Повторное уведомление придёт, только если модуль в промежутке снова заработал.</p>
+      <p>При каждом запуске Play Маркета модуль пишет в журнал, удалось ли ему подключиться. Play Detach читает эту строку в течение нескольких секунд и сохраняет результат, поэтому статус остаётся верным и через много часов, когда в журнале этой строки уже нет. Запуск, при котором модуль не получил список, обнаруживается при следующей проверке новых приложений, не реже раза в час.</p>
+      <p>Play Маркет часто обновляется сам, а новая версия Play Маркета или Android может изменить вызов, который использует модуль. После обновления Play Маркета строка статуса сообщает об этом, пока Play Маркет не запустится снова и модуль не проверится. Если проверка не пройдена, строка статуса становится красной с причиной, и один раз приходит уведомление, чтобы вы знали, что откреплённые приложения снова могут обновиться. Повторное уведомление придёт, только если модуль в промежутке снова заработал или изменилась причина.</p>
     </section>
 
     <section>
@@ -343,8 +345,8 @@
       <h2>Устранение неполадок</h2>
       <p>Если приложение всё ещё видно в Play Маркете, закройте Play Маркет, очистите его кэш в настройках системы и откройте снова. Затем проверьте журнал модуля:</p>
       <pre>su -c 'logcat -d -v uid -s PlayDetach'</pre>
-      <p>Строка <strong>active in Play Store</strong> означает, что модуль работает. Любое другое сообщение называет шаг, на котором произошла ошибка, например отсутствие Zygisk или изменения в новой версии Android. Модуль пишет в журнал от имени root, поэтому в его строках после времени стоит <strong>root</strong>. С тем же тегом может писать любое приложение: строка с другим пользователем в этом столбце (число или другое имя, например shell) пришла от другого приложения и ничего не говорит о модуле.</p>
-      <p>Самопроверка в окне «Статус и настройки» называет тот же шаг: <strong>изменился вызов, который использует модуль</strong> (его изменил Play Маркет или Android), <strong>libbinder.so не найден</strong> или <strong>не удалось установить хук</strong> (изменился Android). В этих случаях нужна новая версия модуля.</p>
+      <p>Строка <strong>active in Play Store</strong> означает, что модуль работает. Любое другое сообщение называет шаг, на котором произошла ошибка, например изменения в новой версии Android. Если строки нет совсем, возможно, Zygisk не загрузил модуль, список пуст или строка уже удалена из журнала. Модуль пишет в журнал от имени root, поэтому в его строках после времени стоит <strong>root</strong>. С тем же тегом может писать любое приложение: строка с другим пользователем в этом столбце (число или другое имя, например shell) пришла от другого приложения и ничего не говорит о модуле.</p>
+      <p>Самопроверка в окне «Статус и настройки» называет тот же шаг: <strong>изменился вызов, который использует модуль</strong> (его изменил Play Маркет или Android), <strong>libbinder.so не найден</strong> или <strong>не удалось установить хук</strong> (изменился Android). В этих случаях нужна новая версия модуля. <strong>Zygisk не смог передать список в Play Маркет</strong> - другой случай: при этом запуске модуль не получил список. Закройте Play Маркет и откройте его снова; если сообщение остаётся, перезагрузите телефон или обновите Zygisk.</p>
       <p>Если написано <strong>ваш Zygisk отменил хук</strong>, модуль запустился, но ваш Zygisk через мгновение убрал его хук из Play Маркета, и откреплённые приложения снова могут получать обновления. Так делают некоторые сборки ReZygisk. Обновите ReZygisk или используйте вместо него Zygisk Next, затем перезагрузите телефон.</p>
       <p>Если статус пишет <strong>Zygisk не загрузил модуль</strong>, проверьте, что ваш Zygisk (ReZygisk, Zygisk Next, NeoZygisk, встроенный Zygisk SukiSU или Zygisk в Magisk) установлен и включён и что Play Detach включён, затем перезагрузите телефон. В окне «Статус и настройки» видно, какой Zygisk найден.</p>
       <p>Если уведомления не приходят, проверьте в настройках системы, что уведомления приложения <strong>Shell</strong> (Оболочка) разрешены; Play Detach отправляет их через него.</p>
@@ -429,7 +431,7 @@
       <h2>备份与恢复</h2>
       <p>模块把自己的备份保存在专属文件夹里，即内部存储中的<strong>Play-Detach</strong>（<code>/sdcard/Play-Detach</code>），该文件夹在安装模块时创建。如果你删除了这个文件夹，备份会改为保存到<strong>Download</strong>；重新安装模块会再次创建该文件夹。</p>
       <p>打开<strong>已分离</strong>标签页：标签页正下方会出现一排按钮。<strong>备份</strong>会打开 Play-Detach 文件夹：可以修改文件名，或切换到其他文件夹，然后点击<strong>保存到此处</strong>。<strong>恢复</strong>会打开同一个文件夹：点击备份文件即可。如果想保留你的列表并把备份中的应用添加进去，在随后的询问中点击<strong>添加到列表</strong>而不是“恢复”。<strong>全部重新关联</strong>会在你确认后清空整个列表。</p>
-      <p><strong>自动备份。</strong> 每次更改后，列表也会保存到同一文件夹下的 <code>play-detach-auto.txt</code>，恢复窗口中它会以<strong>自动备份</strong>的名字排在最前。空列表永远不会覆盖它，所以在“全部重新关联”之后你仍然能找回旧的列表。可以在备份和恢复窗口里用<strong>自动备份</strong>开关来关闭或开启，也可以使用 <code>su -c '/data/adb/modules/play-detach/play-detach autobackup off'</code>（<code>on</code> 可重新开启）。</p>
+      <p><strong>自动备份。</strong> 每次更改后，列表也会保存到同一文件夹下的 <code>play-detach-auto.txt</code>，恢复窗口中它会以<strong>自动备份</strong>的名字排在最前。空列表永远不会覆盖它，所以在“全部重新关联”之后你仍然能找回旧的列表。可以在备份和恢复窗口或“状态与设置”里用<strong>自动备份</strong>开关来关闭或开启，也可以使用 <code>su -c '/data/adb/modules/play-detach/play-detach autobackup off'</code>（<code>on</code> 可重新开启）。</p>
       <p><strong>复制或分享列表。</strong> 备份窗口中还有<strong>复制列表</strong>和<strong>分享</strong>：列表会以与备份文件相同的文本格式发送出去，例如发到聊天软件或你的另一台手机。在那台设备上把它保存为 <code>.txt</code> 文件即可恢复。</p>
       <p>恢复会用文件中的列表替换当前列表。备份是纯文本文件，每行一个包名，因此你也可以直接编辑它们，或把它们当作 <code>detach.txt</code> 使用。卸载模块后，它们仍会留在你的存储中。</p>
     </section>
@@ -440,17 +442,18 @@
         <li><strong>已在 Play 商店中生效</strong> - 模块正在 Play 商店中工作。</li>
         <li><strong>在 Play 商店打开时生效</strong> - 列表在 Play 商店上次启动之后发生了变化，或者设备在那之后重启过；它已被保存，会在 Play 商店下次打开时加载。</li>
         <li><strong>Play 商店已更新</strong> - Play 商店在上次启动之后被更新。下次 Play 商店打开时会重新检查模块。</li>
+        <li><strong>出现问题</strong> - 无法读取状态，或模块在日志中记录了错误；旁边会显示具体消息。</li>
         <li><strong>未生效</strong> - 模块无法在 Play 商店中启动。消息中会说明原因；请参阅下面的“故障排查”。</li>
         <li><strong>未生效：Zygisk 没有在 Play 商店中加载本模块</strong> - 当前运行的 Play 商店在列表保存之后启动，但模块从未在其中上报。通常是 Zygisk 未开启或已损坏。</li>
       </ul>
       <p><strong>更改之后立刻显示橙色是正常的。</strong> 当你切换某个开关时，Play 商店会被关闭，新的列表被保存。在 Play 商店再次启动并加载新列表之前，圆点会保持橙色，随后变为绿色。打开一次 Play 商店，或者等它在后台自行启动即可。</p>
-      <p>点击状态栏可以查看<strong>状态与设置</strong>：Play 商店版本及更新时间、Play 商店上次启动的时间、自检结果、当前生效的 Zygisk，以及列表的<strong>最近更改</strong>（分离或重新关联了什么、何时、由谁操作）。<strong>最近更改</strong>或<strong>自动分离</strong>旁边的<strong>清除</strong>按钮会清空对应的记录；你的已分离应用列表保持不变。</p>
+      <p>点击状态栏可以查看<strong>状态与设置</strong>：Play 商店版本及更新时间、Play 商店上次加载列表的时间、自检结果、当前生效的 Zygisk，以及列表的<strong>最近更改</strong>（分离或重新关联了什么、何时、由谁操作）。<strong>最近更改</strong>或<strong>自动分离</strong>旁边的<strong>清除</strong>按钮会清空对应的记录；你的已分离应用列表保持不变。</p>
     </section>
 
     <section>
       <h2>Play 商店更新后的自检</h2>
-      <p>每次 Play 商店启动时，模块都会在自己的日志中记录是否成功 Hook。Play Detach 会在几秒内读取这一行并保存结果，因此即使数小时后日志中已经没有该行，状态依然准确。</p>
-      <p>Play 商店经常自我更新，而新版本或新的 Android 版本都可能改变模块所使用的调用。Play 商店更新后，状态栏会一直提示，直到 Play 商店再次启动并完成检查。如果检查未通过，状态栏会变红并给出原因，同时发送一次通知，让你知道已分离的应用可能重新被更新。只有模块在中间恢复正常之后，才会再次收到通知。</p>
+      <p>每次 Play 商店启动时，模块都会在自己的日志中记录是否成功 Hook。Play Detach 会在几秒内读取这一行并保存结果，因此即使数小时后日志中已经没有该行，状态依然准确。模块没有收到列表的那次启动，会在下一次检查新应用时发现，该检查至少每小时运行一次。</p>
+      <p>Play 商店经常自我更新，而新版本或新的 Android 版本都可能改变模块所使用的调用。Play 商店更新后，状态栏会一直提示，直到 Play 商店再次启动并完成检查。如果检查未通过，状态栏会变红并给出原因，同时发送一次通知，让你知道已分离的应用可能重新被更新。只有模块在中间恢复正常，或失败原因发生变化时，才会再次收到通知。</p>
     </section>
 
     <section>
@@ -509,8 +512,8 @@
       <h2>故障排查</h2>
       <p>如果某个应用仍然显示在 Play 商店中，请关闭 Play 商店，在系统设置中清除它的缓存，然后重新打开。接着检查模块日志：</p>
       <pre>su -c 'logcat -d -v uid -s PlayDetach'</pre>
-      <p>出现 <strong>active in Play Store</strong> 这一行，说明模块工作正常。其他任何消息都会指出失败的环节，例如缺少 Zygisk，或新版 Android 带来的变化。模块以 root 身份写日志，所以它的日志行在时间后面那一列显示 <strong>root</strong>。任何应用都可以使用同一个标签写日志：该列是其他用户（一个数字，或 shell 等其他名字）的行来自别的应用，与本模块无关。</p>
-      <p>“状态与设置”中的自检会指出同一个环节：<strong>模块使用的调用被更改</strong>（Play 商店或 Android 改动了它）、<strong>未找到 libbinder.so</strong> 或 <strong>无法插入 Hook</strong>（Android 发生了变化）。这些情况需要更新模块版本。</p>
+      <p>出现 <strong>active in Play Store</strong> 这一行，说明模块工作正常。其他任何消息都会指出失败的环节，例如新版 Android 带来的变化。如果完全没有这样的行，可能是 Zygisk 没有加载模块、列表为空，或日志中已不再保留该行。模块以 root 身份写日志，所以它的日志行在时间后面那一列显示 <strong>root</strong>。任何应用都可以使用同一个标签写日志：该列是其他用户（一个数字，或 shell 等其他名字）的行来自别的应用，与本模块无关。</p>
+      <p>“状态与设置”中的自检会指出同一个环节：<strong>模块使用的调用被更改</strong>（Play 商店或 Android 改动了它）、<strong>未找到 libbinder.so</strong> 或 <strong>无法插入 Hook</strong>（Android 发生了变化）。这些情况需要更新模块版本。<strong>Zygisk 无法把列表传递给 Play 商店</strong>则不同：模块在那次启动时没有收到列表。请关闭 Play 商店再重新打开；如果该消息仍然存在，请重启设备或更新你的 Zygisk。</p>
       <p>如果显示<strong>你的 Zygisk 撤销了 Play 商店中的 Hook</strong>，说明模块已经启动，但你的 Zygisk 随后又从 Play 商店中移除了它的 Hook，因此已分离的应用可能再次收到更新。部分 ReZygisk 版本会这样做。请更新 ReZygisk，或改用 Zygisk Next，然后重启设备。</p>
       <p>如果状态显示 <strong>Zygisk 没有在 Play 商店中加载本模块</strong>，请确认你的 Zygisk（ReZygisk、Zygisk Next、NeoZygisk、SukiSU 内置 Zygisk 或 Magisk 中的 Zygisk）已安装并启用，且 Play Detach 已启用，然后重启设备。“状态与设置”中会显示检测到了哪个 Zygisk。</p>
       <p>如果收不到通知，请在系统设置中确认已允许 <strong>Shell</strong> 应用发送通知；Play Detach 通过它来发送通知。</p>
