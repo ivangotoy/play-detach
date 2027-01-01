@@ -5666,6 +5666,187 @@ rm -f "$SW/ticks"
 wait "$sw_ticker"
 
 # ---------------------------------------------------------------------------
+# Root clears away its staging folder in shared storage: the one a backup is made
+# in (.play-detach-backup.<pid>) when the backup fails or is stopped, the one of
+# the installer (.play-detach-folder.<pid>) always. Another app can rename that
+# folder and put one of its own, or a link, at the name: that stays with all it
+# holds. Nobody meddled: nothing is left behind.
+# The mv here stands for both, the other app and a move that fails. Called inside
+# a staging folder it does what the files in $C/st ask for:
+#   app       this folder is put at the name of the staging folder
+#   appears   this folder is put at the name the installer moves its folder to
+#   h.wait    it waits until that file is gone (kill_at)
+#   fails     it ends with status 1 and moves nothing
+# The rm and rmdir here: when root starts to clear the staging folder, a link to
+# the folder $C/st/behind is put at its name.
+# ---------------------------------------------------------------------------
+
+ST=$STUBS/stage
+mkdir -p "$ST"
+cat >"$ST/mv" <<EOF
+#!/bin/sh
+S=\$PD_TEST_STAGE
+at=\$(pwd -P)
+case "\${at##*/}" in .play-detach-backup.* | .play-detach-folder.*) ;; *) exec $REAL_MV "\$@" ;; esac
+echo "\$at" >"\$S/at"
+if [ -e "\$S/app" ]; then $REAL_MV "\$at" "\$S/root" && $REAL_MV "\$S/app" "\$at" || exit 1; fi
+[ ! -e "\$S/appears" ] || $REAL_MV "\$S/appears" "\$PD_STORAGE/Play-Detach"
+$(hold | sed 's/\$1/$S\/h/g')
+[ ! -e "\$S/fails" ] || exit 1
+exec $REAL_MV "\$@"
+EOF
+for c in rm rmdir; do
+    real=$REAL_RM
+    [ "$c" = rm ] || real=$REAL_RMDIR
+    cat >"$ST/$c" <<EOF
+#!/bin/sh
+S=\$PD_TEST_STAGE
+if [ -e "\$S/behind" ] && [ -e "\$S/at" ] && [ ! -e "\$S/linked" ]; then
+    read -r at <"\$S/at"
+    for a; do case "\$a" in "\$at" | "\$at"/* | backup | ./backup)
+        $REAL_MV "\$at" "\$S/root" && ln -s "\$S/behind" "\$at" && : >"\$S/linked"
+        break ;; esac; done
+fi
+exec $real "\$@"
+EOF
+done
+printf '#!/bin/sh\n[ "$1" != 664 ] || [ ! -e "$PD_TEST_STAGE/nochmod" ] || exit 1\nexec %s "$@"\n' "$REAL_CHMOD" >"$ST/chmod"
+printf '#!/bin/sh\necho "$*" >>"$PD_TEST_STAGE/chown.log"\nexec %s "$@"\n' "$(command -v chown)" >"$ST/chown"
+"$REAL_CHMOD" 755 "$ST"/*
+
+st_all() { (cd "$1" 2>/dev/null && find . -exec stat -c '%n %i %a %s' {} + | sort); } # st_all <folder>: all it holds
+# st_folder <app | appears | behind>: a folder of another app, with files,
+# folders and a Play-Detach; the one behind the link also has a file with the name
+# of root's own (app: only the owner tells that one from root's, see below)
+st_folder() {
+    mkdir -p "$C/st/$1/sub" "$C/st/$1/Play-Detach"
+    for f in notes.txt sub/deep.txt Play-Detach/play-detach-backup.txt; do echo "$1" >"$C/st/$1/$f"; done
+    [ "$1" != behind ] || echo "$1" >"$C/st/$1/backup"
+    "$REAL_CHMOD" 750 "$C/st/$1"
+    st_before=$(st_all "$C/st/$1")
+}
+# st_phone [<what is in $C/st>...]: a phone with an app on the list and an older backup
+st_phone() {
+    fresh
+    mkdir "$C/st"
+    echo com.example.a >"$PD_DATA_DIR/detach.list"
+    B=$PD_STORAGE/Play-Detach/play-detach-backup.txt
+    echo "# an older backup" >"$B"
+    for f; do case "$f" in app | appears | behind) st_folder "$f" ;; *) : >"$C/st/$f" ;; esac; done
+}
+st_backup() {
+    PATH="$ST:$STUBS:$PATH" PD_BB=1 PD_TEST_STAGE=$C/st "$SH" "$ROOT/module/play-detach" backup >"$C/out" 2>"$C/err"
+    rc=$?
+}
+# the same, ended by TERM while it moves the backup out of the staging folder
+st_stopped() {
+    : >"$C/st/h.wait"
+    PATH="$ST:$STUBS:$PATH" PD_BB=1 PD_TEST_STAGE=$C/st "$SH" "$ROOT/module/play-detach" backup >"$C/out" 2>"$C/err" &
+    echo $! >"$C/pid"
+    kill_at "$C/st/h" TERM "$C/pid"
+    st_killer=$!
+    wait "$(cat "$C/pid")"
+    rc=$?
+    wait "$st_killer"
+}
+# the installer, without a folder Play-Detach yet; no app on the list: it makes no backup
+st_install() {
+    "$REAL_RM" -rf "$PD_STORAGE/Play-Detach"
+    : >"$PD_DATA_DIR/detach.list"
+    (
+        STUBS=$ST:$STUBS PD_TEST_STAGE=$C/st
+        export PD_TEST_STAGE
+        install_module
+    )
+}
+st_installed() { ! grep -q ABORT "$C/install.log" && grep -q 'Manage apps from' "$C/install.log"; }
+st_made() { grep -qxF -- "- Backup folder created: Play-Detach" "$C/install.log"; }
+# st_kept <folder>: it is there with all it held
+st_kept() {
+    [ -s "$C/st/at" ] || { echo "     nothing was moved out of a staging folder"; return 1; }
+    [ "$(st_all "$1")" = "$st_before" ] || { echo "     left of it: $(st_all "$1" | cut -d ' ' -f 1 | tr '\n' ' ')"; return 1; }
+}
+# the folder put in by the other app is still at that name
+st_app_kept() { [ ! -e "$C/st/app" ] && st_kept "$(cat "$C/st/at")"; }
+st_older() { [ "$(cat "$B")" = "# an older backup" ]; }
+st_only() { [ "$(ls -A "$1")" = "$2" ] || { echo "     there now: $(ls -A "$1" | tr '\n' ' ')"; return 1; }; } # st_only <folder> <all its names>
+st_alone() { st_only "$PD_STORAGE/Play-Detach" play-detach-backup.txt; }
+
+st_phone app fails
+st_backup
+check "backup fails, its staging folder was swapped for a folder of another app: that one stays with all it holds" \
+    all '[ "$rc" = 1 ]' 'err_has "Error: cannot write $B"' st_older st_app_kept
+st_phone app fails
+st_stopped
+check "backup ended by TERM, its staging folder was swapped for a folder of another app: that one stays with all it holds" \
+    all '[ "$rc" = 1 ]' st_older st_app_kept
+st_phone app
+st_install
+check "install, its staging folder was swapped for a folder of another app: that one stays with all it holds" all st_installed st_made st_app_kept
+st_phone app fails
+st_install
+check "install, Play-Detach cannot be moved into place and the staging folder was swapped: the other app's folder stays with all it holds" \
+    all st_installed st_app_kept
+# an empty folder in it is the other app's too
+st_phone app
+"$REAL_RM" -f "$C/st/app/Play-Detach/play-detach-backup.txt"
+st_before=$(st_all "$C/st/app")
+st_install
+check "install, its staging folder was swapped for one that holds an empty folder Play-Detach: that one stays too" all st_installed st_app_kept
+# The owner tells that folder from root's own, as on a phone: not even a file with
+# the name of root's one is removed (root only, where chown works, as in run.sh)
+st_phone app fails
+echo app >"$C/st/app/backup"
+if [ "$(id -u)" = 0 ] && chown -R 1234 "$C/st/app" 2>/dev/null && [ "$(stat -c %u "$C/st/app")" = 1234 ]; then
+    st_before=$(st_all "$C/st/app")
+    st_backup
+    check "backup fails, a folder of another owner in place of its staging folder: its file named backup stays too" all '[ "$rc" = 1 ]' st_app_kept
+else
+    skipped "backup fails, a folder of another owner in place of its staging folder (needs root and a working chown)"
+fi
+
+# what stays as it is
+st_phone app
+st_backup
+check "backup, its staging folder was swapped after the file was made: saved, exit 0, the other app's folder stays" \
+    all '[ "$rc" = 0 ]' 'out_has "Saved 1 package(s) to $B"' 'grep -qx com.example.a "$B"' st_app_kept
+# the owner: the chown here logs what it is asked for (as root the folder has another owner)
+st_phone
+chown 1234:1234 "$PD_STORAGE/Play-Detach" 2>/dev/null
+st_owner=$(stat -c %u:%g "$PD_STORAGE/Play-Detach")
+"$REAL_RM" -f "$B"
+st_backup
+check "backup: it gets the owner and group of its folder and mode 664" \
+    all '[ "$rc" = 0 ]' 'grep -q "^$st_owner " "$C/st/chown.log"' '[ "$(stat -c "%u:%g %a" "$B")" = "$st_owner 664" ]' st_alone
+for e in "its mode cannot be set=nochmod" "it cannot be moved into place=fails"; do
+    st_phone "${e#*=}"
+    st_backup
+    check "backup, ${e%=*}: exit 1, the message, the older backup stays, nothing is left behind" \
+        all '[ "$rc" = 1 ]' '[ ! -s "$C/out" ]' '[ "$(cat "$C/err")" = "Error: cannot write $B" ]' st_older st_alone
+done
+st_phone fails
+st_stopped
+check "backup ended by TERM with its file still in the staging folder: exit 1, the older backup stays, nothing is left behind" \
+    all '[ -e "$C/st/h.reached" ]' '[ "$rc" = 1 ]' st_older st_alone
+for how in backup stopped; do
+    st_phone behind fails
+    "st_$how"
+    e=fails
+    [ "$how" = backup ] || e="ended by TERM"
+    check "backup $e, a link put at the name of its staging folder as root clears it: what is behind it stays" \
+        all '[ "$rc" = 1 ]' '[ -e "$C/st/linked" ]' 'st_kept "$C/st/behind"'
+done
+st_phone fails
+st_install
+check "install, Play-Detach cannot be moved into place: the installer goes on, does not say it was made, nothing is left behind" \
+    all st_installed 'not st_made' 'st_only "$PD_STORAGE" Download'
+st_phone appears
+st_install
+check "install, a folder Play-Detach appeared meanwhile: it stays as it is, nothing else is left behind" \
+    all st_installed 'not st_made' 'st_kept "$PD_STORAGE/Play-Detach"' 'st_only "$PD_STORAGE" "Download
+Play-Detach"'
+
+# ---------------------------------------------------------------------------
 # build.sh: where the zip lands. OUT_DIR may be a relative path, seen from the
 # folder the build was started in; an older zip stays until a new one can take
 # its place; "Done" only when the zip is there. The real build.sh packs a copy

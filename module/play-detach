@@ -180,6 +180,14 @@ read_list() {
 LOCKS=
 STAGE=
 NEWSTAGE=
+# The staging folder of a backup lies in shared storage, where another app can
+# put a folder or a link at its name: root takes out its one file from inside,
+# after the same check as in save_backup, and then only an empty folder.
+drop_stage() {
+    (cd -P "$STAGE" && [ "$(pwd -P)" = "$STAGE" ] && [ -O . ] && rm -f backup) 2>/dev/null
+    rmdir "$STAGE" 2>/dev/null
+    STAGE=
+}
 cleanup() {
     # A command ended by a signal or an error ($1, else the exit status)
     # can leave a temporary file between its write and its rename
@@ -200,7 +208,7 @@ cleanup() {
         set -f
         rm -rf "$l" "$l.takeover"
     done
-    [ -z "$STAGE" ] || rm -rf "$STAGE"
+    [ -z "$STAGE" ] || drop_stage
     # a staging folder being made: removed only if empty (never a name that
     # was there before, unless it is an empty folder)
     [ -z "$NEWSTAGE" ] || rmdir "$NEWSTAGE" 2>/dev/null
@@ -470,8 +478,7 @@ save_backup() {
             chmod 664 backup && { set_ctx "$adir" backup || :; }
         } && mv -T -f backup "$adir/${bfile##*/}"
     ) || {
-        rm -rf "$STAGE"
-        STAGE=
+        drop_stage
         echo "Error: cannot write $bfile" >&2
         return 1
     }

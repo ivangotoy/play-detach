@@ -699,14 +699,18 @@ async function startDir() {
 
 const picker = { mode: "save", dir: STORAGE, files: new Set() };
 
+// An app can make folders with any name. echo of mksh (Android's sh) reads \0057 or
+// \c in one, so print -r there, and the printf of the other shells (mksh has none
+// of its own). Each name ends with "/", which no name holds: one with a line end in
+// it is seen and left out.
 async function listDir(dir) {
   const res = await exec(
-    `cd ${sq(dir)} && for f in *; do [ -e "$f" ] || continue; if [ -d "$f" ]; then echo "d $f"; else echo "f $f"; fi; done`
+    `[ -n "$KSH_VERSION" ] && put() { print -r "$1/"; } || put() { printf '%s/\\n' "$1"; }; cd ${sq(dir)} && for f in *; do [ -e "$f" ] || continue; if [ -d "$f" ]; then put "d $f"; else put "f $f"; fi; done`
   );
   if (res.errno !== 0) return null;
   const dirs = [], files = [];
-  for (const line of res.stdout.split("\n")) {
-    if (line.length < 3) continue;
+  for (const line of res.stdout.split(/\/\n?/)) {
+    if (line.length < 3 || line.includes("\n")) continue;
     const name = line.slice(2);
     if (line[0] === "d") dirs.push(name);
     else files.push(name);
@@ -1016,15 +1020,21 @@ async function readState() {
     const fresh = loadedAt > 0 && Date.now() / 1000 - loadedAt < 60;
     if (logCache.loaded !== loadedAt || fresh) {
       // Any app can log with this tag. The module logs as root, so a line
-      // of another app (its uid in the column after the time) is skipped;
-      // a line without a uid, or an unknown Play Store uid: as before.
+      // of another app (its uid in the column after the time) is skipped,
+      // whatever its level is, and before the cut to 50 lines, so it pushes
+      // no line of the module out. A line without a uid, or an unknown Play
+      // Store uid, counts; logcat's divider ("--------- beginning of crash")
+      // never does.
       const app = num("store_uid") % 100000;
       const own = (l) => {
-        const m = l.match(/^\S+\s+\S+\s+(\S+)\s+\d+\s+\d+\s+[VDIWEFA]\s/);
+        if (l.startsWith("--------- ")) return false;
+        const m = l.match(/^\S+\s+\S+\s+(\S+)\s+\d+\s+\d+\s/);
         if (!m || !app || m[1] === "root" || m[1] === "0") return true;
         return /^\d{1,9}$/.test(m[1]) && Number(m[1]) % 100000 === app;
       };
-      const log = await exec("logcat -d -v uid -s PlayDetach | tail -n 50");
+      const log = await exec(
+        `logcat -d -v uid -s PlayDetach | awk '!${app} || $5 !~ /^[0-9]+$/ || $3 == "root" || $3 == "0" || $3 % 100000 == ${app}' | tail -n 50`
+      );
       logCache = { loaded: loadedAt, line: lines(log.stdout).filter(own).pop() || "" };
     }
     last = logCache.line;

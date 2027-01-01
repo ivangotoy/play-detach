@@ -174,8 +174,11 @@ if [ "$MODE" = build ]; then
         exec env ${drop[@]+"${drop[@]}"} setpriv --reuid="$BUILD_UID" --regid="$BUILD_UID" --clear-groups \
             bash "$WORK/.forgejo/module-ci.sh" build-user "$WORK"
     ) || build_rc=$?
-    # nothing the build user started outlives the build, whether it failed or not
-    setpriv --reuid="$BUILD_UID" --regid="$BUILD_UID" --clear-groups kill -9 -1 2>/dev/null || true
+    # nothing the build user started outlives the build, whether it failed or not. With the "--":
+    # the kill of procps-ng 4.0.4 (Ubuntu) refuses "-9 -1". A failure stops the step below, after
+    # the file-command files are checked
+    kill_rc=0
+    setpriv --reuid="$BUILD_UID" --regid="$BUILD_UID" --clear-groups kill -9 -- -1 || kill_rc=$?
     # a changed file-command file fails the step (the Release step then does not run); each changed
     # one is emptied
     fc_bad=""
@@ -188,6 +191,7 @@ if [ "$MODE" = build ]; then
     done
     [ -z "$fc_bad" ] || die "the build changed the runner file(s)$fc_bad (the next steps would get what they hold)"
     [ "${build_rc:-0}" = 0 ] || die "build failed"
+    [ "$kill_rc" = 0 ] || die "cannot end the processes of the build user (exit $kill_rc): the next step would run beside them"
     # $OUT belongs to the build user: root follows no link in it (a planted link would make
     # root read or overwrite any file) and reads only a file with a single name
     [ -d "$OUT" ] && [ ! -L "$OUT" ] || die "$OUT is not a directory"

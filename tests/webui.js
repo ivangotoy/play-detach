@@ -62,6 +62,50 @@ const shExec = (cmd) => {
   return Promise.resolve({ errno: r.status, stdout: r.stdout || "", stderr: r.stderr || "" });
 };
 
+// The programs of Android 10, the oldest version the module takes
+// (https://android.googlesource.com/platform/system/core/+/main/shell_and_utilities/README.md)
+const PHONE_TOOLS = `grep bzcat bzip2 bunzip2 awk getprop acpi base64 basename bc blkid blockdev cal cat chattr chcon chgrp chmod chown
+  chroot chrt cksum clear cmp comm cp cpio cut date dd df diff dirname dmesg dos2unix du echo egrep env expand expr fallocate false fgrep
+  file find flock fmt free getconf getenforce getfattr groups gunzip gzip head hostname iconv id install ionice kill killall ln log logname
+  ls lsattr lsmod lsof md5sum microcom mkdir mkfifo mknod mktemp more mountpoint mv nc netstat nice nl nohup nproc od paste patch pgrep
+  pidof pkill pmap printenv printf ps pwd pwdx readlink realpath renice rev rm rmdir sed seq setsid sha1sum sha224sum sha256sum sha384sum
+  sha512sum sleep sort split stat strings stty sync tac tail tar taskset tee time timeout touch tr true truncate tty uname uniq unix2dos
+  unlink uptime usleep uudecode uuencode uuidgen vmstat wc which whoami xargs xxd yes zcat`.split(/\s+/);
+// the program with this name in the folders of PATH, or nothing
+const onPath = (name) => (name.includes("/") ? [path.resolve(name)] : (process.env.PATH || "").split(":").filter(path.isAbsolute).map((d) => path.join(d, name)))
+  .find((f) => { try { fs.accessSync(f, fs.constants.X_OK); return fs.statSync(f).isFile(); } catch { return false; } });
+
+// The shells a command of the page can meet, each with only the programs of a phone
+// (those of busybox when it is there) and these stand-ins: the sh of the tests, mksh
+// (Android's), the busybox ash of a root manager, and dash. { name, run(cmd),
+// started(): the programs started since the last call }; one that is not on PATH is
+// named as skipped.
+function phoneShells(what, dir, standIns = {}) {
+  const bin = path.join(dir, "bin"), log = path.join(dir, "started");
+  fs.mkdirSync(bin, { recursive: true });
+  const busybox = onPath("busybox");
+  const applets = new Set(busybox ? cp.spawnSync(busybox, ["--list"], { encoding: "utf8" }).stdout.split("\n") : []);
+  const put = (name, text) => fs.writeFileSync(path.join(bin, name), `#!/bin/sh\necho ${name} >>"${log}"\n${text}\n`, { mode: 0o755 });
+  for (const t of PHONE_TOOLS) {
+    const own = applets.has(t) ? `"${busybox}" ${t}` : onPath(t) && `"${onPath(t)}"`;
+    if (own) put(t, `exec ${own} "$@"`);
+  }
+  for (const [name, text] of Object.entries(standIns)) put(name, text);
+  const started = () => { const all = fs.existsSync(log) ? fs.readFileSync(log, "utf8").split("\n").filter(Boolean) : []; fs.rmSync(log, { force: true }); return all; };
+  const shells = [];
+  for (const [name, file, ...args] of [["sh", onPath(process.env.SH || "sh")], ["mksh", onPath("mksh")], ["busybox ash", busybox, "ash"], ["dash", onPath("dash")]]) {
+    if (!file) {
+      console.log(`skip ${what}, in ${name} (no ${name})`);
+      continue;
+    }
+    shells.push({ name, started, run(cmd) {
+      const r = cp.spawnSync(file, [...args, "-c", cmd], { cwd: work, encoding: "utf8", env: { ...process.env, PATH: bin }, timeout: 30000, maxBuffer: 1 << 26 });
+      return { errno: r.status === null ? 255 : r.status, stdout: r.stdout || "", stderr: r.stderr || "" };
+    } });
+  }
+  return shells;
+}
+
 let fails = 0;
 function check(name, good) {
   console.log(`${good ? "ok" : "FAIL"} ${name}`);
@@ -209,6 +253,101 @@ async function main() {
   r = await state(st({ hook: "unknown", store_uid: 10123 }), 2,
     [ul(" root", "E PlayDetach: libbinder.so is not mapped"), ul("10999", "I PlayDetach: active in Play Store, 2 package(s) detached, API 36")].join("\n"));
   check("readState: a later active line of another app hides no error", is(r, "error", "log") && r.s.logError === "libbinder.so is not mapped");
+  for (const level of ["S", "?"]) {
+    r = await state(st({ hook: "unknown", loaded: 0, store_uid: 10123 }), 2, ul("10999", `${level} PlayDetach: active in Play Store, 2 package(s) detached, API 36`));
+    check(`readState: a line of another app at level ${level} that comes through is skipped by the page too`, is(r, "warn", "pending"));
+  }
+  // The same with the page's own command, run by the shells of a phone; logcat is a
+  // stand-in that gives the whole log. A level of 8 is printed as S, a higher one as ?
+  // (https://android.googlesource.com/platform/system/logging/+/main/liblog/logprint.cpp)
+  const logDir = path.join(work, "phone-log"), logFile = path.join(logDir, "log");
+  const logShells = phoneShells("readState: the log", logDir, { logcat: `exec cat "${logFile}"` });
+  const ACTIVE = "PlayDetach: active in Play Store, 2 package(s) detached, API 36", LIBBINDER = "E PlayDetach: libbinder.so is not mapped";
+  const ERROR = "error,log,libbinder.so is not mapped", PENDING = "warn,pending", STORE_LOG = { hook: "unknown", loaded: 0, store_uid: 10123 };
+  const others = (n, level = "I") => Array(n).fill(ul("10999", `${level} PlayDetach: x`));
+  // a page in this shell: look(status, log lines) gives what it makes of them; sent: its
+  // commands that read the log, over: the lines each of them gave the page
+  const logPage = (shell) => {
+    const p = { sent: [], over: [] };
+    let status = "";
+    const read = new Function("exec", "CLI", "updateCounts", stateBody)(async (cmd) => {
+      if (cmd === "CLI status") return { errno: 0, stdout: status, stderr: "" };
+      if (!/\blogcat\b/.test(cmd)) return { errno: 1, stdout: "", stderr: "" };
+      const res = shell.run(cmd);
+      p.sent.push(cmd);
+      p.over.push(res.stdout.split("\n").filter(Boolean).length);
+      return res;
+    }, "CLI", () => 2);
+    p.look = async (kv, log) => {
+      status = st(kv);
+      fs.writeFileSync(logFile, log.map((l) => `${l}\n`).join(""));
+      const s = await read();
+      return [s.state, s.phase, s.logError].filter(Boolean).join();
+    };
+    return p;
+  };
+  // [what, log lines, wanted], ... each on a page of its own
+  const logLooks = async (shell, kv, ...list) => {
+    const seen = [];
+    for (const [what, log, want] of list) seen.push([what, await logPage(shell).look(kv, log), want]);
+    return alike(...seen);
+  };
+  for (const shell of logShells) {
+    const row = (name, f) => pageRow(`readState: ${name} (${shell.name})`, f);
+    for (const level of ["S", "?"]) {
+      await row(`a line of another app at level ${level} is not the module's own`, () =>
+        logLooks(shell, STORE_LOG, ...["10999", "1010999", "shell"].flatMap((uid) => [
+          [`"active" of ${uid}`, [ul(uid, `${level} ${ACTIVE}`)], PENDING],
+          [`an error in the text of ${uid}`, [ul(uid, `${level} PlayDetach: root 1234 1234 E PlayDetach: text of the other app`)], PENDING],
+          [`"active" of ${uid} after the module's error`, [ul(" root", LIBBINDER), ul(uid, `${level} ${ACTIVE}`)], ERROR],
+        ])));
+    }
+    await row("50 and more later lines of another app hide no error of the module", () =>
+      logLooks(shell, STORE_LOG, ...[49, 50, 30000].map((n) => [`${n} lines`, [ul(" root", LIBBINDER), ...others(n)], ERROR])));
+    await row("50 later lines of another app at the levels S and ? hide no error of the module", () =>
+      logLooks(shell, STORE_LOG, ...["S", "?"].map((level) => [`level ${level}`, [ul(" root", LIBBINDER), ...others(50, level)], ERROR])));
+    // logcat prints a divider before the first line from another log buffer
+    // (https://android.googlesource.com/platform/system/logging/+/main/logcat/logcat.cpp)
+    await row("the divider before another log buffer is not the module's own line", async () => {
+      const look = (kv) => logLooks(shell, kv, ...[[LIBBINDER, ERROR], [`I ${ACTIVE}`, "ok,ok"]].map(([text, want]) =>
+        [text, ["--------- beginning of main", ul(" root", text), "--------- beginning of crash"], want]));
+      return alike(["the uid of the Play Store is known", await look(STORE_LOG), true], ["it is not known", await look({ ...STORE_LOG, store_uid: "" }), true]);
+    });
+    await row("lines of root and of the Play Store in every user count, at every level", () =>
+      logLooks(shell, STORE_LOG, ...[" root", "    0", "10123", "1010123"].flatMap((uid) => [
+        [`an error of ${uid}`, [...others(3), ul(uid, LIBBINDER), ...others(3)], ERROR],
+        ...["I", "S", "?"].map((level) => [`"active" of ${uid} at level ${level}`, [...others(3), ul(uid, `${level} ${ACTIVE}`), ...others(3)], "ok,ok"]),
+      ])));
+    await row("a line without the uid column counts", () =>
+      logLooks(shell, STORE_LOG, ["an error", [...others(3), `12-08 10:00:00.000  1234  1234 ${LIBBINDER}`], ERROR], ["the column is blank", [...others(3), `12-08 10:00:00.000        1234  1234 ${LIBBINDER}`], ERROR],
+        ["active", [...others(3), `12-08 10:00:00.000  1234  1234 I ${ACTIVE}`], "ok,ok"]));
+    await row("the uid of the Play Store is not known: a line of every app counts", async () => {
+      const seen = [];
+      for (const uid of [undefined, ""]) {
+        const { store_uid: _, ...kv } = STORE_LOG;
+        seen.push(await logLooks(shell, uid === undefined ? kv : { ...kv, store_uid: uid }, ["an error", [ul("10999", LIBBINDER)], ERROR], ["active", [ul("10999", `I ${ACTIVE}`)], "ok,ok"]));
+      }
+      return alike(["no uid, an empty one", seen.join("; "), "true; true"]);
+    });
+    await row("at most 50 lines of the log reach the page, the last ones of the module", async () => {
+      const own = Array(200).fill(ul(" root", `I ${ACTIVE}`)), seen = [];
+      for (const [what, kv, log] of [["the module's own", STORE_LOG, own], ["mixed", STORE_LOG, own.flatMap((l) => [l, ...others(1)])], ["the uid of the Play Store is not known", { hook: "unknown", loaded: 0 }, [...others(200), ...own]]]) {
+        const p = logPage(shell);
+        seen.push([what, await p.look(kv, [...log, ul(" root", LIBBINDER)]), ERROR], [`${what}: lines`, p.over.every((n) => n <= 50) || p.over.join(), true]);
+      }
+      return alike(...seen);
+    });
+    await row("the log is read once for a start of the Play Store, at each look in its first minute, with a command that begins with logcat", async () => {
+      const p = logPage(shell), log = [ul(" root", LIBBINDER), ...others(60)], seen = [];
+      const [old, later] = [now - 7200, now - 3600];
+      shell.started();
+      for (const loaded of [old, old, old, later, later, Math.floor(Date.now() / 1000), Math.floor(Date.now() / 1000)]) {
+        await p.look({ ...STORE_LOG, loaded }, log);
+        seen.push(shell.started().filter((c) => c === "logcat").length);
+      }
+      return alike(["readings at each look", seen.join(), "1,0,0,1,0,1,1"], ["other commands", p.sent.filter((c) => !c.startsWith("logcat ")).join() || "none", "none"]);
+    });
+  }
   // play-detach status fails: an error, never a green status from an old
   // log line, and the counters of the last read stay (no reload, no lost marks)
   {
@@ -2393,6 +2532,91 @@ async function pageRows() {
     return alike(["first", /^Automatic backup/.test(shown[0]), true], ["names", shown.slice(1).sort().join(), names.sort().join()],
       ["the part to save", warned, false], ["on the list", phone.listed(), DELTA]);
   });
+
+  // --- the names in the folder window ------------------------------------------------
+  // An app can make folders with a backslash or a line feed in the name. echo of mksh
+  // reads \0057, \0012, \n and \c (http://man.midnightbsd.org/cgi-bin/man.cgi/man1/mksh.1);
+  // each row runs the commands for the storage in every shell of a phone.
+  const nameShells = phoneShells("page: the folder window", path.join(work, "phone-folder"));
+  const UP = "Up one folder", NOTHING = "No folders or .txt files here.";
+  // the page, its commands for the storage run by this shell; dirs, files: what is in Play-Detach
+  const folderPage = async (shell, dirs, files = []) => {
+    const p = await withFiles(files);
+    fs.rmdirSync(stored("Old"));
+    for (const d of dirs) fs.mkdirSync(stored(d));
+    const storage = path.join(phone.dir, "storage");
+    p.answers.unshift({ what: /^(?!.*\/play-detach\/play-detach ).*\/data\/media\/0/s, give(cmd) {
+      const r = shell.run(cmd.split("/data/media/0").join(storage));
+      const back = (x) => x.split(storage).join("/data/media/0");
+      return { errno: r.errno, stdout: back(r.stdout), stderr: back(r.stderr) };
+    } });
+    return Object.assign(p, {
+      open: async (id) => { p.tap(id); await p.wait(1000); },
+      // the names in the window without the way up, or what it says instead
+      shown: () => JSON.stringify(p.entries().map((b) => b.textContent).filter((x) => x !== UP).sort().concat(p.$("picker-list").querySelectorAll(".picker-empty").map((e) => `(${e.textContent})`))),
+    });
+  };
+  const namesOf = (...names) => JSON.stringify(names.sort());
+  // each of these folders is shown with its name, and opens: the file in it is seen
+  const opens = async (shell, dirs, files = []) => {
+    const p = await folderPage(shell, dirs, files);
+    dirs.forEach((d, i) => putFile(`Play-Detach/${d}/inside ${i}.txt`));
+    await p.open("restore");
+    const seen = [["the names", p.shown(), namesOf(...dirs, ...files)]];
+    for (const [i, d] of dirs.entries()) {
+      if (!p.entries().some((b) => b.textContent === d)) {
+        seen.push([`${JSON.stringify(d)} opened`, "not there", "opened"]);
+        continue;
+      }
+      await p.go(d);
+      seen.push([`${JSON.stringify(d)} opened`, p.shown(), namesOf(`inside ${i}.txt`)]);
+      if (p.entries().some((b) => b.textContent === UP) && p.shown() !== seen[0][1]) await p.go(UP);
+    }
+    return alike(...seen);
+  };
+  for (const shell of nameShells) {
+    const row = (name, f) => pageRow(`page: the folder window, ${name} (${shell.name})`, f);
+    await row("folders with \\0057, \\0012, \\n or \\c in the name: shown with that name, they open, no other entry is made or hidden", () =>
+      opens(shell, ["a\\0012d x\\0057..\\0057..\\0057outside", "b\\c", "play-detach-0.txt\\c", "AC\\new", "two\\\\"], ["play-detach-1.txt"]));
+    await row("names with a line feed: left out, no entry is made of their parts", async () => {
+      const p = await folderPage(shell, ["b\nf play-detach-9.txt", "c\nd made up", "e\n", "\nd g", "plain"], ["play-detach-1.txt", "h\nf play-detach-8.txt", "i.txt\n"]);
+      await p.open("restore");
+      return alike(["the names", p.shown(), namesOf("plain", "play-detach-1.txt")]);
+    });
+    await row("Save backup, a folder with \\c in its name stands before the file: the warning is shown", async () => {
+      const p = await folderPage(shell, ["A\\c"], ["Phone.txt"]);
+      await p.open("backup");
+      await p.type("Phone.txt");
+      return alike(["the warning", p.warning(), "replaced"]);
+    });
+    await row("a folder AC\\DC: shown with that name, it opens", () => opens(shell, ["AC\\DC"], ["play-detach-1.txt"]));
+    await row("names with blanks, quotes, $, backquotes, a leading - and other alphabets: shown as they are, they open", () =>
+      opens(shell, [" two  blanks ", "it's", 'say "hi"', "$HOME", "$(id)", "`id`", "-n", "-e x", "--", "Телефон", "手机", "Café", "*", "[a]"],
+        ["my list.txt", "it's $HOME.txt", "-n.txt", "Телефон.txt", "手机.txt", "*.txt"]));
+    await row("an empty folder says so, one that is gone gives the error and the window stays", async () => {
+      const p = await folderPage(shell, ["empty", "gone"]);
+      await p.open("restore");
+      fs.rmdirSync(stored("gone"));
+      await p.go("gone");
+      const told = [p.toast(), p.shown()].join();
+      await p.go("empty");
+      return alike(["gone", told, `Could not open this folder,${namesOf("empty", "gone")}`], ["empty", p.shown(), JSON.stringify([`(${NOTHING})`])]);
+    });
+    await row("5000 entries: all are read, no program is started for each", async () => {
+      const big = path.join(work, "phone-folder/big");
+      // (long names: the whole list is more than the 128 KB one argument of a program can hold)
+      const names = (kind) => Array.from({ length: 2500 }, (_, i) => `${kind} ${"of a camera ".repeat(4)}${String(i).padStart(4, "0")}`);
+      if (!fs.existsSync(big)) {
+        fs.mkdirSync(big);
+        for (const n of names("folder")) fs.mkdirSync(path.join(big, n));
+        for (const n of names("file")) fs.writeFileSync(path.join(big, n), "");
+      }
+      const list = taken(["exec"], constLine("sq"), fn("listDir"), "return listDir;")(async (cmd) => shell.run(cmd));
+      shell.started();
+      const r = await list(big), n = shell.started().length;
+      return alike(["folders", r && r.dirs.join() === names("folder").join(), true], ["files", r && r.files.join() === names("file").join(), true], ["programs started", n <= 50 || n, true]);
+    });
+  }
 
   // --- the status after an update of the Play Store ---------------------------------
   // The Play Store can update itself and start again before the scan notices the new
